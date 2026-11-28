@@ -205,16 +205,22 @@ pub fn set_answer(rtc: &Arc<Mutex<Rtc>>, sdp_text: &str) {
 
 pub fn add_ice(rtc: &Arc<Mutex<Rtc>>, candidates: &[Value]) {
     let element = rtc.lock().unwrap().element.clone();
-    for entry in candidates {
-        let Some(candidate) = entry.get("candidate").and_then(Value::as_str) else { continue };
+    for (index, line) in remote_candidates(candidates) {
+        element.emit_by_name::<()>("add-ice-candidate", &[&index, &line]);
+    }
+}
+
+/// `(m-line, candidate)` pairs. libnice splits on single spaces, and Xbox
+/// Cloud pads some candidates, so the fields are joined again.
+fn remote_candidates(candidates: &[Value]) -> Vec<(u32, String)> {
+    candidates.iter().flat_map(|entry| {
+        let candidate = entry.get("candidate").and_then(Value::as_str).unwrap_or_default();
         let candidate = candidate.strip_prefix("a=").unwrap_or(candidate);
         let index = entry.get("sdpMLineIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
-        for line in candidate.lines() {
-            if line.starts_with("candidate:") {
-                element.emit_by_name::<()>("add-ice-candidate", &[&index, &line]);
-            }
-        }
-    }
+        candidate.lines().filter(|line| line.starts_with("candidate:"))
+            .map(move |line| (index, line.split_whitespace().collect::<Vec<_>>().join(" ")))
+            .collect::<Vec<_>>()
+    }).collect()
 }
 
 #[cfg(test)]
@@ -229,6 +235,13 @@ mod tests {
         assert_eq!(rtc.element.property::<Option<String>>("stun-server").as_deref(), Some("stun://stun.example.org:3478"));
         let rtc = build(&gst::Pipeline::new(), 20, None, transport, false).unwrap();
         assert_eq!(rtc.element.property::<Option<String>>("stun-server"), None);
+    }
+
+    #[test]
+    fn remote_candidates_lose_their_padding() {
+        let entries = [json!({"candidate":"a=candidate:1 1 UDP 100 10.0.0.2 9002 typ host  ","sdpMLineIndex":0}),
+            json!({"candidate":"a=end-of-candidates"})];
+        assert_eq!(remote_candidates(&entries), vec![(0, "candidate:1 1 UDP 100 10.0.0.2 9002 typ host".to_string())]);
     }
 
     const OFFER: &str = "v=0\r\no=- 1 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE audio0 video1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\na=recvonly\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\na=recvonly\r\na=fingerprint:sha-256 AA\r\n";
