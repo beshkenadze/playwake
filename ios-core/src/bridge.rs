@@ -16,8 +16,12 @@ struct Active {
     streaming: xbox::Streaming,
     path: String,
     cancel: Arc<AtomicBool>,
+    /// Tells this session's ICE calls from a replaced peer's late ones.
+    session: u64,
     ice: xbox::IceGate,
 }
+
+static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static ACCOUNT: OnceLock<Mutex<Option<Arc<xbox::Xbox>>>> = OnceLock::new();
 static ACTIVE: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
@@ -269,9 +273,10 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
 
 // MARK: - Streaming
 
-fn ready_event(config: &xbox::SessionConfig) -> Value {
+fn ready_event(config: &xbox::SessionConfig, session: u64) -> Value {
     json!({
         "event": "ready",
+        "session": session,
         "iceServers": config.ice_servers(),
         "heartbeatMs": config.heartbeat.as_millis() as u64,
     })
@@ -289,10 +294,12 @@ fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -
         match result {
             Ok((streaming, path, config)) => {
                 // Installed before `ready`, so the SDP and ICE calls it starts find the session.
+                let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
                 *lock(active_slot()) = Some(Active {
-                    streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(), ice: xbox::IceGate::default(),
+                    streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(),
+                    session, ice: xbox::IceGate::default(),
                 });
-                emit_event(callback, ready_event(&config));
+                emit_event(callback, ready_event(&config, session));
                 let mut heartbeat = xbox::Heartbeat::new(config.heartbeat);
                 thread::spawn(move || {
                     while !cancel.load(Ordering::Relaxed) {
@@ -398,10 +405,11 @@ pub unsafe extern "C" fn pw_sdp(offer: *const c_char) -> *mut c_char {
 /// Steps the session's ICE gate; when it opens, sends the local candidates
 /// and returns the console's: `{"ok":true,"candidates":[…]}`. `{"ok":true}`
 /// alone means it is not time yet.
-fn ice_step(step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> *mut c_char {
+fn ice_step(session: u64, step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> *mut c_char {
     // The gate and the session it belongs to, under one lock.
     let (ready, stream, path) = match lock(active_slot()).as_mut() {
-        Some(active) => (step(&mut active.ice), active.streaming.clone(), active.path.clone()),
+        Some(active) => (step_gate(&mut active.ice, active.session, session, step),
+            active.streaming.clone(), active.path.clone()),
         None => return result_string(Err("No active stream".into())),
     };
     let Some(local) = ready else { return json_pointer(json!({ "ok": true })) };
@@ -411,22 +419,29 @@ fn ice_step(step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> *mut c_ch
     }
 }
 
+/// Steps the gate of the `current` session; a call from another session
+/// changes nothing.
+fn step_gate(gate: &mut xbox::IceGate, current: u64, session: u64,
+             step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> Option<Value> {
+    if current == session { step(gate) } else { None }
+}
+
 /// The console's answer is set.
 #[unsafe(no_mangle)]
-pub extern "C" fn pw_ice_answer_set() -> *mut c_char {
-    ice_step(xbox::IceGate::answer_set)
+pub extern "C" fn pw_ice_answer_set(session: u64) -> *mut c_char {
+    ice_step(session, xbox::IceGate::answer_set)
 }
 
 /// Local gathering is complete (`[{candidate,sdpMid,sdpMLineIndex}]`).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pw_ice_gathered(candidates: *const c_char) -> *mut c_char {
+pub unsafe extern "C" fn pw_ice_gathered(session: u64, candidates: *const c_char) -> *mut c_char {
     let Some(text) = (unsafe { read_string(candidates) }) else {
         return result_string(Err("Invalid ICE payload".into()));
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return result_string(Err("Invalid ICE JSON".into()));
     };
-    ice_step(|gate| gate.gathered(value))
+    ice_step(session, |gate| gate.gathered(value))
 }
 
 #[unsafe(no_mangle)]
@@ -513,7 +528,17 @@ mod tests {
     #[test]
     fn ready_lists_the_ice_servers() {
         let config = xbox::SessionConfig { heartbeat: Duration::from_secs(20), stun: Some("stun://stun.example.org:3478".into()) };
-        assert_eq!(ready_event(&config), json!({"event":"ready","iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}));
+        assert_eq!(ready_event(&config, 7),
+            json!({"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}));
+    }
+
+    #[test]
+    fn a_replaced_sessions_ice_calls_leave_the_gate_alone() {
+        let mut gate = xbox::IceGate::default();
+        assert_eq!(step_gate(&mut gate, 2, 1, |gate| gate.gathered(json!(["old"]))), None);
+        assert_eq!(step_gate(&mut gate, 2, 1, xbox::IceGate::answer_set), None);
+        assert_eq!(step_gate(&mut gate, 2, 2, |gate| gate.gathered(json!(["new"]))), None);
+        assert_eq!(step_gate(&mut gate, 2, 2, xbox::IceGate::answer_set), Some(json!(["new"])));
     }
 
     fn game(name: &str) -> cloud::Game {

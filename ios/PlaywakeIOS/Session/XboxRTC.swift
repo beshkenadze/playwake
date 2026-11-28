@@ -11,6 +11,8 @@ import WebRTC
 final class XboxRTC: NSObject {
     struct Options {
         var stun: String?
+        /// The core's session, which the ICE calls name.
+        var session: UInt64 = 0
         var bitrateKbps: UInt32 = 20_000
         var width: UInt32 = 1280
         var height: UInt32 = 720
@@ -232,7 +234,7 @@ final class XboxRTC: NSObject {
                         self.emit(.state("answer set"))
                         // A replaced peer must not step the new session's ICE gate.
                         guard self.pc === pc else { return }
-                        self.exchangeCandidates { $0.iceAnswerSet() }
+                        self.exchangeCandidates { [session = self.options.session] in $0.iceAnswerSet(session: session) }
                     }
                 }
             } catch {
@@ -615,7 +617,7 @@ extension XboxRTC: RTCPeerConnectionDelegate {
         emit(.state("gathering \(newState.rawValue)"))
         if newState == .complete, peerConnection === pc {
             let local = localCandidates
-            exchangeCandidates { $0.iceGathered(local) }
+            exchangeCandidates { [session = options.session] in $0.iceGathered(local, session: session) }
         }
     }
 

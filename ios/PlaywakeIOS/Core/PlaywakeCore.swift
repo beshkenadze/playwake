@@ -81,7 +81,7 @@ enum CoreEvent {
     case consoles([XboxConsole])
     case cloud(games: [CloudGame], cached: Bool)
     case status(String)
-    case ready(stun: [String], heartbeatMs: UInt64)
+    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64)
     case done
     case pcs(computers: [PcComputer], games: [PcGame])
     case pcPin(pin: String, name: String)
@@ -212,17 +212,17 @@ final class PlaywakeCore {
 
     /// The console's answer is set. The core's ICE gate decides whether the
     /// candidates go now; `nil` means not yet.
-    func iceAnswerSet() -> Result<[RemoteCandidate]?, CoreError> {
-        Self.iceStep(pw_ice_answer_set())
+    func iceAnswerSet(session: UInt64) -> Result<[RemoteCandidate]?, CoreError> {
+        Self.iceStep(pw_ice_answer_set(session))
     }
 
     /// Local gathering is complete; `nil` means the answer is not set yet.
-    func iceGathered(_ candidates: [[String: Any]]) -> Result<[RemoteCandidate]?, CoreError> {
+    func iceGathered(_ candidates: [[String: Any]], session: UInt64) -> Result<[RemoteCandidate]?, CoreError> {
         guard let data = try? JSONSerialization.data(withJSONObject: candidates),
               let text = String(data: data, encoding: .utf8) else {
             return .failure(.message("Invalid candidates"))
         }
-        return Self.iceStep(pw_ice_gathered(text))
+        return Self.iceStep(pw_ice_gathered(session, text))
     }
 
     private static func iceStep(_ raw: UnsafeMutablePointer<CChar>?) -> Result<[RemoteCandidate]?, CoreError> {
@@ -333,7 +333,8 @@ final class PlaywakeCore {
         case "ready":
             event = .ready(
                 stun: object["iceServers"] as? [String] ?? [],
-                heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0)
+                heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0,
+                session: (object["session"] as? NSNumber)?.uint64Value ?? 0)
         case "done":
             event = .done
         case "pcs":

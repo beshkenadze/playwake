@@ -499,8 +499,8 @@ final class SessionController: ObservableObject {
             cloud = games
         case .status(let message):
             status = message
-        case .ready(let stun, _):
-            startMedia(stun: stun.first)
+        case .ready(let stun, _, let session):
+            startMedia(stun: stun.first, session: session)
         case .done:
             device = nil
             if account == .signingIn {
@@ -546,7 +546,7 @@ final class SessionController: ObservableObject {
         }
     }
 
-    private func startMedia(stun: String?) {
+    private func startMedia(stun: String?, session: UInt64) {
         guard streaming else { return }
         let rtc = XboxRTC(renderer: renderer)
         rtc.onStats = { [weak self] stats in
@@ -579,7 +579,7 @@ final class SessionController: ObservableObject {
         self.rtc = rtc
         Gamepad.shared.start()
         let dimensions = resolution(height)
-        rtc.start(.init(stun: stun, bitrateKbps: 20_000,
+        rtc.start(.init(stun: stun, session: session, bitrateKbps: 20_000,
                         width: dimensions.0, height: dimensions.1))
     }
 

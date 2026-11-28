@@ -17,12 +17,13 @@ struct XboxCoreTests {
 
 extension XboxCoreTests {
     @Test func readyCarriesTheCoresIceServers() {
-        let event = PlaywakeCore.event(#"{"event":"ready","iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}"#)
-        guard case .ready(let stun, let heartbeatMs) = event else {
+        let event = PlaywakeCore.event(#"{"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}"#)
+        guard case .ready(let stun, let heartbeatMs, let session) = event else {
             Issue.record("not a ready event")
             return
         }
         #expect(stun == ["stun:stun.example.org:3478"])
         #expect(heartbeatMs == 20000)
+        #expect(session == 7)
     }
 }
