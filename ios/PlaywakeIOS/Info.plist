@@ -26,6 +26,14 @@
 	<false/>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Playwake streams Xbox video from consoles on your local network.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://dl.bshk.app/products/playwake/appcast/stable.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>7p6FKPMwUPJlUS7ES9P1CYftrnR3koQ2wtW5r9Gx1n4=</string>
+	<key>SUShowReleaseNotes</key>
+	<false/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>
