@@ -119,8 +119,11 @@ av run --profile apple-release -- ios/scripts/release-testflight.sh --no-upload 
 ```
 
 The build is marked for internal testing only; external groups and App Store
-review stay manual decisions. xcodebuild creates the signing certificate and
-profiles with the API key.
+review stay manual decisions. With only an API key Xcode would sign with a
+cloud-managed certificate, which this key may not use, so `fastlane sigh`
+makes (or reuses) the profile `Playwake App Store` for an Apple Distribution
+certificate in the login keychain, and the export signs with that certificate.
+Needs `fastlane` and `jq`.
 
 **Mac → Zamok + Sparkle.** The Mac app is the Catalyst build, arm64 only,
 outside the Mac App Store (an app that updates itself is not allowed there).
