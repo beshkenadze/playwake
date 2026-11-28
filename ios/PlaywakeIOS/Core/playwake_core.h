@@ -55,6 +55,8 @@ char *pw_sdp(const char *offer);
 char *pw_ice(const char *candidates_json);
 void pw_keepalive(void);
 
+char *pw_xbox_channels(void);
+int32_t pw_is_h264_baseline(const char *profile_level_id);
 char *pw_munge_offer(const char *sdp, uint32_t bitrate, int capture);
 char *pw_handshake(uint32_t width, uint32_t height);
 int32_t pw_is_handshake_ack(const char *json);

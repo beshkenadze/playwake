@@ -122,6 +122,19 @@ pub struct Streaming {
     client_id: String,
 }
 
+/// The data channels of an Xbox stream, `(label, protocol)`, in the order
+/// they are created.
+pub const DATA_CHANNELS: [(&str, &str); 4] =
+    [("input", "1.0"), ("control", "controlV1"), ("message", "messageV1"), ("chat", "chatV1")];
+
+/// The H.264 profile-level-id the stream asks for: Constrained Baseline 3.1.
+pub const H264_PROFILE_LEVEL_ID: &str = "42001f";
+
+/// Whether an H.264 profile-level-id is Baseline, the profile the console sends.
+pub fn is_h264_baseline(profile_level_id: &str) -> bool {
+    profile_level_id.get(..2).is_some_and(|profile| profile.eq_ignore_ascii_case("42"))
+}
+
 pub struct SessionConfig {
     pub heartbeat: Duration,
     pub stun: Option<String>,
@@ -548,6 +561,14 @@ mod tests {
             line("candidate:2 1 UDP 90 10.0.0.3 9002 typ host", 0, None),
             line("candidate:3 1 UDP 80 10.0.0.4 9002 typ host", 0, None),
         ]);
+    }
+
+    #[test]
+    fn baseline_is_profile_0x42() {
+        assert!(is_h264_baseline(H264_PROFILE_LEVEL_ID));
+        assert!(is_h264_baseline("42e01f"));
+        assert!(!is_h264_baseline("640c1f"));
+        assert!(!is_h264_baseline(""));
     }
 
     #[test]

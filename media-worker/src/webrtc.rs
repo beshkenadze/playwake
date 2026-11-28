@@ -35,7 +35,7 @@ pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, trans
         .build();
     let video_caps = gst::Caps::builder("application/x-rtp")
         .field("media", "video").field("encoding-name", "H264").field("clock-rate", 90000i32)
-        .field("payload", 103i32).field("packetization-mode", "1").field("profile-level-id", "42001f")
+        .field("payload", 103i32).field("packetization-mode", "1").field("profile-level-id", playwake_core::xbox::H264_PROFILE_LEVEL_ID)
         .build();
     for caps in [&audio_caps, &video_caps] {
         // Raw signal emission: the typed emit_by_name return-value check rejects
@@ -62,7 +62,7 @@ pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, trans
 pub fn create_channels(rtc: &Arc<Mutex<Rtc>>) -> Result<(), String> {
     let element = rtc.lock().unwrap().element.clone();
     let mut channels = Channels::new();
-    for (label, protocol_name) in [("input", "1.0"), ("control", "controlV1"), ("message", "messageV1"), ("chat", "chatV1")] {
+    for (label, protocol_name) in playwake_core::xbox::DATA_CHANNELS {
         let options = gst::Structure::builder("application/data-channel")
             .field("ordered", true)
             .field("protocol", protocol_name)

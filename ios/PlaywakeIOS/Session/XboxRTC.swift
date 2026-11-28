@@ -171,8 +171,7 @@ final class XboxRTC: NSObject {
     }
 
     private func createChannels(on pc: RTCPeerConnection) {
-        for (label, proto) in [("input", "1.0"), ("control", "controlV1"),
-                               ("message", "messageV1"), ("chat", "chatV1")] {
+        for (label, proto) in core.xboxChannels() {
             let configuration = RTCDataChannelConfiguration()
             configuration.isOrdered = true
             configuration.protocol = proto
@@ -202,8 +201,8 @@ final class XboxRTC: NSObject {
     private func preferH264(_ transceiver: RTCRtpTransceiver) {
         let capabilities = factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindVideo)
         let h264 = capabilities.codecs.filter { $0.mimeType == "video/H264" }.sorted { a, b in
-            let aBaseline = (a.parameters["profile-level-id"] ?? "").hasPrefix("42")
-            let bBaseline = (b.parameters["profile-level-id"] ?? "").hasPrefix("42")
+            let aBaseline = core.isH264Baseline(profileLevelId: a.parameters["profile-level-id"] ?? "")
+            let bBaseline = core.isH264Baseline(profileLevelId: b.parameters["profile-level-id"] ?? "")
             return aBaseline && !bBaseline
         }
         guard !h264.isEmpty else { return }

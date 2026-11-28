@@ -406,6 +406,19 @@ pub extern "C" fn pw_keepalive() {
 
 // MARK: - Wire helpers
 
+/// The data channels (`[{label, protocol}]`) of an Xbox stream.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_xbox_channels() -> *mut c_char {
+    json_pointer(json!(xbox::DATA_CHANNELS.iter()
+        .map(|(label, protocol)| json!({ "label": label, "protocol": protocol })).collect::<Vec<_>>()))
+}
+
+/// 1 when an H.264 profile-level-id is the Baseline profile the console sends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_is_h264_baseline(profile_level_id: *const c_char) -> i32 {
+    unsafe { read_string(profile_level_id) }.is_some_and(|id| xbox::is_h264_baseline(&id)) as i32
+}
+
 /// `b=AS`/abs-capture-time munging. Returns `{"sdp": "...", "captureExtension": n}`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_munge_offer(text: *const c_char, bitrate: u32, capture: bool) -> *mut c_char {

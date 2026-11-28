@@ -228,6 +228,21 @@ final class PlaywakeCore {
 
     // MARK: - Media helpers
 
+    /// The data channels of an Xbox stream, in the order to create them.
+    func xboxChannels() -> [(label: String, proto: String)] {
+        guard let raw = pw_xbox_channels() else { return [] }
+        defer { pw_free_string(raw) }
+        let list = (try? JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8))) as? [[String: String]] ?? []
+        return list.compactMap { entry in
+            guard let label = entry["label"], let proto = entry["protocol"] else { return nil }
+            return (label, proto)
+        }
+    }
+
+    func isH264Baseline(profileLevelId: String) -> Bool {
+        pw_is_h264_baseline(profileLevelId) == 1
+    }
+
     func mungeOffer(_ sdp: String, bitrate: UInt32, captureTime: Bool) -> (sdp: String, captureExtension: UInt8?)? {
         guard let raw = pw_munge_offer(sdp, bitrate, captureTime ? 1 : 0) else { return nil }
         defer { pw_free_string(raw) }
