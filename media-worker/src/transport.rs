@@ -9,9 +9,6 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub const ABS_CAPTURE_TIME_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time";
-pub const ABS_SEND_TIME_URI: &str = "http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time";
-
 #[derive(Default)]
 pub struct Transport {
     pub capture_extension: Option<u8>,
@@ -23,72 +20,6 @@ pub struct Transport {
     anchors: HashMap<u32, (u32, f64)>,
     sr_samples: HashMap<u32, Vec<f64>>,
     pub video_ssrcs: Vec<u32>,
-}
-
-/// Insert b=AS and (when capturing) the abs-capture-time extmap into the
-/// m=video section, Python munge parity.
-pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, Option<u8>) {
-    let mut lines: Vec<String> = text.split("\r\n").map(str::to_string).collect();
-    let Some(start) = lines.iter().position(|line| line.starts_with("m=video ")) else {
-        return (text.to_string(), None);
-    };
-    let mut end = lines.iter().skip(start + 1).position(|line| line.starts_with("m="))
-        .map(|offset| start + 1 + offset)
-        .unwrap_or(lines.len());
-    let mut first_attr = lines[start..end].iter().position(|line| line.starts_with("a="))
-        .map(|offset| start + offset)
-        .unwrap_or(end);
-    if let Some(bitrate) = bitrate {
-        lines.insert(first_attr, format!("b=AS:{bitrate}"));
-        first_attr += 1;
-        end += 1;
-    }
-    let mut extension = None;
-    if capture {
-        let mut used: Vec<u8> = Vec::new();
-        for line in &lines[start..end] {
-            if let Some(rest) = line.strip_prefix("a=extmap:") {
-                if let Some(id) = rest.split(|c: char| c == '/' || c.is_whitespace()).next()
-                    .and_then(|id| id.parse::<u8>().ok())
-                {
-                    used.push(id);
-                }
-            }
-        }
-        if let Some(id) = (1..=14).rev().find(|id| !used.contains(id)) {
-            lines.insert(first_attr, format!("a=extmap:{id}/recvonly {ABS_CAPTURE_TIME_URI}"));
-            extension = Some(id);
-        }
-    }
-    while lines.last().is_some_and(|line| line.is_empty()) {
-        lines.pop();
-    }
-    let mut out = lines.join("\r\n");
-    out.push_str("\r\n");
-    (out, extension)
-}
-
-/// Answer inspection: which capture/send-time extensions the console agreed to.
-pub fn inspect_answer(text: &str) -> (Option<u8>, bool) {
-    let mut in_video = false;
-    let mut capture = None;
-    let mut send_time = false;
-    for line in text.split("\r\n") {
-        if line.starts_with("m=") {
-            in_video = line.starts_with("m=video ");
-            continue;
-        }
-        if !in_video { continue; }
-        if let Some(rest) = line.strip_prefix("a=extmap:") {
-            let mut parts = rest.splitn(2, |c: char| c.is_whitespace());
-            let id_part = parts.next().unwrap_or("");
-            let uri = parts.next().unwrap_or("");
-            let id = id_part.split('/').next().and_then(|id| id.parse::<u8>().ok());
-            if uri == ABS_CAPTURE_TIME_URI { capture = id; }
-            if uri == ABS_SEND_TIME_URI { send_time = true; }
-        }
-    }
-    (capture, send_time)
 }
 
 pub fn rtp_key(data: &[u8]) -> Option<u64> {
@@ -247,47 +178,6 @@ pub fn request_transport_stats(webrtc: &gst::Element, transport: &Arc<Mutex<Tran
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn munge_inserts_bitrate_and_extmap() {
-        let offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\na=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid\r\n";
-        let (out, ext) = munge_offer(offer, Some(20000), true);
-        assert!(out.contains("b=AS:20000\r\n"));
-        assert_eq!(ext, Some(14));
-        assert!(out.contains("a=extmap:14/recvonly "));
-        assert!(out.contains(ABS_CAPTURE_TIME_URI));
-    }
-
-    #[test]
-    fn munge_without_capture_has_no_extmap() {
-        let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\n";
-        let (out, ext) = munge_offer(offer, Some(1000), false);
-        assert_eq!(ext, None);
-        assert!(!out.contains("extmap:14"));
-    }
-
-    #[test]
-    fn munge_without_a_limit_has_no_bitrate_line() {
-        let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\n";
-        let (out, _) = munge_offer(offer, None, false);
-        assert_eq!(out, offer);
-    }
-
-    #[test]
-    fn munge_without_a_limit_still_adds_the_capture_extension() {
-        let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:14 urn:x\r\na=mid:video1\r\n";
-        let (out, ext) = munge_offer(offer, None, true);
-        assert_eq!(ext, Some(13));
-        assert!(out.contains("m=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:13/recvonly "));
-    }
-
-    #[test]
-    fn answer_inspection_finds_extensions() {
-        let answer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:14/recvonly http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time\r\na=extmap:5 http://www.webrtc.org/experiments/rtp-hdrext/abs-send-time\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=extmap:14 http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time\r\n";
-        let (capture, send) = inspect_answer(answer);
-        assert_eq!(capture, Some(14));
-        assert!(send);
-    }
 
     #[test]
     fn ntp_conversion_known_value() {

@@ -148,7 +148,7 @@ pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: Option<u32>) {
             protocol::error("offer SDP serialization failed");
             return;
         };
-        let (munged, extension) = transport::munge_offer(&text, bitrate, capture);
+        let (munged, extension) = playwake_core::sdp::munge_offer(&text, bitrate, capture);
         if let Some(id) = extension {
             transport_arc.lock().unwrap().capture_extension = Some(id);
         }
@@ -176,7 +176,7 @@ pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: Option<u32>) {
 
 pub fn set_answer(rtc: &Arc<Mutex<Rtc>>, sdp_text: &str) {
     let element = rtc.lock().unwrap().element.clone();
-    let (capture, send_time) = transport::inspect_answer(sdp_text);
+    let (capture, send_time) = playwake_core::sdp::inspect_answer(sdp_text);
     {
         let rtc = rtc.lock().unwrap();
         let mut transport = rtc.transport.lock().unwrap();

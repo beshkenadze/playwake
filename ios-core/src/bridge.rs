@@ -410,7 +410,7 @@ pub extern "C" fn pw_keepalive() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_munge_offer(text: *const c_char, bitrate: u32, capture: bool) -> *mut c_char {
     let Some(text) = (unsafe { read_string(text) }) else { return std::ptr::null_mut() };
-    let (sdp, extension) = sdp::munge_offer(&text, bitrate, capture);
+    let (sdp, extension) = sdp::munge_offer(&text, Some(bitrate), capture);
     json_pointer(json!({ "sdp": sdp, "captureExtension": extension }))
 }
 
