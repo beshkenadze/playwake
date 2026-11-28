@@ -7,7 +7,7 @@ let project = Project(
         .package(
             url: "https://github.com/stasel/WebRTC.git",
             from: "158.0.0"
-        )
+        ),
     ],
     settings: .settings(
         base: [
@@ -33,6 +33,7 @@ let project = Project(
                     ]
                 )
             ],
+            resources: ["PlaywakeIOS/Resources/**"],
             scripts: [
                 .pre(
                     script: "\"$SRCROOT/scripts/build-rust-core.sh\"",
@@ -41,11 +42,14 @@ let project = Project(
                 )
             ],
             dependencies: [
-                .package(product: "WebRTC")
+                .package(product: "WebRTC"),
             ],
             settings: .settings(
                 base: [
                     "PRODUCT_NAME": "Playwake",
+                    // Release scripts pass the git tag and commit count instead.
+                    "MARKETING_VERSION": "0.0.0",
+                    "CURRENT_PROJECT_VERSION": "0",
                     "CODE_SIGN_STYLE": "Automatic",
                     "DEVELOPMENT_TEAM": "Q8H6GWJ658",
                     "CODE_SIGN_IDENTITY": "Apple Development",
@@ -54,7 +58,7 @@ let project = Project(
                     "TARGETED_DEVICE_FAMILY": "1,2",
                     "SUPPORTS_MACCATALYST": "YES",
                     "ENABLE_PREVIEWS": "YES",
-                    "ASSETCATALOG_COMPILER_APPICON_NAME": "",
+                    "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
                     "SWIFT_OBJC_BRIDGING_HEADER": "PlaywakeIOS/Core/playwake_core.h",
                     "LIBRARY_SEARCH_PATHS": ["$(SRCROOT)/Rust"],
                     "OTHER_LDFLAGS": [
