@@ -33,10 +33,34 @@ nice -n 10 xcodebuild archive -quiet -jobs 4 \
     MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" \
     "${ASC_AUTH[@]}"
 
-export_options "$WORK/ExportOptions.plist" app-store-connect "$DESTINATION" \
-    '<key>manageAppVersionAndBuildNumber</key><false/>
+# With only an API key Xcode signs with a cloud-managed certificate, which
+# this key may not use. fastlane sigh makes (or reuses) an App Store profile
+# for an Apple Distribution certificate in the local keychain instead.
+key_json=$(mktemp)
+trap 'rm -f "$key_json"' EXIT
+printf '{"key_id":"%s","issuer_id":"%s","key_filepath":"%s"}' "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$ASC_KEY_PATH" > "$key_json"
+fastlane sigh --api_key_path "$key_json" --app_identifier "$BUNDLE_ID" --team_id "$TEAM_ID" \
+    --provisioning_name "Playwake App Store" --output_path "$WORK" --filename AppStore.mobileprovision
+PROFILE_UUID=$(security cms -D -i "$WORK/AppStore.mobileprovision" | plutil -extract UUID raw -)
+
+cat > "$WORK/ExportOptions.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>method</key><string>app-store-connect</string>
+	<key>destination</key><string>$DESTINATION</string>
+	<key>teamID</key><string>$TEAM_ID</string>
+	<key>signingStyle</key><string>manual</string>
+	<key>signingCertificate</key><string>Apple Distribution</string>
+	<key>provisioningProfiles</key>
+	<dict><key>$BUNDLE_ID</key><string>$PROFILE_UUID</string></dict>
+	<key>manageAppVersionAndBuildNumber</key><false/>
 	<key>testFlightInternalTestingOnly</key><true/>
-	<key>uploadSymbols</key><true/>'
+	<key>uploadSymbols</key><true/>
+</dict>
+</plist>
+PLIST
 xcodebuild -exportArchive -archivePath "$ARCHIVE" \
     -exportOptionsPlist "$WORK/ExportOptions.plist" -exportPath "$WORK/export" \
     "${ASC_AUTH[@]}"

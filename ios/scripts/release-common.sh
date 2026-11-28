@@ -4,6 +4,7 @@
 
 IOS_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 TEAM_ID=Q8H6GWJ658
+BUNDLE_ID=app.bshk.playwake
 OUT="$IOS_DIR/build/release"
 
 die() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -53,22 +54,4 @@ generate_project() {
     (cd "$IOS_DIR" && tuist generate --no-open) || status=$?
     if [[ $made == 1 ]]; then rmdir "$IOS_DIR/Tuist"; fi
     [[ $status == 0 ]] || die "tuist generate failed"
-}
-
-# Writes an export options plist: $1 path, $2 method, $3 destination,
-# $4 optional extra plist keys.
-export_options() {
-    cat > "$1" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-	<key>method</key><string>$2</string>
-	<key>destination</key><string>$3</string>
-	<key>teamID</key><string>$TEAM_ID</string>
-	<key>signingStyle</key><string>automatic</string>
-	${4:-}
-</dict>
-</plist>
-PLIST
 }
