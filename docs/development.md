@@ -1,22 +1,21 @@
 # Developing Playwake
 
 The interface, Xbox sign-in and discovery, and session signaling run in Rust
-and GPUI Kit. A local PyGObject worker handles WebRTC, hardware decode, audio,
-input and presentation through GStreamer. It receives SDP and ICE over a
-subprocess pipe. The browser opens for Microsoft sign-in.
+and GPUI Kit. The `playwake-media` worker (Rust, gstreamer-rs) handles WebRTC,
+hardware decode, audio, input and presentation through GStreamer. It receives
+SDP and ICE over a subprocess pipe. The browser opens for Microsoft sign-in.
 
 ## Run from source
 
-Install GStreamer, PyGObject with the Gst/GstWebRTC/GstSdp/GstVideo typelibs,
-GStreamer WebRTC, ICE and SCTP plugins, H.264/Opus plugins, X11 video output,
-and Python evdev. An AMD VA-API H.264 decoder is preferred. Run:
+Install GStreamer with the WebRTC, ICE and SCTP plugins, H.264/Opus plugins and
+X11 video output. An AMD VA-API H.264 decoder is preferred. Run:
 
 ```sh
 cargo run --locked
 ```
 
 The media worker can be placed beside the executable or selected with
-`ALLY_MEDIA_WORKER`. Set `ALLY_GST_PYTHON` for the interpreter and
+`ALLY_MEDIA_WORKER`; without it the app does not stream. Set
 `ALLY_GST_RUNTIME` for a private GStreamer library directory. On Gamescope,
 `ALLY_GAMESCOPE_FOCUS=1` brings the X11 app window to the front. No SteamOS
 system package changes are needed if these dependencies are installed in a
@@ -54,11 +53,12 @@ its checks. GitHub generates the release notes. The release attaches
 
 - Linux uses X11/XWayland embedding, VA-API and evdev.
 - Windows has decoder selection for D3D11/D3D12, generic GStreamer video/audio
-  sinks, and a Rust gilrs gamepad adapter. It needs a matching MSVC GPUI build,
-  Python/PyGObject and GStreamer runtime.
+  sinks, and a Rust gilrs gamepad adapter. It needs a matching MSVC GPUI build
+  and GStreamer runtime. `playwake-media` builds only for Linux, so these
+  builds do not stream.
 - macOS has decoder selection for VideoToolbox, generic GStreamer video/audio
   sinks, and the same gilrs adapter. It needs a matching GPUI build and the
-  GStreamer/PyGObject runtime.
+  GStreamer runtime; like Windows, it does not stream.
 
 Windows and macOS are portability paths, not validated builds. The prototype
 opens a separate GStreamer video window on non-X11 platforms. Validation must
@@ -141,12 +141,10 @@ physical display scanout are different measurement points.
 
 ## Native media worker
 
-The workspace also builds `playwake-media`, a native Rust worker on
-gstreamer-rs that speaks the same JSON-lines stdio protocol as the Python
-worker (including `--menu-input` and `--selftest`). The host prefers the
-sibling `playwake-media` binary and falls back to `gstreamer_player.py` for
-installs that predate the native bundle; `ALLY_MEDIA_WORKER` overrides both
-(a `.py` path selects the Python worker, anything else a native executable).
+The workspace also builds `playwake-media`, the native Rust worker on
+gstreamer-rs. It speaks a JSON-lines stdio protocol with the app (including
+`--menu-input` and `--selftest`). The app runs the sibling `playwake-media`
+binary, or the one `ALLY_MEDIA_WORKER` names; a missing worker is an error.
 
 Build and test it with:
 
