@@ -93,6 +93,56 @@ On Mac Catalyst the GameController framework only exposes controllers to the
 focused app, so a pad that was connected before launch is adopted as soon as
 the Playwake window is focused (the app polls for it once per second).
 
+## Release
+
+The version is the newest `v*` tag reachable from HEAD (`v0.2.0` gives
+`0.2.0`); the build number is `git rev-list --count HEAD`. Both scripts refuse
+uncommitted changes and shallow clones. Commit before each run: TestFlight and
+Zamok each accept a build number only once.
+
+Secrets come from 1Password through AgentVault (`agentvault.yaml`, profile
+`apple-release`): the App Store Connect API key id and issuer from
+`Developer/App Store Connect Notary Key`, the Zamok key from
+`Private/Zamok`. The API key's private part is the file
+`~/.appstoreconnect/private_keys/AuthKey_<key id>.p8`. The Developer ID
+Application certificate must be in the login keychain.
+
+**iOS → TestFlight.** Once, by hand, create the App Store Connect record
+(Apple ID with 2FA; Apple's API cannot create apps):
+`scripts/create-app-record.sh <apple-id>`. Then:
+
+```sh
+av run --profile apple-release -- ios/scripts/release-testflight.sh             # archive + upload
+av run --profile apple-release -- ios/scripts/release-testflight.sh --no-upload # archive + signed .ipa only
+```
+
+The build is marked for internal testing only; external groups and App Store
+review stay manual decisions. xcodebuild creates the signing certificate and
+profiles with the API key.
+
+**Mac → Zamok + Sparkle.** The Mac app is the Catalyst build, arm64 only,
+outside the Mac App Store (an app that updates itself is not allowed there).
+
+```sh
+av run --profile apple-release -- ios/scripts/release-mac.sh             # build, sign, notarize, DMG, Zamok draft
+av run --profile apple-release -- ios/scripts/release-mac.sh --no-upload # build and sign only
+```
+
+The script builds without signing, signs nested code first with Developer ID
+and the hardened runtime (`scripts/sign-mac-app.py`), then `zamokctl`
+notarizes, staples, packs a DMG and uploads a **draft**. It never publishes.
+After approval, publish exactly that draft:
+`zamokctl promote --config ios/zamok.config.json --short-version <v> --version <build>`.
+The feed `https://dl.bshk.app/products/playwake/appcast/stable.xml` exists
+after the first publication.
+
+Sparkle has no Mac Catalyst build. The macOS bundle `PlaywakeMacUpdater`
+links it and carries `Sparkle.framework` inside; the Catalyst app embeds the
+bundle in `Contents/PlugIns` and loads it at launch (`App/MacUpdater.swift`),
+which adds **Check for Updates…** to the app menu and daily checks. Debug
+builds and iOS do not load it. `SUPublicEDKey` in `Info.plist` is the public
+half of the Zamok product's `SPARKLE_UPDATE` key; Zamok keeps the private half.
+
 ## Latency lab
 
 `-autolab` sends synthetic 720p60 frames through H.264 encode, transport,
