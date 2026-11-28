@@ -242,9 +242,11 @@ fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Ve
             _ => {}
         }
         if fs::symlink_metadata(&new).is_ok() {
-            let removed = fs::remove_file(&old);
+            // Copied before, by a launch that stopped short of removing it.
+            let copied = read(&old).is_ok_and(|bytes| fs::read(&new).is_ok_and(|kept| kept == bytes));
+            let removed = copied && fs::remove_file(&old).is_ok();
             crate::journal::record("state_migration", serde_json::json!({"file": name, "result": "superseded",
-                "removed": removed.is_ok()}));
+                "removed": removed}));
             continue;
         }
         match copy_checked(&old, &new, &read) {
@@ -387,6 +389,7 @@ mod tests {
         std::os::unix::fs::symlink(root.path().join("elsewhere"), old.join("playwake-session.pc.json")).unwrap();
         assert_eq!(migrate(&old, &session, read_local).unwrap().kept, vec!["playwake-session.pc.json".to_string()]);
         assert!(!session.with_extension(PCS).exists());
+        assert_eq!(fs::read_link(old.join("playwake-session.pc.json")).unwrap(), root.path().join("elsewhere"));
     }
 
     #[test]
@@ -405,13 +408,15 @@ mod tests {
     }
 
     #[test]
-    fn a_file_already_in_the_new_directory_wins() {
-        let (_root, old, session) = state(&["playwake-session.pc.json"]);
+    fn a_file_already_in_the_new_directory_wins_and_the_old_one_goes_only_if_the_same() {
+        let (_root, old, session) = state(&["playwake-session.pc.json", "playwake-session.preferences.json"]);
         fs::create_dir_all(session.parent().unwrap()).unwrap();
-        fs::write(session.with_extension(PCS), "new").unwrap();
-        assert_eq!(migrate(&old, &session, never_read).unwrap(), Migration::default());
-        assert_eq!(fs::read_to_string(session.with_extension(PCS)).unwrap(), "new");
-        assert!(!old.join("playwake-session.pc.json").exists());
+        fs::write(session.with_extension(PCS), "").unwrap();
+        fs::write(session.with_extension(PREFERENCES), "old playwake-session.preferences.json").unwrap();
+        assert_eq!(migrate(&old, &session, read_local).unwrap(), Migration::default());
+        assert_eq!(fs::read_to_string(session.with_extension(PCS)).unwrap(), "");
+        assert_eq!(fs::read_to_string(old.join("playwake-session.pc.json")).unwrap(), "old playwake-session.pc.json");
+        assert!(!old.join("playwake-session.preferences.json").exists());
     }
 
     #[test]

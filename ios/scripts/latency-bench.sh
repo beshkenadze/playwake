@@ -26,11 +26,15 @@ xcodebuild -workspace "$IOS_ROOT/PlaywakeIOS.xcworkspace" -scheme PlaywakeIOS \
 
 APP="$IOS_ROOT/build/DerivedData/Build/Products/Debug-iphonesimulator/Playwake.app"
 
-# Keep the signed-in session across the reinstall.
+# Keep the signed-in session across the reinstall, each file where it was:
+# the state directory whole, and what an older build left in Documents.
+STATE_DIR="Library/Application Support/$BUNDLE"
 SESSION_TMP=$(mktemp -d)
+mkdir "$SESSION_TMP/Documents"
 if OLD_DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null); then
-    for f in "$OLD_DATA"/Documents/playwake-session*.json "$OLD_DATA/Library/Application Support/$BUNDLE"/playwake-session*.json; do
-        [ -f "$f" ] && cp -p "$f" "$SESSION_TMP/" || true
+    [ -d "$OLD_DATA/$STATE_DIR" ] && cp -Rp "$OLD_DATA/$STATE_DIR" "$SESSION_TMP/state"
+    for f in "$OLD_DATA"/Documents/playwake-session*.json; do
+        [ -f "$f" ] && cp -p "$f" "$SESSION_TMP/Documents/" || true
     done
 fi
 
@@ -39,10 +43,13 @@ xcrun simctl uninstall "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
 
 NEW_DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
-STATE="$NEW_DATA/Library/Application Support/$BUNDLE"
-mkdir -p -m 700 "$STATE"
-for f in "$SESSION_TMP"/*.json; do
-    [ -f "$f" ] && cp -p "$f" "$STATE/" || true
+if [ -d "$SESSION_TMP/state" ]; then
+    mkdir -p "$(dirname "$NEW_DATA/$STATE_DIR")"
+    cp -Rp "$SESSION_TMP/state" "$NEW_DATA/$STATE_DIR"
+fi
+mkdir -p "$NEW_DATA/Documents"
+for f in "$SESSION_TMP"/Documents/*.json; do
+    [ -f "$f" ] && cp -p "$f" "$NEW_DATA/Documents/" || true
 done
 rm -rf "$SESSION_TMP"
 # shellcheck disable=SC2086
