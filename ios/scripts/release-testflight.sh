@@ -42,7 +42,18 @@ jq -n --arg id "$ASC_KEY_ID" --arg issuer "$ASC_ISSUER_ID" --rawfile key "$ASC_K
     '{key_id: $id, issuer_id: $issuer, key: $key, in_house: false}' > "$key_json"
 fastlane sigh --api_key_path "$key_json" --app_identifier "$BUNDLE_ID" --team_id "$TEAM_ID" \
     --provisioning_name "Playwake App Store" --output_path "$WORK" --filename AppStore.mobileprovision
-PROFILE_UUID=$(security cms -D -i "$WORK/AppStore.mobileprovision" | plutil -extract UUID raw -)
+security cms -D -i "$WORK/AppStore.mobileprovision" > "$WORK/AppStore.plist"
+PROFILE_UUID=$(plutil -extract UUID raw "$WORK/AppStore.plist")
+# The keychain can hold several "Apple Distribution" identities: sign with
+# the one the profile names.
+identities=$(security find-identity -v -p codesigning)
+CERT_SHA1=
+for i in 0 1 2 3 4 5; do
+    der=$(plutil -extract "DeveloperCertificates.$i" raw "$WORK/AppStore.plist" 2>/dev/null) || break
+    sha=$(printf '%s' "$der" | base64 -D | shasum -a 1 | awk '{ print toupper($1) }')
+    if grep -q "$sha" <<<"$identities"; then CERT_SHA1=$sha; break; fi
+done
+[[ -n $CERT_SHA1 ]] || die "no certificate of the App Store profile is in the keychain"
 
 cat > "$WORK/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -53,7 +64,7 @@ cat > "$WORK/ExportOptions.plist" <<PLIST
 	<key>destination</key><string>$DESTINATION</string>
 	<key>teamID</key><string>$TEAM_ID</string>
 	<key>signingStyle</key><string>manual</string>
-	<key>signingCertificate</key><string>Apple Distribution</string>
+	<key>signingCertificate</key><string>$CERT_SHA1</string>
 	<key>provisioningProfiles</key>
 	<dict><key>$BUNDLE_ID</key><string>$PROFILE_UUID</string></dict>
 	<key>manageAppVersionAndBuildNumber</key><false/>
