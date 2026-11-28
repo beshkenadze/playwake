@@ -13,11 +13,13 @@ pub struct Session {
 pub(super) const PREFERENCES: &str = "preferences.json";
 pub(super) const PCS: &str = "pc.json";
 pub(super) const CLOUD_CATALOG: &str = "cloud-catalog.json";
-/// The marks of a move from an older directory: done, to be tried again, and
-/// signed out meanwhile, so the older sign-in must not come back.
+/// The marks of a move from an older directory: done, and signed out while
+/// it waits to be tried again, so the older sign-in must not come back.
 const MIGRATED: &str = "migrated";
-const MIGRATING: &str = "migrating";
 const SIGNED_OUT: &str = "signed-out";
+
+/// A move from an older directory failed in this run and waits for the next.
+static MIGRATION_PENDING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(super) fn path() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("ALLY_SESSION_FILE").filter(|path| !path.is_empty()) {
@@ -224,7 +226,9 @@ pub struct Migration {
 /// cannot be written, on a full disk say, stays too, but the migration is not
 /// done: it fails, and the next launch tries again.
 pub fn migrate_from(old_dir: &Path) -> io::Result<Migration> {
-    migrate(old_dir, &path()?, read_local, write_checked)
+    let result = migrate(old_dir, &path()?, read_local, write_checked);
+    MIGRATION_PENDING.store(result.is_err(), std::sync::atomic::Ordering::Relaxed);
+    result
 }
 
 fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>,
@@ -283,13 +287,10 @@ fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Ve
             "removed": removed.is_ok()}));
     }
     if let Some(error) = write_error {
-        let _ = fs::File::create(session.with_extension(MIGRATING));
         return Err(error);
     }
     fs::File::create(done)?;
-    for mark in [MIGRATING, SIGNED_OUT] {
-        let _ = fs::remove_file(session.with_extension(mark));
-    }
+    let _ = fs::remove_file(session.with_extension(SIGNED_OUT));
     Ok(migration)
 }
 
@@ -333,19 +334,20 @@ fn dataless(metadata: &fs::Metadata) -> bool {
 }
 
 pub fn clear() -> io::Result<()> {
-    clear_at(&path()?)
+    clear_at(&path()?, MIGRATION_PENDING.load(std::sync::atomic::Ordering::Relaxed))
 }
 
-fn clear_at(session: &Path) -> io::Result<()> {
-    match fs::remove_file(session) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        result => result?,
-    }
-    // A move still to be tried again must not bring the older sign-in back.
-    if fs::symlink_metadata(session.with_extension(MIGRATING)).is_ok() {
+/// Removes the sign-in. With a move from an older directory still to be
+/// tried again, it first marks that the older sign-in must stay there; if
+/// the mark cannot be written, the sign-in stays and the error says so.
+fn clear_at(session: &Path, migration_pending: bool) -> io::Result<()> {
+    if migration_pending && fs::symlink_metadata(session.with_extension(MIGRATED)).is_err() {
         fs::File::create(session.with_extension(SIGNED_OUT))?;
     }
-    Ok(())
+    match fs::remove_file(session) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
 }
 
 
@@ -483,13 +485,23 @@ mod tests {
         };
         assert!(migrate(&old, &session, read_local, disk_full).is_err());
         write_json(session.clone(), &"another sign-in").unwrap();
-        clear_at(&session).unwrap();
+        clear_at(&session, true).unwrap();
 
         assert_eq!(migrate(&old, &session, read_local, write_checked).unwrap(), Migration::default());
         assert!(!session.exists(), "the older sign-in came back");
         assert!(old.join("playwake-session.json").exists());
         assert!(session.with_extension(MIGRATED).exists());
-        assert!(!session.with_extension(MIGRATING).exists() && !session.with_extension(SIGNED_OUT).exists());
+        assert!(!session.with_extension(SIGNED_OUT).exists());
+    }
+
+    #[test]
+    fn a_sign_out_that_cannot_mark_the_older_sign_in_keeps_the_current_one() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session.json");
+        write_json(session.clone(), &"sign-in").unwrap();
+        fs::create_dir(session.with_extension(SIGNED_OUT)).unwrap();
+        assert!(clear_at(&session, true).is_err());
+        assert!(session.exists());
     }
 
     #[test]
@@ -497,8 +509,12 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let session = root.path().join("session.json");
         write_json(session.clone(), &"sign-in").unwrap();
-        clear_at(&session).unwrap();
+        clear_at(&session, false).unwrap();
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
+        write_json(session.clone(), &"sign-in").unwrap();
+        fs::File::create(session.with_extension(MIGRATED)).unwrap();
+        clear_at(&session, true).unwrap();
+        assert!(!session.exists() && !session.with_extension(SIGNED_OUT).exists());
     }
 
     #[test]
