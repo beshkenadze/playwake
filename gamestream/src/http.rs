@@ -116,17 +116,19 @@ const CONFIRM_FIRST: &str = "410";
 /// answer to the launch. `send` makes one request with the verb; `ask` asks
 /// the host again which app runs. Another app is ended only when the request
 /// names it, also when the host asks to confirm instead of naming it first.
+/// The consent ends one app, once.
 fn start_app(running: u32, request: &Launch, mut send: impl FnMut(&str) -> Result<String>,
     ask: impl FnOnce() -> Result<u32>) -> std::result::Result<String, LaunchError>
 {
-    let verb = match start(running, request.app, request.end_other)? {
+    let mut end_other = request.end_other;
+    let verb = match start(running, request.app, end_other)? {
         Start::Launch => "launch",
         Start::Resume => "resume",
-        Start::EndOtherThenLaunch => { check_status(&send("cancel")?)?; "launch" }
+        Start::EndOtherThenLaunch => { check_status(&send("cancel")?)?; end_other = None; "launch" }
     };
     let answer = send(verb)?;
     if verb != "launch" || status_code(&answer).as_deref() != Some(CONFIRM_FIRST) { return Ok(answer); }
-    match start(ask()?, request.app, request.end_other)? {
+    match start(ask()?, request.app, end_other)? {
         Start::EndOtherThenLaunch => Ok(send("launch")?),
         // It names no other app: there is nothing to agree to.
         Start::Launch | Start::Resume => Err(check_status(&answer).err().unwrap_or_default().into()),
@@ -605,6 +607,10 @@ mod tests {
         let (outcome, sent) = start_with(9, Some(9), &["<root status_code=\"503\" status_message=\"Busy\"/>"], 9);
         assert_eq!(outcome, Err(LaunchError::Failed("Busy".into())));
         assert_eq!(sent, ["cancel"]);
+        // The consent ended app 9 once; a new run of it that took its place is asked about again.
+        let (outcome, sent) = start_with(9, Some(9), &["<root status_code=\"200\"/>", CONFIRM_FIRST], 9);
+        assert_eq!(outcome, Err(LaunchError::OtherApp(9)));
+        assert_eq!(sent, ["cancel", "launch"]);
     }
 
     #[test]
