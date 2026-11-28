@@ -41,10 +41,6 @@ final class PcPlayer {
                                          guard let data else { return }
                                          PcPlayer.playing?.decode(data, length, sets: sets, lengths: lengths,
                                                                   count: count, hevc: hevc)
-                                     },
-                                     audio: { data, length in
-                                         guard let data else { return }
-                                         PcPlayer.playing?.sound.play(data, length)
                                      })
         if session == 0 { stop() }
         return session != 0
@@ -216,9 +212,12 @@ final class PcPlayer {
     }
 }
 
-/// Plays the PC's sound: one 5 ms Opus packet after another, decoded by
-/// Core Audio. At most a few packets wait, so the sound stays close to live.
-private final class OpusPlayer {
+/// Plays the PC's sound. The core decides what each 5 ms slot holds (an
+/// Opus packet, a concealed loss or silence); this decodes it with Core Audio
+/// and keeps a few slots scheduled ahead of the speaker, taking the next one
+/// each time the speaker has played one, so the speaker's clock paces the
+/// sound.
+final class OpusPlayer {
     private let engine = AVAudioEngine()
     private let node = AVAudioPlayerNode()
     private let pcm = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 2)!
@@ -230,27 +229,42 @@ private final class OpusPlayer {
         return AVAudioFormat(streamDescription: &description)!
     }()
     private lazy var converter = AVAudioConverter(from: opus, to: pcm)
-    private let lock = NSLock()
-    private var waiting = 0
-    private var stopped = false
-    /// Packets that may wait to be played: 40 ms.
-    private let mostWaiting = 8
+    /// Every call into the core and the decoder happens here, one at a time.
+    private let queue = DispatchQueue(label: "io.playwake.pc.sound", qos: .userInteractive)
+    private static let slot: AVAudioFrameCount = 240
+    private var packet = [UInt8](repeating: 0, count: 1500)
+    private var running = false
+    /// Frames handed to the player since it started.
+    private var scheduled: AVAudioFramePosition = 0
+    /// Frames to keep scheduled beyond what the player has played: one
+    /// hardware buffer and a slot to spare.
+    private var lead: AVAudioFramePosition = 3 * AVAudioFramePosition(slot)
 
     func start() {
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback)
+        // Small hardware buffers keep the sound close to the picture.
+        try? session.setPreferredIOBufferDuration(0.005)
+        try? session.setActive(true)
+        let hardware = AVAudioFramePosition((session.ioBufferDuration * 48_000).rounded(.up))
+        lead = max(2 * AVAudioFramePosition(Self.slot), hardware + AVAudioFramePosition(Self.slot))
+        LabLog.write("pc: sound buffer \(Int(session.ioBufferDuration * 1000)) ms, \(lead / 48) ms ahead, " +
+                     "output \(Int(session.outputLatency * 1000)) ms")
         #endif
         engine.attach(node)
         engine.connect(node, to: engine.mainMixerNode, format: pcm)
         do { try engine.start() } catch { LabLog.write("pc: no sound (\(error))") }
         node.play()
+        queue.sync {
+            running = true
+            scheduled = 0
+            fill()
+        }
     }
 
     func stop() {
-        lock.lock()
-        stopped = true
-        lock.unlock()
+        queue.sync { running = false }
         node.stop()
         engine.stop()
         #if os(iOS)
@@ -258,21 +272,56 @@ private final class OpusPlayer {
         #endif
     }
 
-    /// Called on the stream's thread.
-    func play(_ data: UnsafePointer<UInt8>, _ length: Int) {
-        lock.lock()
-        // Late sound is worse than a gap: drop what would wait too long.
-        let take = !stopped && waiting < mostWaiting
-        if take { waiting += 1 }
-        lock.unlock()
-        guard take else { return }
-        guard let converter, let out = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 960) else { return done() }
-        let packet = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: max(length, 1))
-        packet.data.copyMemory(from: data, byteCount: length)
-        packet.byteLength = UInt32(length)
-        packet.packetCount = 1
-        packet.packetDescriptions?[0] = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0,
-                                                                     mDataByteSize: UInt32(length))
+    /// Schedules slots until the player has `lead` frames ahead of it.
+    private func fill() {
+        guard running else { return }
+        let played = node.lastRenderTime.flatMap { node.playerTime(forNodeTime: $0) }?.sampleTime ?? 0
+        let plan = Self.plan(scheduled: scheduled, played: played, lead: lead)
+        scheduled = plan.start
+        for _ in 0..<plan.slots {
+            let buffer = nextSlot()
+            scheduled += AVAudioFramePosition(buffer.frameLength)
+            node.scheduleBuffer(buffer, completionCallbackType: .dataConsumed) { [weak self] _ in
+                self?.queue.async { self?.fill() }
+            }
+        }
+    }
+
+    /// Where scheduling goes on from, and how many slots it takes to have
+    /// `lead` frames ahead of what the player has played. The player's clock
+    /// runs on while it has nothing to play; what it missed is not made up,
+    /// or the delay would grow by it for good.
+    static func plan(scheduled: AVAudioFramePosition, played: AVAudioFramePosition,
+                     lead: AVAudioFramePosition) -> (start: AVAudioFramePosition, slots: Int) {
+        let start = max(scheduled, played)
+        let missing = played + lead - start
+        let slot = AVAudioFramePosition(Self.slot)
+        return (start, missing > 0 ? Int((missing + slot - 1) / slot) : 0)
+    }
+
+    /// The next 5 ms from the core, decoded: always exactly one slot long.
+    private func nextSlot() -> AVAudioPCMBuffer {
+        let out = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 960)!
+        let length = packet.withUnsafeMutableBufferPointer { pw_pc_sound($0.baseAddress, $0.count) }
+        // 0 is a lost packet: decoding no data makes the decoder conceal it.
+        if length >= 0 { decode(Int(length), into: out) }
+        let decoded = Int(min(out.frameLength, Self.slot))
+        for channel in 0..<Int(pcm.channelCount) {
+            guard let samples = out.floatChannelData?[channel] else { continue }
+            for frame in decoded..<Int(Self.slot) { samples[frame] = 0 }
+        }
+        out.frameLength = Self.slot
+        return out
+    }
+
+    private func decode(_ length: Int, into out: AVAudioPCMBuffer) {
+        guard let converter else { return }
+        let compressed = AVAudioCompressedBuffer(format: opus, packetCapacity: 1, maximumPacketSize: max(length, 1))
+        packet.withUnsafeBytes { compressed.data.copyMemory(from: $0.baseAddress!, byteCount: length) }
+        compressed.byteLength = UInt32(length)
+        compressed.packetCount = 1
+        compressed.packetDescriptions?[0] = AudioStreamPacketDescription(mStartOffset: 0, mVariableFramesInPacket: 0,
+                                                                         mDataByteSize: UInt32(length))
         var given = false
         var error: NSError?
         converter.convert(to: out, error: &error) { _, status in
@@ -282,18 +331,7 @@ private final class OpusPlayer {
             }
             given = true
             status.pointee = .haveData
-            return packet
+            return compressed
         }
-        lock.lock()
-        let playing = !stopped && out.frameLength > 0
-        lock.unlock()
-        guard playing else { return done() }
-        node.scheduleBuffer(out) { [weak self] in self?.done() }
-    }
-
-    private func done() {
-        lock.lock()
-        waiting -= 1
-        lock.unlock()
     }
 }

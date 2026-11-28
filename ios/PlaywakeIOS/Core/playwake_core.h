@@ -109,14 +109,19 @@ void pw_pc_pair(pw_emit callback, const char *address);
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
-/// One Opus packet, 48 kHz stereo, 5 ms. Valid for the call only.
-typedef void (*pw_pc_audio)(const uint8_t *data, size_t length);
 /// Streams the app with this `id` (from `pcs`). Returns the stream's
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
-/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `video` and
-/// `audio` are called on the stream's own thread.
+/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `video` is
+/// called on the stream's own thread. The speaker takes the sound with
+/// `pw_pc_sound`.
 uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uint32_t height, uint32_t fps,
-                  uint32_t bitrate_kbps, bool hdr, pw_pc_video video, pw_pc_audio audio);
+                  uint32_t bitrate_kbps, bool hdr, pw_pc_video video);
+/// Writes the next 5 ms of the PC stream's sound into `buffer`: returns the
+/// length of an Opus packet (48 kHz stereo) to decode and play, 0 when the
+/// decoder conceals a lost packet (decode no data), or -1 for 5 ms of silence
+/// (also without a stream). Call it each time the speaker has room for 5 ms
+/// more, from one thread: the speaker's clock paces the sound.
+int32_t pw_pc_sound(uint8_t *buffer, size_t capacity);
 /// Sends a routed pad state (after `pw_route_input`) to the PC stream.
 void pw_pc_gamepad(const pw_pad *pad);
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its

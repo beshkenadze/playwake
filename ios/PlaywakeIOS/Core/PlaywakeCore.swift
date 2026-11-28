@@ -176,8 +176,8 @@ final class PlaywakeCore {
 
     /// The stream's session, or 0 when it could not start.
     func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, video, audio)
+                  video: pw_pc_video) -> UInt64 {
+        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, video)
     }
 
     /// The positions of `names` that match `query`, best first.

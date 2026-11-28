@@ -1,6 +1,7 @@
 //! A running stream: the handshake, then one thread each for the control
 //! stream, video and audio. Events reach the caller through a channel.
 
+use crate::audio::{AudioStats, Playout, Sound};
 use crate::control::{self, Cipher, Gamepad, MouseButton, Touch};
 use crate::enet::{self, Enet};
 use crate::video::{Assembler, Frame};
@@ -30,7 +31,9 @@ pub struct Config {
 #[derive(Debug, PartialEq)]
 pub enum Event {
     Video(Frame),
-    /// One Opus packet: 48 kHz stereo, 5 ms.
+    /// One Opus packet: 48 kHz stereo, 5 ms, as it arrives; only packets
+    /// that come after the last one. `Stream::sound` hands out the same
+    /// sound in order, repaired and paced for the speaker.
     Audio(Vec<u8>),
     /// Motor strengths for the gamepad, low and high frequency.
     Rumble(u16, u16),
@@ -170,6 +173,7 @@ fn queue_gamepad(waiting: &mut VecDeque<Gamepad>, state: Gamepad) {
 
 pub struct Stream {
     control: Arc<Control>,
+    sound: Arc<Mutex<Playout>>,
     /// The host takes touches: it said so in its stream description.
     touch: bool,
     stop: Arc<AtomicBool>,
@@ -235,7 +239,7 @@ impl Stream {
         let video = Media::open(on_port(ports.video), &ports.ping_payload, Duration::ZERO)?;
         // The system grants what its limit allows; a smaller buffer still works.
         let _ = socket2::SockRef::from(&video.socket).set_recv_buffer_size(VIDEO_RECEIVE_BUFFER);
-        let mut audio = Media::open(on_port(ports.audio), &ports.ping_payload, AUDIO_PING_OFFSET)?;
+        let audio = Media::open(on_port(ports.audio), &ports.ping_payload, AUDIO_PING_OFFSET)?;
         let control = Arc::new(Control {
             enet: Enet::connect(on_port(ports.control), ports.connect_data, CONNECT_TIMEOUT)?,
             cipher: Mutex::new(Cipher::new(&session.key)),
@@ -302,25 +306,21 @@ impl Stream {
         let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
         threads.push(thread::spawn(move || play_video(video, &link, &sender, &running)));
 
-        let running = stop.clone();
-        threads.push(thread::spawn(move || {
-            const RTP_HEADER: usize = 12;
-            const OPUS_DATA: u8 = 97;
-            let mut buffer = vec![0u8; 2048];
-            let mut last = None;
-            while !running.load(Ordering::Relaxed) {
-                let Ok(datagram) = audio.receive(&mut buffer) else { continue };
-                if datagram.len() <= RTP_HEADER || datagram[1] != OPUS_DATA { continue; }
-                let sequence = u16::from_be_bytes([datagram[2], datagram[3]]);
-                // Sound is played as it arrives, so a late packet or a repeat
-                // has no place left to go.
-                if !follows(sequence, last) { continue; }
-                last = Some(sequence);
-                let _ = events.send(Event::Audio(datagram[RTP_HEADER..].to_vec()));
-            }
-        }));
+        let sound = Arc::new(Mutex::new(Playout::new()));
+        let (running, playout) = (stop.clone(), sound.clone());
+        threads.push(thread::spawn(move || receive_sound(audio, &playout, &events, &running)));
 
-        Ok((Self { control, touch: ports.touch, stop, threads: Mutex::new(threads) }, receiver))
+        Ok((Self { control, sound, touch: ports.touch, stop, threads: Mutex::new(threads) }, receiver))
+    }
+
+    /// The next 5 ms of sound for the speaker. Call it each time the speaker
+    /// has room for 5 ms more, so that its clock paces the sound.
+    pub fn sound(&self) -> Sound {
+        self.sound.lock().unwrap().pull()
+    }
+
+    pub fn audio_stats(&self) -> AudioStats {
+        self.sound.lock().unwrap().stats()
     }
 
     /// Sends the gamepad state to the host at once.
@@ -413,6 +413,24 @@ fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, ru
             asked_at = Instant::now();
             link.send(CHANNEL_URGENT, control::REQUEST_IDR, &[0, 0]);
         }
+    }
+}
+
+/// Hands the sound datagrams to the playout until `running` says stop, and
+/// each Opus packet that comes after the last one to the events.
+fn receive_sound(mut audio: Media, sound: &Mutex<Playout>, events: &mpsc::Sender<Event>, running: &AtomicBool) {
+    const RTP_HEADER: usize = 12;
+    const OPUS_DATA: u8 = 97;
+    let mut buffer = vec![0u8; 2048];
+    let mut last = None;
+    while !running.load(Ordering::Relaxed) {
+        let Ok(datagram) = audio.receive(&mut buffer) else { continue };
+        sound.lock().unwrap().push(datagram);
+        if datagram.len() <= RTP_HEADER || datagram[1] != OPUS_DATA { continue; }
+        let sequence = u16::from_be_bytes([datagram[2], datagram[3]]);
+        if !follows(sequence, last) { continue; }
+        last = Some(sequence);
+        let _ = events.send(Event::Audio(datagram[RTP_HEADER..].to_vec()));
     }
 }
 
@@ -533,7 +551,7 @@ mod tests {
             gamepads: Mutex::new(VecDeque::new()),
             motion: Mutex::new(None),
         });
-        let mut stream = Stream { control, touch: false, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) };
+        let mut stream = Stream { control, sound: Default::default(), touch: false, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) };
         for _ in 0..IN_FLIGHT + 3 { stream.mouse_move(1, -1); }
         stream.mouse_move(0, 0);
         stream.scroll(0);
@@ -618,6 +636,28 @@ mod tests {
     }
 
     #[test]
+    fn sound_reaches_the_events_as_it_comes_and_the_playout_in_order() {
+        use crate::audio::tests::data;
+        let sender = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let audio = Media::open(sender.local_addr().unwrap(), &[0; 16], Duration::from_secs(60)).unwrap();
+        let to = ("127.0.0.1", audio.socket.local_addr().unwrap().port());
+        let (events, received) = mpsc::channel();
+        let sound = Arc::new(Mutex::new(Playout::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (playout, stopped) = (sound.clone(), stop.clone());
+        let receiver = thread::spawn(move || receive_sound(audio, &playout, &events, &stopped));
+        for sequence in [1u16, 0, 2, 3] { sender.send_to(&data(sequence, &[sequence as u8]), to).unwrap(); }
+        // The events keep what they always had: forward packets as they come.
+        let got: Vec<Event> = (0..3).map(|_| received.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
+        assert_eq!(got, [Event::Audio(vec![1]), Event::Audio(vec![2]), Event::Audio(vec![3])]);
+        stop.store(true, Ordering::Relaxed);
+        receiver.join().unwrap();
+        let mut playout = sound.lock().unwrap();
+        assert_eq!((0..4).map(|_| playout.pull()).collect::<Vec<_>>(),
+            (0..4u8).map(|byte| Sound::Play(vec![byte])).collect::<Vec<_>>());
+    }
+
+    #[test]
     fn plays_sound_packets_only_forward() {
         assert!(follows(7, None));
         assert!(follows(101, Some(100)));
@@ -645,7 +685,7 @@ mod tests {
             while !running.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(1)); }
             done.store(true, Ordering::Relaxed);
         });
-        drop(Stream { control, touch: false, stop, threads: Mutex::new(vec![worker]) });
+        drop(Stream { control, sound: Default::default(), touch: false, stop, threads: Mutex::new(vec![worker]) });
         assert!(finished.load(Ordering::Relaxed));
         host.join().unwrap();
     }

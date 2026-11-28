@@ -2,6 +2,7 @@
 //! Written from the protocol as the open-source Moonlight client and Sunshine
 //! implement it; it shares no code with them.
 
+mod audio;
 mod control;
 mod discovery;
 mod enet;
@@ -13,6 +14,7 @@ mod rtsp;
 mod stream;
 mod video;
 
+pub use audio::{AudioStats, Playout, Sound};
 pub use control::*;
 pub use discovery::discover;
 pub use http::{App, Host, Launch, ServerInfo, Session};
