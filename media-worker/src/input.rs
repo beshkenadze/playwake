@@ -1,7 +1,6 @@
 //! Input packets (38-byte Playwire packet): sent at once on every gamepad
 //! change and on an 8 ms tick otherwise, with evdev sampling, the route state
 //! machine, pulse overrides and external gamepad state.
-//! Port of media/gstreamer_player.py:859-921 + StreamInput wiring.
 
 use crate::{clock, protocol, route::{Route, Routed, RouteEvent, GUIDE}, x11::{self, PointerEvent}};
 use playwake_core::input::{Device, InputEvent, MouseButton, PcInput, Sink, Usage};

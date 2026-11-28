@@ -1,6 +1,5 @@
 //! Transport diagnostics: abs-capture-time RTP extension parsing, RTCP
 //! sender-report clock gaps, and webrtcbin get-stats transport reporting.
-//! Port of media/gstreamer_player.py:803-813, 1039-1124, 1437-1458.
 
 use crate::{clock, protocol};
 use gstreamer as gst;

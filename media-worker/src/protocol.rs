@@ -1,7 +1,6 @@
 //! JSON-lines stdio protocol shared with the host (`src/media.rs`).
 //! Commands arrive one object per line on stdin; events leave one object per
-//! line on stdout with a top-level `event` tag. Field names are byte-identical
-//! to the Python worker's protocol.
+//! line on stdout with a top-level `event` tag.
 
 use serde::Deserialize;
 pub use playwake_core::pc::StreamRequest as Pc;

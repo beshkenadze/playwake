@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the SteamOS release bundle: playwake binary + Python worker + launcher +
+# Build the SteamOS release bundle: playwake binary + playwake-media worker + launcher +
 # branding + installer, packed as dist/playwake-<version>-steamos-x86_64.tar.gz.
 #
 # Default: build inside an ubuntu:22.04 Docker container (glibc 2.35, so the

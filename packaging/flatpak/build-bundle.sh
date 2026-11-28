@@ -29,25 +29,19 @@ trap 'rm -rf -- "$scratch"' EXIT
 build="$scratch/build"
 
 flatpak build-init "$build" "$id" org.freedesktop.Sdk org.freedesktop.Platform "$runtime"
-flatpak build --share=network --filesystem="$packaging:ro" "$build" \
-    python3 -m pip install --no-compile --target=/app/lib/python3.14/site-packages \
-    --requirement "$packaging/requirements.txt"
 
 install -Dm755 "$binary" "$build/files/libexec/playwake/playwake"
 strip --strip-debug "$build/files/libexec/playwake/playwake"
 media_binary="$(dirname -- "$binary")/playwake-media"
-if [[ -x "$media_binary" ]]; then
-    install -Dm755 "$media_binary" "$build/files/libexec/playwake/playwake-media"
-    strip --strip-debug "$build/files/libexec/playwake/playwake-media"
-fi
+[[ -x "$media_binary" ]] || { echo "playwake-media not found next to $binary" >&2; exit 1; }
+install -Dm755 "$media_binary" "$build/files/libexec/playwake/playwake-media"
+strip --strip-debug "$build/files/libexec/playwake/playwake-media"
 install -Dm755 "$source/launch-steamos.sh" "$build/files/libexec/playwake/launch-steamos.sh"
-install -Dm644 -t "$build/files/libexec/playwake" "$source/media/"{gstreamer_player,stream_overlay}.py
 install -Dm755 /usr/bin/xprop "$build/files/bin/xprop"
 install -Dm644 "$xres_library" "$build/files/lib/libXRes.so.1"
 install -Dm644 "$xres_license" "$build/files/share/licenses/libXres/COPYING"
 install -Dm644 "$xprop_license" "$build/files/share/licenses/xprop/COPYING"
 install -Dm644 "$source/LICENSE" "$build/files/share/licenses/$id/LICENSE"
-python_path=/app/lib/python3.14/site-packages
 cat > "$build/files/bin/playwake" <<'LAUNCHER'
 #!/bin/sh
 exec /app/libexec/playwake/launch-steamos.sh "$@"
@@ -63,7 +57,6 @@ ffmpeg -nostdin -hide_banner -loglevel error -i "$source/assets/branding/icon.pn
 
 flatpak build-finish --command=playwake --share=network --share=ipc \
     --socket=x11 --socket=pulseaudio --device=dri --device=input \
-    --env="PYTHONPATH=$python_path" \
     "$build"
 flatpak build-export "$scratch/repo" "$build" stable
 # Record Flathub as the runtime source in the local-install bundle.

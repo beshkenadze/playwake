@@ -1,5 +1,5 @@
 //! X11 stream controls and diagnostics composited above the video child.
-//! Port of media/stream_overlay.py: the overlay child lives on the SAME Xlib
+//! The overlay child lives on the SAME Xlib
 //! display as the video child (events pumped by the video tick); cairo draws
 //! through an Xlib surface on that display.
 

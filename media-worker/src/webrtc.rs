@@ -1,5 +1,4 @@
-//! webrtcbin setup, offer/answer/ICE glue and SDP munging, parity with
-//! media/gstreamer_player.py:508-820.
+//! webrtcbin setup and offer/answer/ICE glue.
 
 use crate::{handshake::Channels, protocol, transport::Transport};
 use playwake_core::xbox::IceCandidate;

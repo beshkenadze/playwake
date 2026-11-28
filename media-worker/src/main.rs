@@ -1,7 +1,6 @@
 //! Native GStreamer media worker for Playwake.
 //!
-//! Speaks the same JSON-lines stdio protocol as `media/gstreamer_player.py`
-//! (host side: `src/media.rs`). Milestones 1-3: webrtc glue, handshake,
+//! Speaks a JSON-lines stdio protocol with the app (host side: `src/media.rs`). Milestones 1-3: webrtc glue, handshake,
 //! pipeline, probes, diagnostics, input loop, evdev routing, X11 embedding,
 //! Vulkan adoption, Gamescope focus and the menu-input mode. Overlay drawing
 //! and latency trials land in milestone 4.
