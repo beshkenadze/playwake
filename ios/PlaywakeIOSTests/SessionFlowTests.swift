@@ -36,6 +36,26 @@ struct SessionFlowTests {
         }
     }
 
+    @Test func aPcThatRunsAnotherAppAsksBeforeTheStartEndsIt() throws {
+        let refused = PlaywakeCore.event(#"{"event":"pcEnded","session":3,"error":"The PC is running another app","#
+            + #""other":{"app":1,"name":"Desktop"}}"#)
+        guard case .pcEnded(let session, let error, let other)? = refused else { throw Unexpected() }
+        #expect(session == 3 && error == "The PC is running another app")
+        let desktop = try #require(other)
+        #expect(desktop == PcOtherApp(app: 1, name: "Desktop"))
+        let game = PcGame(id: "gamestream://den/2", name: "Steam", pc: "den", running: false, cover: nil,
+                          letter: "S", monogram: "S", hue: 0)
+        #expect(SessionController.replaceAsked(after: .pc(game), other: desktop)
+                == SessionController.PcReplace(game: game, other: desktop))
+        // A stream that ended for another reason asks nothing.
+        guard case .pcEnded(_, _, let none)? = PlaywakeCore.event(
+            #"{"event":"pcEnded","session":3,"error":"Lost the PC","other":null}"#) else { throw Unexpected() }
+        #expect(none == nil)
+        #expect(SessionController.replaceAsked(after: .pc(game), other: nil) == nil)
+    }
+
+    private struct Unexpected: Error {}
+
     @Test func aPcSearchMessageGoesOnceThePcsCome() {
         withController { controller in
             controller.addPc(address: "192.0.2.1")

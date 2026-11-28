@@ -352,6 +352,19 @@ struct PcView: View {
                 Text("Open Sunshine on \(pairing.name), go to PIN and enter \(pairing.pin).")
             }
         }
+        .alert(controller.pcReplace.map(Self.replaceTitle) ?? "",
+               isPresented: Binding(get: { controller.pcReplace != nil },
+                                    set: { if !$0 { controller.cancelReplace() } }),
+               presenting: controller.pcReplace) { replace in
+            Button("Close it and start \(replace.game.name)", role: .destructive) { controller.confirmReplace() }
+            Button("Cancel", role: .cancel) { controller.cancelReplace() }
+        } message: { replace in
+            Text("Starting \(replace.game.name) closes it. Unsaved progress in it can be lost.")
+        }
+    }
+
+    private static func replaceTitle(_ replace: SessionController.PcReplace) -> String {
+        replace.other.name.isEmpty ? "The PC is running another app" : "The PC is running \(replace.other.name)"
     }
 }
 
