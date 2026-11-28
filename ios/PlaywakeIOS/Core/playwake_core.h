@@ -119,7 +119,9 @@ typedef struct {
 } pw_panel;
 /// The PC stream for a screen `screen_width`×`screen_height` pixels (either
 /// orientation) that shows `screen_fps` frames a second: `height` pixels high
-/// in its shape at `fps`, each 0 for the screen's own (Auto).
+/// (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other value, 0
+/// too, is the screen's own (Auto). The width is a multiple of 8 and at most
+/// 4096, the height even, the rate never above the screen's.
 pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t screen_fps, uint32_t height, uint32_t fps);
 /// Streams the app with this `id` (from `pcs`). Returns the stream's
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,

@@ -165,7 +165,8 @@ pub struct PwPanel {
 
 /// The PC stream for a screen `screen_width`×`screen_height` pixels (either
 /// orientation) that shows `screen_fps` frames a second: `height` pixels
-/// high in its shape at `fps`, each 0 for the screen's own (Auto).
+/// high (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other
+/// value, 0 too, is the screen's own (Auto). See `pc::Panel::chosen`.
 #[unsafe(no_mangle)]
 pub extern "C" fn pw_pc_panel(screen_width: u32, screen_height: u32, screen_fps: u32, height: u32, fps: u32) -> PwPanel {
     let pc::Panel { width, height, fps } = pc::Panel::screen(screen_width, screen_height, screen_fps).chosen(height, fps);
