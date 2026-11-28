@@ -226,7 +226,12 @@ pub struct Migration {
 /// cannot be written, on a full disk say, stays too, but the migration is not
 /// done: it fails, and the next launch tries again.
 pub fn migrate_from(old_dir: &Path) -> io::Result<Migration> {
-    let result = migrate(old_dir, &path()?, read_local, write_checked);
+    migrate_remembered(old_dir, &path()?, read_local, write_checked)
+}
+
+fn migrate_remembered(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>,
+    write: impl Fn(&Path, &[u8]) -> io::Result<()>) -> io::Result<Migration> {
+    let result = migrate(old_dir, session, read, write);
     MIGRATION_PENDING.store(result.is_err(), std::sync::atomic::Ordering::Relaxed);
     result
 }
@@ -334,7 +339,11 @@ fn dataless(metadata: &fs::Metadata) -> bool {
 }
 
 pub fn clear() -> io::Result<()> {
-    clear_at(&path()?, MIGRATION_PENDING.load(std::sync::atomic::Ordering::Relaxed))
+    clear_remembered(&path()?)
+}
+
+fn clear_remembered(session: &Path) -> io::Result<()> {
+    clear_at(session, MIGRATION_PENDING.load(std::sync::atomic::Ordering::Relaxed))
 }
 
 /// Removes the sign-in. With a move from an older directory still to be
@@ -483,11 +492,12 @@ mod tests {
         } else {
             write_checked(path, bytes)
         };
-        assert!(migrate(&old, &session, read_local, disk_full).is_err());
+        // The only test of the process's memory of a failed move.
+        assert!(migrate_remembered(&old, &session, read_local, disk_full).is_err());
         write_json(session.clone(), &"another sign-in").unwrap();
-        clear_at(&session, true).unwrap();
+        clear_remembered(&session).unwrap();
 
-        assert_eq!(migrate(&old, &session, read_local, write_checked).unwrap(), Migration::default());
+        assert_eq!(migrate_remembered(&old, &session, read_local, write_checked).unwrap(), Migration::default());
         assert!(!session.exists(), "the older sign-in came back");
         assert!(old.join("playwake-session.json").exists());
         assert!(session.with_extension(MIGRATED).exists());
