@@ -96,6 +96,11 @@ fn console_json(console: &xbox::Console) -> Value {
 /// arrive, so an older one cannot bring back its list.
 static CLOUD_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// A new request number: every earlier request stops being the latest.
+fn retire_cloud_requests(requests: &std::sync::atomic::AtomicU64) -> u64 {
+    requests.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 fn is_latest(requests: &std::sync::atomic::AtomicU64, request: u64) -> bool {
     requests.load(Ordering::Relaxed) == request
 }
@@ -245,6 +250,8 @@ pub extern "C" fn pw_sign_out(callback: Emit) {
         cancel.store(true, Ordering::Relaxed);
     }
     pw_stop();
+    // A catalog still fetching covers must not bring the old account's games back.
+    retire_cloud_requests(&CLOUD_REQUEST);
     *lock(account_slot()) = None;
     match session_store::clear() {
         Ok(()) => emit_event(callback, json!({ "event": "signedOut" })),
@@ -279,7 +286,7 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         emit_error(callback, "Not signed in");
         return;
     };
-    let request = CLOUD_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let request = retire_cloud_requests(&CLOUD_REQUEST);
     thread::spawn(move || {
         let cached = cloud::cached_catalog(&account);
         if let Some(games) = &cached {
@@ -298,11 +305,12 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         let games = fresh.or(cached).unwrap_or_default();
         let urls: Vec<String> = games.iter().filter_map(cover_url).collect();
         let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
-        cloud::fetch_covers(&urls, || {
-            if is_latest(&CLOUD_REQUEST, request) {
-                emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
-            }
-        });
+        let resend = || if is_latest(&CLOUD_REQUEST, request) {
+            emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
+        };
+        cloud::fetch_covers(&urls, resend);
+        // Covers an older request fetched meanwhile are on disk too.
+        resend();
     });
 }
 
@@ -600,10 +608,12 @@ mod tests {
     #[test]
     fn only_the_latest_catalog_request_is_latest() {
         let requests = std::sync::atomic::AtomicU64::new(0);
-        let older = requests.fetch_add(1, Ordering::Relaxed) + 1;
-        let newer = requests.fetch_add(1, Ordering::Relaxed) + 1;
+        let older = retire_cloud_requests(&requests);
+        let newer = retire_cloud_requests(&requests);
         assert!(!is_latest(&requests, older));
         assert!(is_latest(&requests, newer));
+        retire_cloud_requests(&requests);
+        assert!(!is_latest(&requests, newer), "a sign-out retires the newest request too");
     }
 
     #[test]
