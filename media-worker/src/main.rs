@@ -752,7 +752,7 @@ fn start(
 
 #[cfg(target_os = "linux")]
 fn on_ack(slot: &Slot, channels: &handshake::Channels, data: &str, width: u32, height: u32) {
-    if !handshake::is_handshake_ack(data) { return; }
+    if !playwake_core::handshake::is_ack(data) { return; }
     let mut guard = slot.lock().unwrap();
     let Some(w) = guard.as_mut() else { return };
     handshake::handshake_ack(channels, width, height, w.start_time);
