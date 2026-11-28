@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::{env, fs, io, path::PathBuf};
+use std::{env, fs, io::{self, Write}, path::{Path, PathBuf}};
 
 #[derive(Deserialize, Serialize)]
 pub struct Session {
@@ -8,6 +8,11 @@ pub struct Session {
     #[serde(default)]
     pub catalog_key: Option<String>,
 }
+
+/// The extensions of the files kept next to the session file.
+pub(super) const PREFERENCES: &str = "preferences.json";
+pub(super) const PCS: &str = "pc.json";
+pub(super) const CLOUD_CATALOG: &str = "cloud-catalog.json";
 
 pub(super) fn path() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("ALLY_SESSION_FILE").filter(|path| !path.is_empty()) {
@@ -134,7 +139,7 @@ impl Preferences {
 
 pub fn load_preferences() -> Preferences {
     let mut prefs: Preferences = path().ok()
-        .and_then(|path| fs::File::open(path.with_extension("preferences.json")).ok())
+        .and_then(|path| fs::File::open(path.with_extension(PREFERENCES)).ok())
         .and_then(|file| serde_json::from_reader(file).ok())
         .unwrap_or_default();
     prefs.height = supported_stream_height(prefs.height);
@@ -172,21 +177,132 @@ fn supported_stream_height(saved: u32) -> u32 {
 }
 
 pub fn save_preferences(prefs: Preferences) -> io::Result<()> {
-    write_json(path()?.with_extension("preferences.json"), &prefs)
+    write_json(path()?.with_extension(PREFERENCES), &prefs)
 }
 
 pub(super) fn write_json(path: PathBuf, data: &impl Serialize) -> io::Result<()> {
-    let parent = path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| std::path::Path::new("."));
-    let mut dir = fs::DirBuilder::new();
-    dir.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
-    dir.create(parent)?;
+    let parent = parent_dir(&path);
+    create_private_dir(parent)?;
     let file = tempfile::NamedTempFile::new_in(parent)?;
     serde_json::to_writer(file.as_file(), data)?;
     file.as_file().sync_all()?;
     file.persist(path)?;
     Ok(())
+}
+
+fn parent_dir(path: &Path) -> &Path {
+    path.parent().filter(|path| !path.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."))
+}
+
+fn create_private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
+/// What [`migrate_from`] did with the state kept in an older directory.
+#[derive(Debug, Default, PartialEq)]
+pub struct Migration {
+    pub moved: usize,
+    /// The files left where they were because they could not be read, such as
+    /// one iCloud has moved to the cloud.
+    pub kept: Vec<String>,
+}
+
+/// Moves the session file and the files kept next to it from `old_dir` to
+/// the session's directory, once. A file is copied, checked and only then
+/// removed from `old_dir`; a file that cannot be read stays there, and a file
+/// already in the session's directory wins. Once done, `old_dir` is not read
+/// again, so a file kept there cannot bring back a sign-in later.
+pub fn migrate_from(old_dir: &Path) -> io::Result<Migration> {
+    migrate(old_dir, &path()?, read_local)
+}
+
+fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result<Migration> {
+    let mut migration = Migration::default();
+    let done = session.with_extension("migrated");
+    if fs::symlink_metadata(&done).is_ok() {
+        return Ok(migration);
+    }
+    let new_dir = parent_dir(session);
+    create_private_dir(new_dir)?;
+    if fs::canonicalize(old_dir).ok() == fs::canonicalize(new_dir).ok() {
+        return Ok(migration);
+    }
+    let files = [session.to_path_buf(), session.with_extension(PREFERENCES), session.with_extension(PCS),
+        session.with_extension(CLOUD_CATALOG)];
+    for new in files {
+        let Some(name) = new.file_name() else { continue };
+        let old = old_dir.join(name);
+        let name = name.to_string_lossy().into_owned();
+        match fs::symlink_metadata(&old) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            _ => {}
+        }
+        if fs::symlink_metadata(&new).is_ok() {
+            let removed = fs::remove_file(&old);
+            crate::journal::record("state_migration", serde_json::json!({"file": name, "result": "superseded",
+                "removed": removed.is_ok()}));
+            continue;
+        }
+        match copy_checked(&old, &new, &read) {
+            Ok(()) => {
+                migration.moved += 1;
+                let removed = fs::remove_file(&old);
+                crate::journal::record("state_migration", serde_json::json!({"file": name, "result": "moved",
+                    "removed": removed.is_ok()}));
+            }
+            Err(error) => {
+                crate::journal::record("state_migration", serde_json::json!({"file": name, "result": "kept",
+                    "error": error.to_string()}));
+                migration.kept.push(name);
+            }
+        }
+    }
+    fs::File::create(done)?;
+    Ok(migration)
+}
+
+/// Copies `old` to `new` through a private temporary file, which replaces
+/// nothing and only becomes `new` once it reads back the same.
+fn copy_checked(old: &Path, new: &Path, read: &impl Fn(&Path) -> io::Result<Vec<u8>>) -> io::Result<()> {
+    let bytes = read(old)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent_dir(new))?;
+    file.write_all(&bytes)?;
+    file.as_file().sync_all()?;
+    if fs::read(file.path())? != bytes {
+        return Err(io::Error::other("the copy reads back different"));
+    }
+    file.persist_noclobber(new).map_err(|error| error.error)?;
+    Ok(())
+}
+
+/// The bytes of a regular file that is on this disk. A file iCloud has moved
+/// to the cloud is not read: that would wait for a download, or fail.
+fn read_local(path: &Path) -> io::Result<Vec<u8>> {
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "not a regular file"));
+    }
+    if dataless(&metadata) {
+        return Err(io::Error::other("only in iCloud (dataless)"));
+    }
+    fs::read(path)
+}
+
+fn dataless(metadata: &fs::Metadata) -> bool {
+    const SF_DATALESS: u32 = 0x4000_0000;
+    #[cfg(target_os = "macos")]
+    return std::os::macos::fs::MetadataExt::st_flags(metadata) & SF_DATALESS != 0;
+    #[cfg(target_os = "ios")]
+    return std::os::ios::fs::MetadataExt::st_flags(metadata) & SF_DATALESS != 0;
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    {
+        let _ = (metadata, SF_DATALESS);
+        false
+    }
 }
 
 pub fn clear() -> io::Result<()> {
@@ -200,6 +316,120 @@ pub fn clear() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state(names: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("Documents");
+        fs::create_dir(&old).unwrap();
+        for name in names {
+            fs::write(old.join(name), format!("old {name}")).unwrap();
+        }
+        let session = root.path().join("Application Support/app/playwake-session.json");
+        (root, old, session)
+    }
+
+    fn never_read(path: &Path) -> io::Result<Vec<u8>> {
+        panic!("read {}", path.display())
+    }
+
+    const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
+        "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn migration_moves_the_state_files_privately_and_leaves_the_others() {
+        let (_root, old, session) = state(&[&STATE[..], &["lab.log", "ui-snapshot.png", "notes.json"]].concat());
+        fs::create_dir(old.join("covers")).unwrap();
+        let migration = migrate(&old, &session, read_local).unwrap();
+        assert_eq!(migration, Migration { moved: 4, kept: vec![] });
+        let new = session.parent().unwrap();
+        for name in STATE {
+            assert_eq!(fs::read_to_string(new.join(name)).unwrap(), format!("old {name}"));
+            assert!(!old.join(name).exists(), "{name} stayed in the old directory");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                assert_eq!(fs::metadata(new.join(name)).unwrap().permissions().mode() & 0o777, 0o600, "{name}");
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(fs::metadata(new).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        for name in ["lab.log", "ui-snapshot.png", "notes.json", "covers"] {
+            assert!(old.join(name).exists(), "{name} was moved");
+        }
+        let mut left: Vec<_> = fs::read_dir(new).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left.len(), STATE.len() + 1, "{left:?}");
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_stays_and_the_rest_moves() {
+        let (_root, old, session) = state(&STATE);
+        let read = |path: &Path| if path.ends_with("playwake-session.json") {
+            Err(io::Error::from_raw_os_error(11))
+        } else {
+            fs::read(path)
+        };
+        let migration = migrate(&old, &session, read).unwrap();
+        assert_eq!(migration, Migration { moved: 3, kept: vec!["playwake-session.json".into()] });
+        assert_eq!(fs::read_to_string(old.join("playwake-session.json")).unwrap(), "old playwake-session.json");
+        assert!(!session.exists());
+        assert!(session.with_extension(PCS).exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_not_followed_and_stays() {
+        let (root, old, session) = state(&[]);
+        fs::write(root.path().join("elsewhere"), "secret").unwrap();
+        std::os::unix::fs::symlink(root.path().join("elsewhere"), old.join("playwake-session.pc.json")).unwrap();
+        assert_eq!(migrate(&old, &session, read_local).unwrap().kept, vec!["playwake-session.pc.json".to_string()]);
+        assert!(!session.with_extension(PCS).exists());
+    }
+
+    #[test]
+    fn the_migration_runs_once_so_a_kept_file_cannot_sign_in_again() {
+        let (_root, old, session) = state(&STATE);
+        let unreadable = |path: &Path| if path.ends_with("playwake-session.json") {
+            Err(io::Error::from_raw_os_error(11))
+        } else {
+            fs::read(path)
+        };
+        migrate(&old, &session, unreadable).unwrap();
+        fs::write(old.join("playwake-session.pc.json"), "later").unwrap();
+        assert_eq!(migrate(&old, &session, never_read).unwrap(), Migration::default());
+        assert!(!session.exists());
+        assert_eq!(fs::read_to_string(old.join("playwake-session.pc.json")).unwrap(), "later");
+    }
+
+    #[test]
+    fn a_file_already_in_the_new_directory_wins() {
+        let (_root, old, session) = state(&["playwake-session.pc.json"]);
+        fs::create_dir_all(session.parent().unwrap()).unwrap();
+        fs::write(session.with_extension(PCS), "new").unwrap();
+        assert_eq!(migrate(&old, &session, never_read).unwrap(), Migration::default());
+        assert_eq!(fs::read_to_string(session.with_extension(PCS)).unwrap(), "new");
+        assert!(!old.join("playwake-session.pc.json").exists());
+    }
+
+    #[test]
+    fn migrating_a_directory_into_itself_removes_nothing() {
+        let (_root, old, _) = state(&STATE);
+        let session = old.join("playwake-session.json");
+        assert_eq!(migrate(&old, &session, never_read).unwrap(), Migration::default());
+        for name in STATE {
+            assert!(old.join(name).exists(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_missing_old_directory_moves_nothing() {
+        let (root, _, session) = state(&[]);
+        assert_eq!(migrate(&root.path().join("none"), &session, never_read).unwrap(), Migration::default());
+        assert!(session.with_extension("migrated").exists());
+    }
 
     #[test]
     fn a_saved_jitter_buffer_snaps_to_an_offered_length() {

@@ -303,7 +303,7 @@ impl Catalog {
 }
 
 fn saved_path() -> Option<std::path::PathBuf> {
-    Some(session_store::path().ok()?.with_extension("pc.json"))
+    Some(session_store::path().ok()?.with_extension(session_store::PCS))
 }
 
 fn load() -> Saved {
