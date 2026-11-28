@@ -92,6 +92,14 @@ fn console_json(console: &xbox::Console) -> Value {
 
 /// The catalog in letter order, with what a tile shows while its cover is
 /// missing.
+/// The latest cloud catalog request: only it sends the list again as covers
+/// arrive, so an older one cannot bring back its list.
+static CLOUD_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn is_latest(requests: &std::sync::atomic::AtomicU64, request: u64) -> bool {
+    requests.load(Ordering::Relaxed) == request
+}
+
 /// Pixels: an iPhone shows a cloud cover up to about 120 points wide at 3x.
 const COVER_WIDTH: u64 = 360;
 
@@ -271,6 +279,7 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         emit_error(callback, "Not signed in");
         return;
     };
+    let request = CLOUD_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
     thread::spawn(move || {
         let cached = cloud::cached_catalog(&account);
         if let Some(games) = &cached {
@@ -290,7 +299,9 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         let urls: Vec<String> = games.iter().filter_map(cover_url).collect();
         let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
         cloud::fetch_covers(&urls, || {
-            emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
+            if is_latest(&CLOUD_REQUEST, request) {
+                emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
+            }
         });
     });
 }
@@ -584,6 +595,15 @@ mod tests {
         assert_eq!(games[2]["letter"], "N");
         assert_eq!(games[2]["monogram"], "NM");
         assert_eq!(games[2]["hue"], library::hue("No Man's Sky"));
+    }
+
+    #[test]
+    fn only_the_latest_catalog_request_is_latest() {
+        let requests = std::sync::atomic::AtomicU64::new(0);
+        let older = requests.fetch_add(1, Ordering::Relaxed) + 1;
+        let newer = requests.fetch_add(1, Ordering::Relaxed) + 1;
+        assert!(!is_latest(&requests, older));
+        assert!(is_latest(&requests, newer));
     }
 
     #[test]
