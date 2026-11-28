@@ -66,6 +66,13 @@ struct PcGame: Decodable, LibraryItem, Equatable {
     func cover(width: Int) -> URL? { cover.map { URL(fileURLWithPath: $0) } }
 }
 
+/// An app a PC runs and would end for a start, which needs the user's
+/// consent; `name` is empty when the PC does not list it.
+struct PcOtherApp: Decodable, Equatable {
+    let app: UInt32
+    let name: String
+}
+
 enum CoreEvent {
     case device(url: URL?, code: String, prefilled: Bool)
     case account
@@ -80,7 +87,8 @@ enum CoreEvent {
     case pcPin(pin: String, name: String)
     case pcPaired(name: String)
     case pcStreaming(session: UInt64, hevc: Bool, hdr: Bool)
-    case pcEnded(session: UInt64, error: String?)
+    /// `other`: the PC runs this app, and the start may not end it.
+    case pcEnded(session: UInt64, error: String?, other: PcOtherApp?)
     case pcError(String)
 }
 
@@ -120,29 +128,23 @@ final class PlaywakeCore {
     }
 
     private init() {
-        let documents = Self.stateDirectory
-        try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        let session = documents.appendingPathComponent("playwake-session.json").path
-        let storage = documents.appendingPathComponent("playwake-storage").path
-        try? FileManager.default.createDirectory(atPath: storage, withIntermediateDirectories: true)
-        if pw_init(session) != 0 {
+        let state = StateDirectory.current
+        do {
+            try state.prepare()
+        } catch {
+            NSLog("playwake-core: state directory %@: %@", state.url.path, "\(error)")
+        }
+        guard pw_init(state.sessionFile.path) == 0 else {
             NSLog("playwake-core: pw_init failed")
+            return
         }
-    }
-
-    /// Where the sign-in, the paired PCs and the caches are kept: Documents,
-    /// or in debug builds `-stateDir <path>` (relative to the temporary
-    /// directory), so a check can start empty without touching the saved state.
-    private static var stateDirectory: URL {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if let i = arguments.firstIndex(of: "-stateDir"), i + 1 < arguments.count, !arguments[i + 1].isEmpty {
-            return URL(fileURLWithPath: arguments[i + 1],
-                       relativeTo: FileManager.default.temporaryDirectory).standardizedFileURL
+        guard state.migratesDocuments else { return }
+        let kept = pw_migrate_state(StateDirectory.documents.path)
+        if kept < 0 {
+            NSLog("playwake-core: the state in Documents could not be moved")
+        } else if kept > 0 {
+            NSLog("playwake-core: %d state file(s) in Documents could not be read and stayed there", kept)
         }
-        #endif
-        return documents
     }
 
     // MARK: - Account
@@ -174,10 +176,11 @@ final class PlaywakeCore {
     func pairPc(address: String) { pw_pc_pair(trampoline, address) }
     func addPc(address: String) { pw_pc_add(trampoline, address) }
 
-    /// The stream's session, or 0 when it could not start.
+    /// The stream's session, or 0 when it could not start. `endOther`: the
+    /// app the user agreed to end (`PcOtherApp.app`), or 0.
     func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, video, audio)
+                  endOther: UInt32, video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
+        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video, audio)
     }
 
     /// The positions of `names` that match `query`, best first.
@@ -299,7 +302,13 @@ final class PlaywakeCore {
     // MARK: - Events
 
     fileprivate func ingest(_ json: String) {
-        guard let object = Self.object(json), let name = object["event"] as? String else { return }
+        guard let event = Self.event(json) else { return }
+        let handler = events.sync { self.handler }
+        DispatchQueue.main.async { handler?(event) }
+    }
+
+    static func event(_ json: String) -> CoreEvent? {
+        guard let object = Self.object(json), let name = object["event"] as? String else { return nil }
         let event: CoreEvent?
         switch name {
         case "device":
@@ -339,15 +348,14 @@ final class PlaywakeCore {
                                  hevc: object["hevc"] as? Bool ?? false, hdr: object["hdr"] as? Bool ?? false)
         case "pcEnded":
             event = .pcEnded(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
-                             error: object["error"] as? String)
+                             error: object["error"] as? String,
+                             other: Self.decode(PcOtherApp.self, from: object["other"]))
         case "pcError":
             event = .pcError(object["message"] as? String ?? "Unknown error")
         default:
             event = nil
         }
-        guard let event else { return }
-        let handler = events.sync { self.handler }
-        DispatchQueue.main.async { handler?(event) }
+        return event
     }
 
     private static func object(_ raw: UnsafePointer<CChar>) -> [String: Any]? {

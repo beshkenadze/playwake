@@ -182,6 +182,9 @@ pub enum StreamEvent {
     Quit,
     /// The gamepad's statistics chord.
     ToggleStats,
+    /// The PC runs this app and refused to end it for the start; the stream
+    /// ends next.
+    OtherApp(u32),
 }
 
 pub enum OverlayKey { Left, Right, Activate, Back, Select(usize) }
@@ -268,6 +271,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
                 Some("error") => {
                     let message = event.get("message").and_then(Value::as_str).unwrap_or("PC stream failed");
                     journal::record("gstreamer_error", json!({"message": message}));
+                    if let Some(app) = other_app(&event) { notify(StreamEvent::OtherApp(app)); }
                     return Err(message.to_owned());
                 }
                 _ => {}
@@ -278,6 +282,11 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
         }
     }
     Ok(())
+}
+
+/// The app the PC runs, from a worker's `error` when the PC refused to end it.
+fn other_app(event: &Value) -> Option<u32> {
+    event.get("other").and_then(Value::as_u64).and_then(|app| u32::try_from(app).ok())
 }
 
 /// What a worker that left by itself means: the stream ended, or it crashed.
@@ -779,6 +788,13 @@ mod tests {
         assert!(left(exit("exit 1")).is_err());
         assert!(left(exit("kill -9 $$")).is_err());
         assert!(left(Err(std::io::Error::other("gone"))).is_err());
+    }
+
+    #[test]
+    fn a_worker_error_names_the_app_the_pc_refused_to_end() {
+        assert_eq!(other_app(&json!({"event":"error","message":"The PC is running another app","other":881448767})),
+            Some(881448767));
+        assert_eq!(other_app(&json!({"event":"error","message":"Lost the PC"})), None);
     }
 
     #[test]
