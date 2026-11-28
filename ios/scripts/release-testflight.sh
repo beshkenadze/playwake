@@ -38,7 +38,8 @@ nice -n 10 xcodebuild archive -quiet -jobs 4 \
 # for an Apple Distribution certificate in the local keychain instead.
 key_json=$(mktemp)
 trap 'rm -f "$key_json"' EXIT
-printf '{"key_id":"%s","issuer_id":"%s","key_filepath":"%s"}' "$ASC_KEY_ID" "$ASC_ISSUER_ID" "$ASC_KEY_PATH" > "$key_json"
+jq -n --arg id "$ASC_KEY_ID" --arg issuer "$ASC_ISSUER_ID" --rawfile key "$ASC_KEY_PATH" \
+    '{key_id: $id, issuer_id: $issuer, key: $key}' > "$key_json"
 fastlane sigh --api_key_path "$key_json" --app_identifier "$BUNDLE_ID" --team_id "$TEAM_ID" \
     --provisioning_name "Playwake App Store" --output_path "$WORK" --filename AppStore.mobileprovision
 PROFILE_UUID=$(security cms -D -i "$WORK/AppStore.mobileprovision" | plutil -extract UUID raw -)
