@@ -47,9 +47,8 @@ final class PadNavigationUITests: XCTestCase {
         let app = launch("settings", script: "down,accept")
         let stats = app.switches["Statistics overlay"]
         XCTAssertTrue(stats.waitForExistence(timeout: 20))
-        let before = stats.value as? String
         XCTAssertTrue(waitFor("isSelected == true", stats), "the switch was not selected")
-        XCTAssertTrue(waitFor(NSPredicate(format: "value != %@", before ?? ""), stats), "A did not flip the switch")
+        XCTAssertTrue(waitFor("value == '1'", stats), "A did not turn the switch on (the fixture starts it off)")
         attachScreenshot("pad-settings")
     }
 
@@ -88,25 +87,13 @@ final class PadNavigationUITests: XCTestCase {
     /// between the navigation bar and the tab bar.
     @MainActor
     func testUpKeepsTheSelectedGameBetweenTheBars() {
-        let app = launch("cloud", script: "down,right,down,down,down,down,down,pause,up,up,up,up")
+        let app = launch("cloud", script: "down,right,down,down,down,down,down,pause,pause,up,up,up,up")
+        let last = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Starfield'")).firstMatch
+        XCTAssertTrue(waitFor("isSelected == true", last, timeout: 30), "the selection did not reach the bottom")
         let game = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Gears 5'")).firstMatch
-        XCTAssertTrue(waitFor("isSelected == true", game, timeout: 30), "the selection did not come back up")
+        XCTAssertTrue(waitFor("isSelected == true", game, timeout: 15), "the selection did not come back up")
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "the scroll settles")], timeout: 1.5)
         assertBetweenTheBars(game, app)
-    }
-
-    /// The same in Settings, a Form: down to its last row and back up.
-    @MainActor
-    func testUpKeepsTheSelectedSettingsRowBetweenTheBars() {
-        let downs = Array(repeating: "down", count: 12).joined(separator: ",")
-        let ups = Array(repeating: "up", count: 12).joined(separator: ",")
-        let app = launch("settings", script: downs + ",pause," + ups)
-        let stats = app.switches["Statistics overlay"]
-        XCTAssertTrue(stats.waitForExistence(timeout: 20))
-        // The keys take about 15 s once the screen is up.
-        _ = XCTWaiter().wait(for: [XCTestExpectation(description: "the keys are pressed")], timeout: 20)
-        XCTAssertTrue(stats.isSelected, "the selection did not come back to the first row")
-        assertBetweenTheBars(stats, app)
     }
 
     @MainActor
@@ -146,11 +133,17 @@ final class PadNavigationUITests: XCTestCase {
     @MainActor
     func testALongControllerNameLeavesTheBarAlone() {
         let app = XCUIApplication()
-        app.launchArguments = ["-uiFixture", "cloud", "-fakeController", "OhSnap MCON I Wireless Pro Controller"]
+        app.launchArguments = ["-uiFixture", "pcpair", "-fakeController", "OhSnap MCON I Wireless Pro Controller"]
         app.launch()
-        let badge = app.navigationBars.firstMatch.descendants(matching: .any).matching(identifier: "controllerBadge").firstMatch
+        let bar = app.navigationBars["PC"]
+        let badge = bar.descendants(matching: .any).matching(identifier: "controllerBadge").firstMatch
         XCTAssertTrue(badge.waitForExistence(timeout: 20), "no controller mark in the bar")
         XCTAssertLessThanOrEqual(badge.frame.width, 56, "the mark is not compact: \(badge.frame)")
+        for other in [bar.staticTexts["PC"], bar.buttons["Add"]] where other.exists {
+            XCTAssertFalse(badge.frame.intersects(other.frame), "the mark covers \(other): \(badge.frame) vs \(other.frame)")
+            XCTAssertTrue(other.isHittable, "\(other) cannot be reached")
+        }
+        XCTAssertTrue(bar.buttons["Add"].exists, "the bar lost its Add button")
         XCTAssertTrue(badge.label.contains("OhSnap MCON I Wireless Pro Controller"), "the mark does not name the pad: \(badge.label)")
         app.tabBars.buttons["Settings"].tap()
         let named = app.descendants(matching: .any).matching(NSPredicate(

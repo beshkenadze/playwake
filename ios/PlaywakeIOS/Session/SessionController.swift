@@ -664,7 +664,9 @@ final class SessionController: ObservableObject {
             device = DeviceCode(url: URL(string: "https://www.microsoft.com/link?otc=K7PMQ2XD"),
                                 code: "K7PM-Q2XD", prefilled: true)
         case "cloud": section = .cloud
-        case "settings": section = .settings
+        case "settings":
+            section = .settings
+            showStats = false
         case "pcpair", "pin":
             // More PCs to pair than fit across; `pin` asks for the PIN.
             account = .signedOut
