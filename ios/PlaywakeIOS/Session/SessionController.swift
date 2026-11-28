@@ -674,7 +674,7 @@ final class SessionController: ObservableObject {
                  "Grounded", "Indiana Jones", "Microsoft Flight Simulator", "Gears 5", "Avowed",
                  "Doom: The Dark Ages", "Palworld"].sorted().enumerated().map { index, name in
             // Sample tiles without covers; the real fields come from the core.
-            CloudGame(id: "\(index)", name: name, cover: nil, letter: String(name.prefix(1)),
+            CloudGame(id: "\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)),
                       monogram: name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased(),
                       hue: Double(index * 47 % 360))
         }
