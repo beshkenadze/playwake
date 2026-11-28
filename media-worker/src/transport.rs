@@ -32,19 +32,21 @@ pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, 
     let Some(start) = lines.iter().position(|line| line.starts_with("m=video ")) else {
         return (text.to_string(), None);
     };
-    let end = lines.iter().skip(start + 1).position(|line| line.starts_with("m="))
+    let mut end = lines.iter().skip(start + 1).position(|line| line.starts_with("m="))
         .map(|offset| start + 1 + offset)
         .unwrap_or(lines.len());
-    let first_attr = lines[start..end].iter().position(|line| line.starts_with("a="))
+    let mut first_attr = lines[start..end].iter().position(|line| line.starts_with("a="))
         .map(|offset| start + offset)
         .unwrap_or(end);
     if let Some(bitrate) = bitrate {
         lines.insert(first_attr, format!("b=AS:{bitrate}"));
+        first_attr += 1;
+        end += 1;
     }
     let mut extension = None;
     if capture {
         let mut used: Vec<u8> = Vec::new();
-        for line in &lines[start..end + 1] {
+        for line in &lines[start..end] {
             if let Some(rest) = line.strip_prefix("a=extmap:") {
                 if let Some(id) = rest.split(|c: char| c == '/' || c.is_whitespace()).next()
                     .and_then(|id| id.parse::<u8>().ok())
@@ -54,7 +56,7 @@ pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, 
             }
         }
         if let Some(id) = (1..=14).rev().find(|id| !used.contains(id)) {
-            lines.insert(first_attr + 1, format!("a=extmap:{id}/recvonly {ABS_CAPTURE_TIME_URI}"));
+            lines.insert(first_attr, format!("a=extmap:{id}/recvonly {ABS_CAPTURE_TIME_URI}"));
             extension = Some(id);
         }
     }
@@ -269,6 +271,14 @@ mod tests {
         let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\n";
         let (out, _) = munge_offer(offer, None, false);
         assert_eq!(out, offer);
+    }
+
+    #[test]
+    fn munge_without_a_limit_still_adds_the_capture_extension() {
+        let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:14 urn:x\r\na=mid:video1\r\n";
+        let (out, ext) = munge_offer(offer, None, true);
+        assert_eq!(ext, Some(13));
+        assert!(out.contains("m=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:13/recvonly "));
     }
 
     #[test]
