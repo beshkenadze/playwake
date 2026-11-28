@@ -36,6 +36,13 @@ final class SessionController: ObservableObject {
         case pc(PcGame)
     }
 
+    /// A PC refused to start `game` because it runs `other`: ask the user
+    /// whether to end it.
+    struct PcReplace: Equatable {
+        let game: PcGame
+        let other: PcOtherApp
+    }
+
     /// The PIN to enter in Sunshine on a PC being paired.
     struct Pairing: Equatable {
         let name: String
@@ -72,6 +79,7 @@ final class SessionController: ObservableObject {
     @Published private(set) var pcGames: [PcGame] = []
     @Published private(set) var pcLoading = true
     @Published private(set) var pairing: Pairing?
+    @Published private(set) var pcReplace: PcReplace?
     @Published private(set) var status = ""
     /// What the PCs are doing or why they failed, for the PC section.
     @Published private(set) var pcStatus = ""
@@ -236,7 +244,9 @@ final class SessionController: ObservableObject {
         core.pairPc(address: address)
     }
 
-    func startPc(_ game: PcGame) {
+    /// `endOther`: the app the user agreed to end on the PC, for this start
+    /// only; Reconnect never ends one.
+    func startPc(_ game: PcGame, endOther: UInt32 = 0) {
         beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…")
         let player = PcPlayer(renderer: renderer)
         player.onFirstFrame = { [weak self] in self?.firstFrame = true }
@@ -244,7 +254,26 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let size = resolution(height)
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, width: size.0, height: size.1, fps: 60, bitrateKbps: 20_000) { stop() }
+        if !player.start(game: game.id, width: size.0, height: size.1, fps: 60, bitrateKbps: 20_000,
+                         endOther: endOther) { stop() }
+    }
+
+    /// The PC ends the other app and starts the game the user asked for.
+    /// Takes what the alert showed: dismissing it may clear `pcReplace` first.
+    func confirmReplace(_ replace: PcReplace) {
+        pcReplace = nil
+        startPc(replace.game, endOther: replace.other.app)
+    }
+
+    func cancelReplace() {
+        pcReplace = nil
+    }
+
+    /// What to ask after a PC stream ended: whether to end the other app the
+    /// PC runs, when it refused to end it for `target` without consent.
+    nonisolated static func replaceAsked(after target: StreamTarget?, other: PcOtherApp?) -> PcReplace? {
+        guard let other, case .pc(let game) = target else { return nil }
+        return PcReplace(game: game, other: other)
     }
 
     func refreshConsoles() {
@@ -500,12 +529,13 @@ final class SessionController: ObservableObject {
             guard session == pcPlayer?.session else { break }
             status = "Streaming \(hevc ? "HEVC" : "H.264")\(hdr ? " HDR" : "")"
             LabLog.write("pc: \(status), host touch \(pw_input_host_supports_touch())")
-        case .pcEnded(let session, let error):
-            LabLog.write("pc: stream ended \(error ?? "")")
+        case .pcEnded(let session, let error, let other):
+            LabLog.write("pc: stream ended \(error ?? "")\(other.map { " (runs app \($0.app) \($0.name))" } ?? "")")
             // A stream that was replaced or stopped already is not this one.
             if session == pcPlayer?.session, streaming {
                 stop()
-                pcStatus = error ?? ""
+                pcReplace = Self.replaceAsked(after: lastTarget, other: other)
+                pcStatus = pcReplace == nil ? error ?? "" : ""
             }
         case .pcError(let message):
             pairing = nil

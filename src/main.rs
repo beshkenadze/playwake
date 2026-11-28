@@ -54,8 +54,19 @@ fn by_name<T>(mut items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
 
 /// Whether a PC stream that ended with an error is started again: not one
 /// the user stopped, and only one that played or is already being retried.
-fn tries_again(cancelled: bool, had_video: bool, retries: u32) -> bool {
-    !cancelled && (had_video || retries > 0) && retries < STREAM_RETRIES
+/// `asks`: the PC refused to end another app; the user is asked instead.
+fn tries_again(cancelled: bool, had_video: bool, retries: u32, asks: bool) -> bool {
+    !cancelled && !asks && (had_video || retries > 0) && retries < STREAM_RETRIES
+}
+
+/// The game and the app to ask about ending when the PC refused to end the
+/// app `other` for the stream's game. Trying again instead could confirm
+/// the end on a Vibeshine PC without the user.
+fn replace_asked(other: Option<u32>, cancelled: bool, target: Option<&media::Target>, catalog: &pc::Catalog)
+    -> Option<(pc::Game, pc::Game)>
+{
+    let (Some(app), false, Some(media::Target::Pc(game))) = (other, cancelled, target) else { return None };
+    Some((game.clone().asking_again(), catalog.running_app(game, app)))
 }
 
 /// A PC tab dialog in front of the menu.
@@ -127,6 +138,8 @@ struct RemotePlay {
     pc_pairing: Option<(pc::Unpaired, String)>,
     /// The game the user chose and the app its start would end on the PC.
     pc_replace: Option<(pc::Game, pc::Game, deck::Confirm)>,
+    /// The app the PC runs and refused to end for the stream's start.
+    pc_other: Option<u32>,
     pc_dialog: Option<PcDialog>,
     reconnect: bool,
     /// A PC stream that broke off, waiting to be started again.
@@ -874,6 +887,7 @@ impl RemotePlay {
                 }
             }
             Event::Stream(media::StreamEvent::Status(status)) => self.status = status,
+            Event::Stream(media::StreamEvent::OtherApp(app)) => self.pc_other = Some(app),
             Event::Stream(media::StreamEvent::Overlay(open)) => {
                 self.overlay_open = open;
                 self.overlay_index = 0;
@@ -906,6 +920,7 @@ impl RemotePlay {
                 self.stream_commands = None;
                 self.overlay_open = false;
                 self.video_ready = false;
+                let other = self.pc_other.take();
                 if std::mem::take(&mut self.reconnect) {
                     if let Some(target) = self.active_target.take() {
                         // The PC may run something else by now; a reconnect must not end it.
@@ -922,8 +937,9 @@ impl RemotePlay {
                 }
                 // A PC stream that broke off after it played, or a try that
                 // failed, is started again: the game still runs on the PC.
+                let asked = replace_asked(other, cancelled, self.active_target.as_ref(), &self.pc_catalog);
                 if let (Err(error), Some(media::Target::Pc(game))) = (&result, &self.active_target)
-                    && tries_again(cancelled, had_video, self.retries)
+                    && tries_again(cancelled, had_video, self.retries, asked.is_some())
                 {
                     self.retries += 1;
                     journal::record("stream_retry", json!({"attempt": self.retries, "error": error}));
@@ -942,6 +958,10 @@ impl RemotePlay {
                     window.toggle_fullscreen();
                 }
                 self.status = result.err().unwrap_or_else(|| "Stream stopped".into());
+                if let Some((game, running)) = asked {
+                    self.status.clear();
+                    self.pc_replace = Some((game, running, deck::Confirm::opened(Instant::now())));
+                }
                 // Which app the PC runs has changed.
                 if self.menu.tab == Tab::Pc { self.refresh_pc(); }
             }
@@ -997,7 +1017,7 @@ fn main() {
                     menu_player: None, keyboard_focus: cx.focus_handle(), library_scroll: ScrollHandle::new(),
                     library_scrolled: Default::default(), covers_loading: 0, active_target: None, preview: None,
                     cloud_catalog: None, cloud_refreshed_at: None, cloud_loading: false, cloud_error: None,
-                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_error: None, pc_pairing: None, pc_replace: None,
+                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_error: None, pc_pairing: None, pc_replace: None, pc_other: None,
                     pc_dialog: None, reconnect: false, retry: None, retries: 0, video_ready: false, video_at: None, refreshing: false,
                     status: if media::runtime_available() { String::new() } else { "GStreamer worker missing".into() } };
                 window.focus(&view.keyboard_focus, cx);
@@ -1074,11 +1094,32 @@ mod retry_tests {
 
     #[test]
     fn a_stream_the_user_stopped_is_not_tried_again() {
-        assert!(tries_again(false, true, 0));
-        assert!(!tries_again(true, true, 0));
-        assert!(!tries_again(true, false, 1));
+        assert!(tries_again(false, true, 0, false));
+        assert!(!tries_again(true, true, 0, false));
+        assert!(!tries_again(true, false, 1, false));
         // A stream that never played is not retried, and tries run out.
-        assert!(!tries_again(false, false, 0));
-        assert!(!tries_again(false, true, STREAM_RETRIES));
+        assert!(!tries_again(false, false, 0, false));
+        assert!(!tries_again(false, true, STREAM_RETRIES, false));
+    }
+
+    #[test]
+    fn a_pc_that_asks_to_end_another_app_is_not_tried_again() {
+        // A second launch would confirm the end on a Vibeshine PC.
+        assert!(!tries_again(false, true, 0, true));
+        assert!(!tries_again(false, false, 1, true));
+    }
+
+    #[test]
+    fn a_pc_that_runs_another_app_asks_instead_of_trying_again() {
+        use super::{media::Target, pc, replace_asked};
+        let catalog = pc::Catalog::one_pc("den", &["Desktop", "Steam"]);
+        let panel = pc::Panel { width: 1, height: 1, fps: 60 };
+        let target = Target::Pc(catalog.games[1].clone().ending(&catalog.games[0]));
+        let (game, running) = replace_asked(Some(1), false, Some(&target), &catalog).unwrap();
+        assert_eq!((game.name.as_str(), running.name.as_str()), ("Steam", "Desktop"));
+        // The dialog asks again: an earlier consent does not carry over.
+        assert_eq!(game.start(panel, false).end_other, None);
+        assert_eq!(replace_asked(None, false, Some(&target), &catalog), None);
+        assert_eq!(replace_asked(Some(1), true, Some(&target), &catalog), None);
     }
 }
