@@ -45,3 +45,21 @@ struct SessionFlowTests {
         }
     }
 }
+
+struct PlayableConsoleTests {
+    private func console(_ power: String) -> XboxConsole {
+        XboxConsole(id: "1", name: "Den", model: "Xbox Series X", power: power)
+    }
+
+    /// The controller's A reads the console when pressed, not when the
+    /// screen listed it.
+    @Test func aConsoleThatCameOnStarts() {
+        #expect(SessionController.playable([console("On")], id: "1")?.power == "On")
+        #expect(SessionController.playable([console("ConnectedStandby")], id: "1") != nil)
+    }
+
+    @Test func anOfflineOrGoneConsoleDoesNot() {
+        #expect(SessionController.playable([console("Off")], id: "1") == nil)
+        #expect(SessionController.playable([console("On")], id: "2") == nil)
+    }
+}

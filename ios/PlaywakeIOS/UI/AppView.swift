@@ -12,7 +12,17 @@ struct AppView: View {
             content
         }
         .tint(Theme.mint)
-        .onAppear { controller.restore() }
+        .onAppear {
+            controller.restore()
+            // At launch rather than with the first stream: a pad paired
+            // before Playwake opened shows and works the menus.
+            Gamepad.shared.start()
+            PadNavigator.shared.attach(controller)
+            PadNavigator.shared.start()
+            #if DEBUG
+            PadNavigator.shared.runScript()
+            #endif
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background && controller.streaming {
                 controller.stop()
@@ -78,6 +88,7 @@ private struct WelcomeView: View {
                 }
                 Button("Sign in with Microsoft") { controller.signIn() }
                     .buttonStyle(.playwake)
+                    .padFocus("welcomeSignIn")
                 Text("For Xbox consoles and Xbox Cloud: use the Microsoft account your console is signed in to.")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
@@ -87,6 +98,7 @@ private struct WelcomeView: View {
                 Button("Stream from a PC") { controller.openPcs() }
                     .buttonStyle(.playwakeSecondary)
                     .accessibilityIdentifier("welcomeOpenPcs")
+                    .padFocus("welcomeOpenPcs")
                     .padding(.top, 22)
                 Text("Sunshine or Vibeshine on the PC; no account needed.")
                     .font(.footnote)
@@ -99,6 +111,11 @@ private struct WelcomeView: View {
             .frame(maxWidth: 420)
             .padding(.horizontal, 24)
         }
+        .overlay(alignment: .topTrailing) { ControllerBadge().padding(20) }
+        .padPage(.welcome, PadNavigator.Page(groups: [PadNavigator.Group(items: [
+            .init(id: "welcomeSignIn") { controller.signIn() },
+            .init(id: "welcomeOpenPcs") { controller.openPcs() },
+        ])]))
     }
 }
 
@@ -121,6 +138,17 @@ private struct SignInView: View {
                 .frame(maxWidth: .infinity)
         }
         .scrollBounceBehavior(.basedOnSize)
+        .padScroll()
+        .padPage(.signIn, page)
+    }
+
+    private var page: PadNavigator.Page {
+        var items: [PadNavigator.Item] = []
+        if let url = controller.device?.url {
+            items.append(.init(id: "signInOpenLink") { openURL(url) })
+        }
+        items.append(.init(id: "signInCancel") { controller.cancelSignIn() })
+        return PadNavigator.Page(groups: [PadNavigator.Group(items: items)], back: { controller.cancelSignIn() })
     }
 
     private var content: some View {
@@ -146,6 +174,7 @@ private struct SignInView: View {
                 if let url = device.url {
                     Button("Open \(Self.display(url))") { openURL(url) }
                         .buttonStyle(.playwake)
+                        .padFocus("signInOpenLink")
                     if device.prefilled {
                         Text("The link already includes the code.")
                             .font(.footnote)
@@ -155,6 +184,7 @@ private struct SignInView: View {
                 }
                 Button("Cancel") { controller.cancelSignIn() }
                     .buttonStyle(.playwakeSecondary)
+                    .padFocus("signInCancel")
                     .padding(.top, 14)
                     .padding(.bottom, 24)
             } else {
@@ -165,6 +195,7 @@ private struct SignInView: View {
                     .padding(.top, 14)
                 Button("Cancel") { controller.cancelSignIn() }
                     .buttonStyle(.playwakeSecondary)
+                    .padFocus("signInCancel")
                     .padding(.top, 120)
                     .padding(.bottom, 24)
             }

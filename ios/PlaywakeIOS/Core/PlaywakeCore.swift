@@ -181,6 +181,13 @@ final class PlaywakeCore {
     }
 
     /// The positions of `names` that match `query`, best first.
+    /// The position of the first name of the next (1) or previous (-1)
+    /// letter from `position` in `names` (letter order); `position` if none.
+    func letterJump(_ names: [String], from position: Int, direction: Int) -> Int {
+        guard let data = try? JSONEncoder().encode(names) else { return position }
+        return Int(pw_library_letter_jump(String(decoding: data, as: UTF8.self), position, Int32(direction)))
+    }
+
     func search(_ names: [String], query: String) -> [Int] {
         guard let data = try? JSONEncoder().encode(names),
               let raw = pw_library_search(String(decoding: data, as: UTF8.self), query) else { return [] }
