@@ -56,8 +56,12 @@ struct HomeView: View {
 }
 
 private extension View {
+    /// The controller mark, and a bar that hides what scrolls under it up to
+    /// the top of the screen.
     func controllerBadge() -> some View {
         toolbar { ToolbarItem(placement: .topBarLeading) { ControllerBadge() } }
+            .toolbarBackground(Theme.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 

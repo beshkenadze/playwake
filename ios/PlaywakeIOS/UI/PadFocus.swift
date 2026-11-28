@@ -104,28 +104,25 @@ private struct PadScroll: ViewModifier {
         ScrollViewReader { proxy in
             content.onChange(of: navigator.focused) { _, id in
                 guard let id else { return }
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id) }
+                // Centred: the nearest edge would leave it under a bar.
+                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id, anchor: .center) }
             }
         }
     }
 }
 
-/// The physical controller in use, or nothing: a mint pad and its name.
+/// The physical controller in use, or nothing: a mint pad, small enough
+/// for a bar with any name; Settings and VoiceOver give the name.
 struct ControllerBadge: View {
     @ObservedObject private var gamepad = Gamepad.shared
 
     var body: some View {
-        // Not a Label: a toolbar shows only a Label's icon.
         if let connected = gamepad.connected {
-            HStack(spacing: 6) {
-                Image(systemName: "gamecontroller.fill")
-                Text(connected.name).lineLimit(1)
-            }
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(Theme.mint)
-            .fixedSize()
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("controllerBadge")
+            Image(systemName: "gamecontroller.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.mint)
+                .accessibilityLabel("Controller: \(connected.name)")
+                .accessibilityIdentifier("controllerBadge")
         }
     }
 }

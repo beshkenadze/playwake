@@ -120,6 +120,7 @@ final class Gamepad: ObservableObject {
             self?.disconnected(controller, remaining: GCController.controllers())
         }
         GCController.startWirelessControllerDiscovery(completionHandler: nil)
+        publish()
         let available = GCController.controllers()
         // Often 0: pads already paired connect a moment later.
         LabLog.write("gamepad scan: \(available.count) controller(s) so far")
@@ -186,7 +187,21 @@ final class Gamepad: ObservableObject {
         publish()
     }
 
+    #if DEBUG
+    /// `-fakeController <name>`: UI tests show a connected pad without one.
+    private static let fakeName: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.firstIndex(of: "-fakeController").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+    }()
+    #endif
+
     private func publish() {
+        #if DEBUG
+        if let name = Self.fakeName, self === Gamepad.shared {
+            connected = Connected(name: name, id: ObjectIdentifier(self))
+            return
+        }
+        #endif
         lock.lock()
         let controller = current
         lock.unlock()
