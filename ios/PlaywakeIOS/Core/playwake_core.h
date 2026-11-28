@@ -111,6 +111,16 @@ typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *c
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
 /// One Opus packet, 48 kHz stereo, 5 ms. Valid for the call only.
 typedef void (*pw_pc_audio)(const uint8_t *data, size_t length);
+/// The size and rate of a PC stream.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+} pw_panel;
+/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
+/// orientation) that shows `screen_fps` frames a second: `height` pixels high
+/// in its shape at `fps`, each 0 for the screen's own (Auto).
+pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t screen_fps, uint32_t height, uint32_t fps);
 /// Streams the app with this `id` (from `pcs`). Returns the stream's
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
 /// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `video` and
