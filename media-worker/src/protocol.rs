@@ -42,6 +42,9 @@ pub enum Command {
         /// The jitter buffer the user chose; absent for measurement runs.
         #[serde(default)]
         jitter_ms: Option<u32>,
+        /// The cloud session's STUN server, `stun://host:port`.
+        #[serde(default)]
+        stun: Option<String>,
         /// Present for a stream from a PC instead of an Xbox.
         #[serde(default)]
         pc: Option<Pc>,
@@ -171,11 +174,13 @@ mod tests {
     }
 
     #[test]
-    fn cloud_start_command_parses_without_a_bitrate() {
+    fn cloud_start_command_parses_with_its_stun_server() {
         // A cloud stream has no bitrate limit: src/media.rs sends null.
-        let line = r#"{"action":"start","bitrate":null,"cloud":true}"#;
-        let Some(Command::Start { bitrate, .. }) = parse(line) else { panic!("start parses") };
-        assert_eq!(bitrate, None);
+        let line = r#"{"action":"start","bitrate":null,"cloud":true,"stun":"stun://stun.example.org:3478"}"#;
+        let Some(Command::Start { bitrate, stun, .. }) = parse(line) else { panic!("start parses") };
+        assert_eq!((bitrate, stun.as_deref()), (None, Some("stun://stun.example.org:3478")));
+        let Some(Command::Start { stun, .. }) = parse(r#"{"action":"start","bitrate":1,"stun":null}"#) else { panic!() };
+        assert_eq!(stun, None);
     }
 
     #[test]

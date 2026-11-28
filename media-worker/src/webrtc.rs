@@ -17,12 +17,15 @@ pub struct Rtc {
     pub capture_diagnostics: bool,
 }
 
-pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, transport: Arc<Mutex<Transport>>,
+pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, transport: Arc<Mutex<Transport>>,
              capture_diagnostics: bool) -> Result<Rtc, String> {
     let element = gst::ElementFactory::make("webrtcbin").name("webrtc").build()
         .map_err(|e| format!("webrtcbin: {e}"))?;
     element.set_property("bundle-policy", gst_webrtc::WebRTCBundlePolicy::MaxBundle);
     element.set_property("latency", jitter_ms);
+    if let Some(stun) = stun {
+        element.set_property("stun-server", stun);
+    }
     pipeline.add(&element).map_err(|e| format!("pipeline add: {e}"))?;
 
     let audio_caps = gst::Caps::builder("application/x-rtp")
@@ -216,6 +219,17 @@ pub fn add_ice(rtc: &Arc<Mutex<Rtc>>, candidates: &[Value]) {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn build_sets_the_stun_server() {
+        gst::init().unwrap();
+        let transport = Arc::new(Mutex::new(Transport::default()));
+        let rtc = build(&gst::Pipeline::new(), 20, Some("stun://stun.example.org:3478"), transport.clone(), false).unwrap();
+        assert_eq!(rtc.element.property::<Option<String>>("stun-server").as_deref(), Some("stun://stun.example.org:3478"));
+        let rtc = build(&gst::Pipeline::new(), 20, None, transport, false).unwrap();
+        assert_eq!(rtc.element.property::<Option<String>>("stun-server"), None);
+    }
 
     const OFFER: &str = "v=0\r\no=- 1 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE audio0 video1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\na=recvonly\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\na=recvonly\r\na=fingerprint:sha-256 AA\r\n";
 

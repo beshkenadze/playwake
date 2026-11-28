@@ -58,7 +58,7 @@ type Slot = Arc<Mutex<Option<Worker>>>;
 /// What a worker shows.
 #[cfg(target_os = "linux")]
 enum Source {
-    Xbox,
+    Xbox { stun: Option<String> },
     Pc(protocol::Pc),
     /// The LSFG preview's scene at this rate, with the HUD's title.
     Scene { fps: u32, title: String },
@@ -366,8 +366,8 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
     use protocol::Command;
     match command {
         Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
-                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, pc } => {
-            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox };
+                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, pc } => {
+            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun } };
             start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
                 interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, source);
         }
@@ -578,12 +578,12 @@ fn start(
     let start_time = clock::now_ms();
     let transport = Arc::new(Mutex::new(transport::Transport::default()));
     let pipeline = gst::Pipeline::builder().name("greenlight-native").build();
-    let rtc = if !matches!(source, Source::Xbox) { None } else {
-        match webrtc::build(&pipeline, jitter, transport.clone(), capture_diagnostics) {
+    let rtc = if let Source::Xbox { stun } = &source {
+        match webrtc::build(&pipeline, jitter, stun.as_deref(), transport.clone(), capture_diagnostics) {
             Ok(rtc) => Some(Arc::new(Mutex::new(rtc))),
             Err(error) => { protocol::error(error); return; }
         }
-    };
+    } else { None };
     let state = Arc::new(Mutex::new(state::State::new(width, height, benchmark, capture_diagnostics, transport.clone())));
     if compact_stats {
         state.lock().unwrap().diagnostics = true;
@@ -703,7 +703,7 @@ fn start(
             Source::Pc(pc) => pc::start(slot, &pipeline, pc, width, height, bitrate.unwrap_or(20000),
                 std::time::Duration::from_millis(jitter.into()), quit.clone()),
             Source::Scene { fps, .. } => scene::start(slot, &pipeline, width, height, fps, russian, quit.clone()),
-            Source::Xbox => Ok(()),
+            Source::Xbox { .. } => Ok(()),
         };
         if let Err(error) = started {
             protocol::error(error);
