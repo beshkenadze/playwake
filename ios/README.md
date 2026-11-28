@@ -137,6 +137,10 @@ After approval, publish exactly that draft:
 `zamokctl promote --config ios/zamok.config.json --short-version <v> --version <build>`.
 The feed `https://dl.bshk.app/products/playwake/appcast/stable.xml` exists
 after the first publication.
+Zamok drafts do not record the app's `LSMinimumSystemVersion` (14.0). That
+matters only once a release raises it: then set the draft's
+`minimumSystemVersion` before promotion, as Undersong's
+`Scripts/set-release-minimum.py` does.
 
 Sparkle has no Mac Catalyst build. The macOS bundle `PlaywakeMacUpdater`
 links it and carries `Sparkle.framework` inside; the Catalyst app embeds the
