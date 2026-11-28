@@ -125,8 +125,32 @@ impl Panel {
     /// itself for 0. The width is a multiple of 8, which video encoders want.
     pub fn scaled_to(self, height: u32) -> Self {
         if height == 0 || height == self.height { return self; }
-        let width = ((height as f64 * self.width as f64 / self.height as f64 / 8.0).round() as u32) * 8;
-        Self { width, height, ..self }
+        Self { width: self.width_at(height), height, ..self }
+    }
+
+    fn width_at(self, height: u32) -> u32 {
+        ((height as f64 * self.width as f64 / self.height as f64 / 8.0).round() as u32) * 8
+    }
+
+    /// A screen `width`×`height` pixels in either orientation that shows up
+    /// to `fps` frames a second; the stream is landscape.
+    pub fn screen(width: u32, height: u32, fps: u32) -> Self {
+        Self { width: width.max(height), height: width.min(height), fps }
+    }
+
+    /// The stream the user set for this screen: `height` pixels high in its
+    /// shape, or the screen's own height for 0 (Auto); at `fps`, or the
+    /// screen's rate for 0, never faster than the screen shows. The width is
+    /// a multiple of 8 and the height even, as video encoders want. A screen
+    /// of unknown size counts as 1080p at 60.
+    pub fn chosen(self, height: u32, fps: u32) -> Self {
+        let screen = Self {
+            fps: if self.fps == 0 { 60 } else { self.fps },
+            ..if self.height == 0 { Self { width: 1920, height: 1080, fps: 60 } } else { self }
+        };
+        let height = if height == 0 { screen.height } else { height } & !1;
+        let fps = if fps == 0 { screen.fps } else { fps.min(screen.fps) };
+        Self { width: screen.width_at(height), height, fps }
     }
 
     /// LSFG shows two frames for each one sent, so the PC sends half the
@@ -677,6 +701,32 @@ mod tests {
         assert_eq!(deck.scaled_to(1080), Panel { width: 1728, height: 1080, fps: 90 });
         let ally = Panel { width: 1920, height: 1080, fps: 120 };
         assert_eq!(ally.scaled_to(800), Panel { width: 1424, height: 800, fps: 120 });
+    }
+
+    #[test]
+    fn auto_streams_at_the_screens_own_size_and_rate() {
+        // iPhone 15 Pro: 1179×2556 pixels in portrait, 120 Hz.
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(0, 0), Panel { width: 2552, height: 1178, fps: 120 });
+        // A Mac's window screen comes in landscape.
+        assert_eq!(Panel::screen(3024, 1964, 120).chosen(0, 0), Panel { width: 3024, height: 1964, fps: 120 });
+        assert_eq!(Panel::screen(3960, 2640, 60).chosen(0, 0), Panel { width: 3960, height: 2640, fps: 60 });
+    }
+
+    #[test]
+    fn a_set_height_and_rate_keep_the_screens_shape_and_limit() {
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(720, 60), Panel { width: 1560, height: 720, fps: 60 });
+        assert_eq!(iphone.chosen(1080, 120), Panel { width: 2344, height: 1080, fps: 120 });
+        assert_eq!(iphone.chosen(1440, 0), Panel { width: 3120, height: 1440, fps: 120 });
+        // A 60 Hz screen cannot show 120.
+        assert_eq!(Panel::screen(2360, 1640, 60).chosen(1080, 120), Panel { width: 1552, height: 1080, fps: 60 });
+    }
+
+    #[test]
+    fn an_unknown_screen_streams_1080p_at_60() {
+        assert_eq!(Panel::screen(0, 0, 0).chosen(0, 0), Panel { width: 1920, height: 1080, fps: 60 });
+        assert_eq!(Panel::screen(0, 0, 0).chosen(720, 120), Panel { width: 1280, height: 720, fps: 60 });
     }
 
     #[test]
