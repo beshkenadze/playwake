@@ -428,11 +428,11 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             "console_name":title}))?;
         status("Negotiating the GStreamer connection…".into());
         let start = Instant::now();
-        let mut keepalive = Instant::now();
+        let mut heartbeat = crate::xbox::Heartbeat::new(config.heartbeat);
         let mut last_stats = Instant::now();
         let mut controller = crate::input::Controller::new();
-        let mut answer_set = false;
-        let mut candidates = None;
+        let mut ice = crate::xbox::IceGate::default();
+        let mut local = None;
         let mut first_video: Option<Instant> = None;
         let mut stable_since: Option<Instant> = None;
         let mut next_trial = Instant::now();
@@ -466,9 +466,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                 journal::record("first_video_timeout", json!({}));
                 return Err("GStreamer did not receive video before the timeout".into());
             }
-            if keepalive.elapsed() >= config.heartbeat {
+            if heartbeat.due(Instant::now()) {
                 xbox.keepalive(&path)?;
-                keepalive = Instant::now();
             }
             if first_video.is_some() && last_stats.elapsed() >= Duration::from_secs(5) {
                 command(&mut player, json!({"action":"stats"}))?;
@@ -484,7 +483,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                         command(&mut player, json!({"action":"answer","sdp":answer}))?;
                     }
                     Some("answer-set") => {
-                        answer_set = true;
+                        local = ice.answer_set();
                         if is_cloud { journal::record("cloud_sdp_accepted", json!({})); }
                     }
                     Some("connection") if is_cloud => {
@@ -518,7 +517,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             .filter(|kind| matches!(*kind, "host" | "srflx" | "prflx" | "relay")),
                     })),
                     Some("input-ready") if is_cloud => journal::record("cloud_input_ready", json!({})),
-                    Some("candidates") => candidates = event.get("candidates").cloned(),
+                    Some("candidates") => local = ice.gathered(event.get("candidates").cloned().unwrap_or_default()),
                     Some("lsfg-ready") => journal::record("lsfg_layer_loaded", json!({
                         "multiplier": 2, "performance_mode": prefs.lsfg_performance,
                         "flow_scale": if prefs.lsfg_flow_percent == 75 { 0.75 } else { 1.0 },
@@ -708,8 +707,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                 Err(mpsc::RecvTimeoutError::Timeout) => {},
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("GStreamer worker closed".into()),
             }
-            if answer_set && candidates.is_some() {
-                let remote = xbox.ice(&path, candidates.take().unwrap_or_default())?;
+            if let Some(local) = local.take() {
+                let remote = xbox.ice(&path, local)?;
                 if is_cloud { journal::record("cloud_ice_accepted", json!({"candidate_count":remote.len()})); }
                 command(&mut player, json!({"action":"ice","candidates":remote}))?;
             }

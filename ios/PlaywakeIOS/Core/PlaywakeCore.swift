@@ -207,16 +207,27 @@ final class PlaywakeCore {
         let line: Int
     }
 
-    func exchange(candidates: [[String: Any]]) -> Result<[RemoteCandidate], CoreError> {
+    /// The console's answer is set. The core's ICE gate decides whether the
+    /// candidates go now; `nil` means not yet.
+    func iceAnswerSet() -> Result<[RemoteCandidate]?, CoreError> {
+        Self.iceStep(pw_ice_answer_set())
+    }
+
+    /// Local gathering is complete; `nil` means the answer is not set yet.
+    func iceGathered(_ candidates: [[String: Any]]) -> Result<[RemoteCandidate]?, CoreError> {
         guard let data = try? JSONSerialization.data(withJSONObject: candidates),
-              let text = String(data: data, encoding: .utf8),
-              let raw = pw_ice(text) else {
+              let text = String(data: data, encoding: .utf8) else {
             return .failure(.message("Invalid candidates"))
         }
+        return Self.iceStep(pw_ice_gathered(text))
+    }
+
+    private static func iceStep(_ raw: UnsafeMutablePointer<CChar>?) -> Result<[RemoteCandidate]?, CoreError> {
+        guard let raw else { return .failure(.message("Invalid candidates")) }
         defer { pw_free_string(raw) }
-        let object = Self.object(raw)
+        let object = object(raw)
         if let error = object?["error"] as? String { return .failure(.message(error)) }
-        let list = object?["candidates"] as? [[String: Any]] ?? []
+        guard let list = object?["candidates"] as? [[String: Any]] else { return .success(nil) }
         return .success(list.compactMap { entry in
             guard let candidate = entry["candidate"] as? String else { return nil }
             return RemoteCandidate(

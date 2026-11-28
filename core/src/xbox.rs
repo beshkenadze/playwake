@@ -135,6 +135,55 @@ pub fn is_h264_baseline(profile_level_id: &str) -> bool {
     profile_level_id.get(..2).is_some_and(|profile| profile.eq_ignore_ascii_case("42"))
 }
 
+/// When a session sends its ICE candidates: once, after the console's
+/// answer is set and the local candidates are gathered, in either order.
+#[derive(Debug, Default)]
+pub struct IceGate {
+    answer_set: bool,
+    local: Option<Value>,
+    sent: bool,
+}
+
+impl IceGate {
+    /// The local candidates to send now, if this completes the pair.
+    pub fn answer_set(&mut self) -> Option<Value> {
+        self.answer_set = true;
+        self.ready()
+    }
+
+    pub fn gathered(&mut self, candidates: Value) -> Option<Value> {
+        if !self.sent { self.local = Some(candidates); }
+        self.ready()
+    }
+
+    fn ready(&mut self) -> Option<Value> {
+        if !self.answer_set || self.sent { return None; }
+        let local = self.local.take()?;
+        self.sent = true;
+        Some(local)
+    }
+}
+
+/// When a session sends its next keepalive.
+#[derive(Debug)]
+pub struct Heartbeat {
+    every: Duration,
+    last: Instant,
+}
+
+impl Heartbeat {
+    pub fn new(every: Duration) -> Self {
+        Self { every, last: Instant::now() }
+    }
+
+    /// True once per period; the next period starts at `now`.
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = now.duration_since(self.last) >= self.every;
+        if due { self.last = now; }
+        due
+    }
+}
+
 pub struct SessionConfig {
     pub heartbeat: Duration,
     pub stun: Option<String>,
@@ -561,6 +610,29 @@ mod tests {
             line("candidate:2 1 UDP 90 10.0.0.3 9002 typ host", 0, None),
             line("candidate:3 1 UDP 80 10.0.0.4 9002 typ host", 0, None),
         ]);
+    }
+
+    #[test]
+    fn ice_goes_once_after_the_answer_and_the_candidates() {
+        let mut gate = IceGate::default();
+        assert_eq!(gate.gathered(json!(["a"])), None);
+        assert_eq!(gate.answer_set(), Some(json!(["a"])));
+        assert_eq!(gate.gathered(json!(["b"])), None);
+        assert_eq!(gate.answer_set(), None);
+
+        let mut gate = IceGate::default();
+        assert_eq!(gate.answer_set(), None);
+        assert_eq!(gate.gathered(json!(["c"])), Some(json!(["c"])));
+    }
+
+    #[test]
+    fn heartbeat_is_due_once_per_period() {
+        let start = Instant::now();
+        let mut heartbeat = Heartbeat { every: Duration::from_secs(10), last: start };
+        assert!(!heartbeat.due(start + Duration::from_secs(9)));
+        assert!(heartbeat.due(start + Duration::from_secs(10)));
+        assert!(!heartbeat.due(start + Duration::from_secs(19)));
+        assert!(heartbeat.due(start + Duration::from_secs(20)));
     }
 
     #[test]

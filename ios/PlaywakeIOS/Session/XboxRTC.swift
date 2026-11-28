@@ -45,9 +45,7 @@ final class XboxRTC: NSObject {
     private var rendererAttached = false
 
     private var localCandidates: [[String: Any]] = []
-    private var localGatheringDone = false
     private var remoteDescriptionSet = false
-    private var exchanged = false
     private var pendingRemote: [RTCIceCandidate] = []
 
     /// Owned by `inputQueue`, like everything the input loop touches.
@@ -232,7 +230,9 @@ final class XboxRTC: NSObject {
                         self.remoteDescriptionSet = true
                         self.flushRemote()
                         self.emit(.state("answer set"))
-                        self.exchangeCandidatesIfReady()
+                        // A replaced peer must not step the new session's ICE gate.
+                        guard self.pc === pc else { return }
+                        self.exchangeCandidates { $0.iceAnswerSet() }
                     }
                 }
             } catch {
@@ -241,20 +241,21 @@ final class XboxRTC: NSObject {
         }
     }
 
-    private func exchangeCandidatesIfReady() {
-        guard remoteDescriptionSet, localGatheringDone, !exchanged else { return }
-        exchanged = true
-        let local = localCandidates
+    /// Steps the core's ICE gate; it exchanges the candidates once, after
+    /// both the answer and the local candidates.
+    private func exchangeCandidates(_ step: @escaping (PlaywakeCore) -> Result<[PlaywakeCore.RemoteCandidate]?, CoreError>) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            switch self.core.exchange(candidates: local) {
-            case .success(let remote):
+            switch step(self.core) {
+            case .success(nil):
+                break
+            case .success(let remote?):
                 DispatchQueue.main.async {
                     let candidates = remote.map {
                         RTCIceCandidate(sdp: $0.candidate, sdpMLineIndex: Int32($0.line), sdpMid: $0.mid)
                     }
                     for candidate in candidates { self.add(candidate) }
-                    self.emit(.state("candidates exchanged (\(local.count) → \(candidates.count))"))
+                    self.emit(.state("candidates exchanged (→ \(candidates.count))"))
                 }
             case .failure(let error):
                 self.emit(.state("ICE exchange: \(error)"))
@@ -612,9 +613,9 @@ extension XboxRTC: RTCPeerConnectionDelegate {
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
         emit(.state("gathering \(newState.rawValue)"))
-        if newState == .complete {
-            localGatheringDone = true
-            exchangeCandidatesIfReady()
+        if newState == .complete, peerConnection === pc {
+            let local = localCandidates
+            exchangeCandidates { $0.iceGathered(local) }
         }
     }
 

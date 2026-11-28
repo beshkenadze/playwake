@@ -52,7 +52,8 @@ void pw_stream_cloud(pw_emit callback, const char *game_id, uint32_t height);
 void pw_stop(void);
 
 char *pw_sdp(const char *offer);
-char *pw_ice(const char *candidates_json);
+char *pw_ice_answer_set(void);
+char *pw_ice_gathered(const char *candidates_json);
 void pw_keepalive(void);
 
 char *pw_xbox_channels(void);

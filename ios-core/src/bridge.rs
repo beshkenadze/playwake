@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Emit = extern "C" fn(*const c_char);
 
@@ -16,6 +16,7 @@ struct Active {
     streaming: xbox::Streaming,
     path: String,
     cancel: Arc<AtomicBool>,
+    ice: xbox::IceGate,
 }
 
 static ACCOUNT: OnceLock<Mutex<Option<Arc<xbox::Xbox>>>> = OnceLock::new();
@@ -271,17 +272,15 @@ fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -
                     "stun": config.stun,
                     "heartbeatMs": config.heartbeat.as_millis() as u64,
                 }));
-                *lock(active_slot()) = Some(Active { streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone() });
-                let heartbeat = config.heartbeat;
+                *lock(active_slot()) = Some(Active {
+                    streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(), ice: xbox::IceGate::default(),
+                });
+                let mut heartbeat = xbox::Heartbeat::new(config.heartbeat);
                 thread::spawn(move || {
                     while !cancel.load(Ordering::Relaxed) {
-                        let mut waited = Duration::ZERO;
-                        while waited < heartbeat && !cancel.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_millis(250));
-                            waited += Duration::from_millis(250);
-                        }
+                        thread::sleep(Duration::from_millis(250));
                         if cancel.load(Ordering::Relaxed) { break; }
-                        if streaming.keepalive(&path).is_err() { break; }
+                        if heartbeat.due(Instant::now()) && streaming.keepalive(&path).is_err() { break; }
                     }
                 });
                 emit_event(callback, json!({ "event": "done" }));
@@ -378,23 +377,38 @@ pub unsafe extern "C" fn pw_sdp(offer: *const c_char) -> *mut c_char {
     }
 }
 
-/// Send local candidates (`[{candidate,sdpMid,sdpMLineIndex}]`) and return any
-/// remote candidates the console produced.
+/// Steps the session's ICE gate; when it opens, sends the local candidates
+/// and returns the console's: `{"ok":true,"candidates":[…]}`. `{"ok":true}`
+/// alone means it is not time yet.
+fn ice_step(step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> *mut c_char {
+    // The gate and the session it belongs to, under one lock.
+    let (ready, stream, path) = match lock(active_slot()).as_mut() {
+        Some(active) => (step(&mut active.ice), active.streaming.clone(), active.path.clone()),
+        None => return result_string(Err("No active stream".into())),
+    };
+    let Some(local) = ready else { return json_pointer(json!({ "ok": true })) };
+    match stream.ice(&path, local) {
+        Ok(reply) => json_pointer(json!({ "ok": true, "candidates": reply })),
+        Err(message) => result_string(Err(message)),
+    }
+}
+
+/// The console's answer is set.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pw_ice(candidates: *const c_char) -> *mut c_char {
+pub extern "C" fn pw_ice_answer_set() -> *mut c_char {
+    ice_step(xbox::IceGate::answer_set)
+}
+
+/// Local gathering is complete (`[{candidate,sdpMid,sdpMLineIndex}]`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_ice_gathered(candidates: *const c_char) -> *mut c_char {
     let Some(text) = (unsafe { read_string(candidates) }) else {
         return result_string(Err("Invalid ICE payload".into()));
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return result_string(Err("Invalid ICE JSON".into()));
     };
-    let Some((stream, path)) = active_stream() else {
-        return result_string(Err("No active stream".into()));
-    };
-    match stream.ice(&path, value) {
-        Ok(reply) => json_pointer(json!({ "ok": true, "candidates": reply })),
-        Err(message) => result_string(Err(message)),
-    }
+    ice_step(|gate| gate.gathered(value))
 }
 
 #[unsafe(no_mangle)]
