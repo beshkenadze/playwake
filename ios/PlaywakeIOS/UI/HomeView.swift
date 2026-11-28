@@ -420,6 +420,25 @@ struct PcView: View {
         }
         // B closes it as OK does, as on SteamOS; a late PIN still pairs.
         .padDialog("pin", isPresented: pinShown, accept: nil)
+        .alert(controller.pcReplace.map(Self.replaceTitle) ?? "",
+               isPresented: replaceShown,
+               presenting: controller.pcReplace) { replace in
+            Button("Close it and start \(replace.game.name)", role: .destructive) { controller.confirmReplace(replace) }
+            Button("Cancel", role: .cancel) { controller.cancelReplace() }
+        } message: { replace in
+            Text("Starting \(replace.game.name) closes it. Unsaved progress in it can be lost.")
+        }
+        .padDialog("pcReplace", isPresented: replaceShown, accept: { [controller] in
+            if let replace = controller.pcReplace { controller.confirmReplace(replace) }
+        }, guarded: true)
+    }
+
+    private var replaceShown: Binding<Bool> {
+        Binding(get: { controller.pcReplace != nil }, set: { if !$0 { controller.cancelReplace() } })
+    }
+
+    private static func replaceTitle(_ replace: SessionController.PcReplace) -> String {
+        replace.other.name.isEmpty ? "The PC is running another app" : "The PC is running \(replace.other.name)"
     }
 }
 
@@ -446,6 +465,8 @@ struct SettingsView: View {
     @State private var confirmSignOut = false
     @AppStorage(VirtualPad.Mode.key) private var virtualPad = VirtualPad.Mode.auto
     @AppStorage(VirtualPad.Style.key) private var virtualPadStyle = VirtualPad.Style.custom
+    @AppStorage(PcStream.heightKey) private var pcHeight = 0
+    @AppStorage(PcStream.fpsKey) private var pcFps = 0
     @State private var editingPad = false
 
     private var version: String {
@@ -456,17 +477,6 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                LabeledContent("Resolution") {
-                    Picker("Resolution", selection: $controller.height) {
-                        Text("720p").tag(UInt32(720))
-                        Text("1080p").tag(UInt32(1080))
-                        Text("1440p").tag(UInt32(1440))
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                }
-                .padRow("resolution")
                 Toggle("Statistics overlay", isOn: $controller.showStats)
                     .padRow("stats")
             } header: {
@@ -515,6 +525,17 @@ struct SettingsView: View {
                 }
             }
             Section {
+                LabeledContent("Resolution") {
+                    Picker("Resolution", selection: $controller.height) {
+                        Text("720p").tag(UInt32(720))
+                        Text("1080p").tag(UInt32(1080))
+                        Text("1440p").tag(UInt32(1440))
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                }
+                .padRow("resolution")
                 Picker("Smoothing", selection: Binding(get: { controller.playoutMs },
                                                        set: { controller.setPlayoutMs($0) })) {
                     Text("Off").tag(0)
@@ -543,14 +564,41 @@ struct SettingsView: View {
             } header: {
                 Text("Xbox")
             } footer: {
-                Text("Remote Play and Cloud. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts.")
+                Text("Remote Play and Cloud at 60 fps; the Xbox takes only these sizes and picks the final one itself. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts.")
             }
             Section {
+                LabeledContent("Resolution") {
+                    Picker("Resolution", selection: $pcHeight) {
+                        Text("Auto").tag(0)
+                        Text("720p").tag(720)
+                        Text("1080p").tag(1080)
+                        Text("1440p").tag(1440)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier("pcResolution")
+                }
+                .padRow("pcResolution")
+                LabeledContent("Frame rate") {
+                    Picker("Frame rate", selection: $pcFps) {
+                        Text("Auto").tag(0)
+                        Text("60").tag(60)
+                        Text("120").tag(120)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier("pcFrameRate")
+                }
+                .padRow("pcFrameRate")
                 LabeledContent("Paired PCs", value: "\(controller.pcs.filter { $0.state == .paired }.count)")
             } header: {
                 Text("PC")
             } footer: {
-                Text("Sunshine and Vibeshine. Add or pair a PC on the PC tab; a PC stream uses 20 Mbps at 60 fps.")
+                let panel = PcStream.panel(screen: PcStream.screen)
+                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, 20 Mbps. Add or pair a PC on the PC tab.")
+                    .accessibilityIdentifier("pcStreamMode")
             }
             Section {
                 LabeledContent("Version", value: version)
@@ -577,11 +625,7 @@ struct SettingsView: View {
     /// on to the next one with A, a switch flips with A.
     private var page: PadNavigator.Page {
         let controller = controller
-        var rows: [PadNavigator.Item] = [
-            .init(id: "resolution", activate: { controller.height = padCycle(Self.heights, controller.height, 1, wraps: true) },
-                  adjust: { controller.height = padCycle(Self.heights, controller.height, $0) }),
-            .init(id: "stats") { controller.showStats.toggle() },
-        ]
+        var rows: [PadNavigator.Item] = [.init(id: "stats") { controller.showStats.toggle() }]
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
             let styles: [VirtualPad.Style] = [.custom, .system]
@@ -595,6 +639,8 @@ struct SettingsView: View {
                 }
             }
         }
+        rows.append(.init(id: "resolution", activate: { controller.height = padCycle(Self.heights, controller.height, 1, wraps: true) },
+                          adjust: { controller.height = padCycle(Self.heights, controller.height, $0) }))
         rows.append(.init(id: "smoothing",
                           activate: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, 1, wraps: true)) },
                           adjust: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, $0)) }))
@@ -606,6 +652,11 @@ struct SettingsView: View {
         case .signedOut: rows.append(.init(id: "settingsSignIn") { controller.signIn() })
         case .restoring, .signingIn: break
         }
+        let pcHeights = [0, 720, 1080, 1440], pcRates = [0, 60, 120]
+        rows.append(.init(id: "pcResolution", activate: { pcHeight = padCycle(pcHeights, pcHeight, 1, wraps: true) },
+                          adjust: { pcHeight = padCycle(pcHeights, pcHeight, $0) }))
+        rows.append(.init(id: "pcFrameRate", activate: { pcFps = padCycle(pcRates, pcFps, 1, wraps: true) },
+                          adjust: { pcFps = padCycle(pcRates, pcFps, $0) }))
         return PadNavigator.Page(groups: [PadNavigator.Group(items: rows)])
     }
 }

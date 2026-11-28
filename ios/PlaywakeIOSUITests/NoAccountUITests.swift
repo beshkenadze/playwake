@@ -48,6 +48,29 @@ final class NoAccountUITests: XCTestCase {
         attachScreenshot("no-account-settings")
     }
 
+    /// The PC stream has its own size: Auto is the simulator's screen, iPhone
+    /// 17 Pro's 1206×2622 pixels, and 720p keeps its shape.
+    @MainActor
+    func testSettingsSizeThePcStreamForThisScreen() {
+        let app = launch()
+        let openPcs = app.buttons["welcomeOpenPcs"]
+        XCTAssertTrue(openPcs.waitForExistence(timeout: 20), "the welcome did not offer the PCs")
+        openPcs.tap()
+        app.tabBars.buttons["Settings"].tap()
+
+        let resolution = app.segmentedControls["pcResolution"]
+        for _ in 0..<5 where !resolution.isHittable { app.swipeUp() }
+        XCTAssertTrue(resolution.isHittable, "Settings has no PC resolution")
+        XCTAssertTrue(app.segmentedControls["pcFrameRate"].buttons["Auto"].exists)
+        let mode = app.staticTexts["pcStreamMode"]
+        resolution.buttons["Auto"].tap()
+        XCTAssertTrue(mode.label.contains("Now 2624×1206 at"), mode.label)
+        resolution.buttons["720p"].tap()
+        XCTAssertTrue(mode.label.contains("Now 1568×720 at"), mode.label)
+        attachScreenshot("pc-stream-settings")
+        resolution.buttons["Auto"].tap()
+    }
+
     /// A saved sign-in that cannot be read, with a paired PC: home at once,
     /// and the error only where Xbox is.
     @MainActor

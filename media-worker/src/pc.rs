@@ -2,7 +2,7 @@
 //! frames and sound it sends into the branches an Xbox stream uses.
 
 use crate::{Slot, pipeline, protocol};
-use gamestream::{Codec, Event};
+use gamestream::{Codec, Event, LaunchError};
 use playwake_core::pc::{StreamRequest, connect, video_format};
 use gstreamer as gst;
 use gstreamer::glib;
@@ -19,6 +19,15 @@ fn source(caps: &str, delay: Duration) -> Result<AppSrc, String> {
     let delay = delay.as_nanos() as i64;
     Ok(AppSrc::builder().caps(&caps).is_live(true).format(gst::Format::Time).do_timestamp(true)
         .min_latency(delay).max_latency(delay + MOST_BUFFERED.as_nanos() as i64).build())
+}
+
+/// The worker's `error` for a PC stream that failed; `other` is the app the
+/// PC runs when it refused to end it without the user's consent.
+fn error_fields(error: &LaunchError) -> serde_json::Value {
+    match error {
+        LaunchError::OtherApp(app) => serde_json::json!({ "message": error.to_string(), "other": app }),
+        LaunchError::Failed(message) => serde_json::json!({ "message": message }),
+    }
 }
 
 /// What the sources report as the most they hold back; sinks need some.
@@ -56,7 +65,7 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u3
 
     let slot = slot.clone();
     std::thread::spawn(move || {
-        let run = || -> Result<(), String> {
+        let run = || -> Result<(), LaunchError> {
             // Full range only where the worker's own presenter converts the picture.
             let (stream, events) = connect(&pc, width, height, bitrate_kbps, codec, hdr, hdr)?;
             let stream = Arc::new(stream);
@@ -78,12 +87,12 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u3
                         eprintln!("pw-hdr host display: {display:?}");
                         if let Some(w) = slot.lock().unwrap().as_ref() { w.state.lock().unwrap().hdr_display = display; }
                     }
-                    Event::Ended(result) => return result,
+                    Event::Ended(result) => return Ok(result?),
                 }
             }
             Ok(())
         };
-        if let Err(error) = run() { protocol::error(error); }
+        if let Err(error) = run() { protocol::event("error", error_fields(&error)); }
         glib::MainContext::default().invoke(move || quit.quit());
     });
     Ok(())
@@ -118,5 +127,12 @@ mod tests {
         let delivered = (0..3).all(|_| arrivals.recv_timeout(Duration::from_secs(3)).is_ok());
         pipeline.set_state(gst::State::Null).unwrap();
         assert!(delivered);
+    }
+
+    #[test]
+    fn an_error_names_the_app_the_pc_refused_to_end() {
+        assert_eq!(error_fields(&LaunchError::OtherApp(7)),
+            serde_json::json!({ "message": "The PC is running another app", "other": 7 }));
+        assert_eq!(error_fields(&"Lost the PC".into()), serde_json::json!({ "message": "Lost the PC" }));
     }
 }

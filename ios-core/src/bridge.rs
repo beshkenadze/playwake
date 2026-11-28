@@ -135,12 +135,25 @@ pub extern "C" fn pw_core_version() -> *const c_char {
     c"0.1.0".as_ptr()
 }
 
-/// Point the reused desktop session/cache code at the iOS Documents directory.
+/// Points the shared session and cache code at the app's state directory:
+/// the session file, with the other state files and caches kept beside it.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_init(session_path: *const c_char) -> i32 {
     let Some(path) = (unsafe { read_string(session_path) }) else { return -1 };
     unsafe { std::env::set_var("ALLY_SESSION_FILE", path) };
     0
+}
+
+/// Moves the state an older build kept in `old_dir` next to the session file
+/// given to `pw_init`, once. Returns how many files could not be read and
+/// stayed in `old_dir`, or -1 when nothing could be moved.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_migrate_state(old_dir: *const c_char) -> i32 {
+    let Some(old_dir) = (unsafe { read_string(old_dir) }) else { return -1 };
+    match session_store::migrate_from(std::path::Path::new(&old_dir)) {
+        Ok(migration) => i32::try_from(migration.kept.len()).unwrap_or(i32::MAX),
+        Err(_) => -1,
+    }
 }
 
 #[unsafe(no_mangle)]

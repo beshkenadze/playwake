@@ -749,7 +749,11 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
             .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
                 if let Some(key) = Key::parse(ev.keystroke.key.as_str()) { view.menu_key(key, window, cx); cx.notify(); }
             }))
-            .child(div().text_size(s(30.)).child(format!("{} {}", t.t("На ПК запущено:", "The PC is running:"), running.name)))
+            .child(div().text_size(s(30.)).child(if running.name.is_empty() {
+                t.t("На ПК запущено другое приложение", "The PC is running another app").to_string()
+            } else {
+                format!("{} {}", t.t("На ПК запущено:", "The PC is running:"), running.name)
+            }))
             .child(div().max_w(s(820.)).text_center().text_color(rgb(MUTED)).child(format!("{} {} {}",
                 t.t("Запуск", "Starting"), game.name,
                 t.t("завершит его. Несохранённый прогресс в игре может пропасть.",

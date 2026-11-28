@@ -22,7 +22,6 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// ever holds the newest frame (moonlight-qt's drop-old policy).
     private let dropOld = ProcessInfo.processInfo.arguments.contains("-dropold")
     private var formatDescription: CMVideoFormatDescription?
-    private var formatSize: CGSize = .zero
     private var lastLog = CFAbsoluteTimeGetCurrent()
     private var bufferKinds: Set<String> = []
 
@@ -357,22 +356,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             return
         }
 
-        let width = CVPixelBufferGetWidth(cvBuffer.pixelBuffer)
-        let height = CVPixelBufferGetHeight(cvBuffer.pixelBuffer)
-        let size = CGSize(width: width, height: height)
-
         lock.lock()
-        if formatSize != size || formatDescription == nil {
-            var description: CMVideoFormatDescription?
-            let status = CMVideoFormatDescriptionCreateForImageBuffer(
-                allocator: kCFAllocatorDefault,
-                imageBuffer: cvBuffer.pixelBuffer,
-                formatDescriptionOut: &description)
-            if status == noErr, let description {
-                formatDescription = description
-                formatSize = size
-            }
-        }
+        formatDescription = Self.formatDescription(for: cvBuffer.pixelBuffer, reusing: formatDescription)
         let description = formatDescription
         lock.unlock()
         guard let description else { return }
@@ -424,5 +409,16 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             lastLog = now
             LabLog.write(String(format: "render fps %.1f  dropped %d", frameFps, droppedNow))
         }
+    }
+
+    /// The description of `buffer`: `cached` while it still matches, so a
+    /// same-size buffer of another pixel format or colour gets its own.
+    static func formatDescription(for buffer: CVPixelBuffer,
+                                  reusing cached: CMVideoFormatDescription?) -> CMVideoFormatDescription? {
+        if let cached, CMVideoFormatDescriptionMatchesImageBuffer(cached, imageBuffer: buffer) { return cached }
+        var description: CMVideoFormatDescription?
+        let status = CMVideoFormatDescriptionCreateForImageBuffer(allocator: kCFAllocatorDefault, imageBuffer: buffer,
+                                                                  formatDescriptionOut: &description)
+        return status == noErr ? description : nil
     }
 }

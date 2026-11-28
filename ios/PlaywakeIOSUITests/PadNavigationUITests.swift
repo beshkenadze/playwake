@@ -44,7 +44,7 @@ final class PadNavigationUITests: XCTestCase {
     /// Down to the statistics switch and A flips it.
     @MainActor
     func testAFlipsTheSelectedSettingsSwitch() {
-        let app = launch("settings", script: "down,down,accept")
+        let app = launch("settings", script: "down,accept")
         let stats = app.switches["Statistics overlay"]
         XCTAssertTrue(stats.waitForExistence(timeout: 20))
         let before = stats.value as? String
@@ -53,10 +53,10 @@ final class PadNavigationUITests: XCTestCase {
         attachScreenshot("pad-settings")
     }
 
-    /// A on Sign out asks; B answers the question with Cancel.
+    /// A on Sign out, two rows above the PC's, asks; B answers with Cancel.
     @MainActor
     func testBCancelsTheSignOutQuestion() {
-        let app = launch("settings", script: Array(repeating: "down", count: 12).joined(separator: ",") + ",accept,pause,back")
+        let app = launch("settings", script: Array(repeating: "down", count: 14).joined(separator: ",") + ",up,up,accept,pause,back")
         let confirm = app.buttons["Sign out"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 30), "A did not ask about signing out")
         XCTAssertTrue(waitFor("exists == false", confirm, timeout: 10), "B did not close the question")
@@ -101,11 +101,12 @@ final class PadNavigationUITests: XCTestCase {
         let downs = Array(repeating: "down", count: 12).joined(separator: ",")
         let ups = Array(repeating: "up", count: 12).joined(separator: ",")
         let app = launch("settings", script: downs + ",pause," + ups)
-        let resolution = app.staticTexts["Resolution"]
-        XCTAssertTrue(resolution.waitForExistence(timeout: 20))
+        let stats = app.switches["Statistics overlay"]
+        XCTAssertTrue(stats.waitForExistence(timeout: 20))
         // The keys take about 15 s once the screen is up.
         _ = XCTWaiter().wait(for: [XCTestExpectation(description: "the keys are pressed")], timeout: 20)
-        assertBetweenTheBars(resolution, app)
+        XCTAssertTrue(stats.isSelected, "the selection did not come back to the first row")
+        assertBetweenTheBars(stats, app)
     }
 
     @MainActor
