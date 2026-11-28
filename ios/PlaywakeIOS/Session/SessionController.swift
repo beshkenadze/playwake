@@ -252,10 +252,10 @@ final class SessionController: ObservableObject {
         player.onFirstFrame = { [weak self] in self?.firstFrame = true }
         player.onMenu = { [weak self] events in self?.handleMenu(events) }
         pcPlayer = player
-        let size = resolution(height)
+        let panel = PcStream.panel(screen: PcStream.screen)
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, width: size.0, height: size.1, fps: 60, bitrateKbps: 20_000,
-                         endOther: endOther) { stop() }
+        if !player.start(game: game.id, width: panel.width, height: panel.height, fps: panel.fps,
+                         bitrateKbps: 20_000, endOther: endOther) { stop() }
     }
 
     /// The PC ends the other app and starts the game the user asked for.

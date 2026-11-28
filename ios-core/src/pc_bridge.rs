@@ -175,6 +175,25 @@ fn ended_event(session: u64, ended: Result<(), gamestream::LaunchError>, game: &
     json!({ "event": "pcEnded", "session": session, "error": ended.err().map(String::from), "other": other })
 }
 
+/// The size and rate of a PC stream.
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+pub struct PwPanel {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
+/// orientation) that shows `screen_fps` frames a second: `height` pixels
+/// high (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other
+/// value, 0 too, is the screen's own (Auto). See `pc::Panel::chosen`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_panel(screen_width: u32, screen_height: u32, screen_fps: u32, height: u32, fps: u32) -> PwPanel {
+    let pc::Panel { width, height, fps } = pc::Panel::screen(screen_width, screen_height, screen_fps).chosen(height, fps);
+    PwPanel { width, height, fps }
+}
+
 /// Streams the game with this ID (`id` from `pcs`) at `width`×`height` and
 /// `fps`. `end_other`: the app the user agreed to end, from `pcEnded`'s
 /// `other`, or 0. Returns the stream's session, or 0 when it cannot start
@@ -271,9 +290,15 @@ pub extern "C" fn pw_pc_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Slot, agreed, ended_event};
+    use super::{PwPanel, Slot, agreed, ended_event, pw_pc_panel};
 
     fn slot() -> Slot { Slot { session: 0, active: false, stopping: false, stream: None } }
+
+    #[test]
+    fn the_panel_comes_from_the_screen_and_the_setting() {
+        assert_eq!(pw_pc_panel(1179, 2556, 120, 0, 0), PwPanel { width: 2552, height: 1178, fps: 120 });
+        assert_eq!(pw_pc_panel(1179, 2556, 120, 720, 60), PwPanel { width: 1560, height: 720, fps: 60 });
+    }
 
     #[test]
     fn one_stream_at_a_time_until_it_finishes() {
