@@ -53,7 +53,9 @@ struct LabStats: Equatable {
         stats.height = UInt32(max(height, 0))
         stats.received_fps = Float(receivedFps)
         stats.decoded_fps = Float(decodeFps)
-        stats.shown_fps = Float(renderFps)
+        // The renderer's rate holds its last value while no frame comes: a
+        // frozen picture decodes nothing, so it shows nothing either.
+        stats.shown_fps = decodeFps > 0 ? Float(renderFps) : 0
         stats.bitrate_mbps = Float(bitrateMbps)
         stats.loss_percent = Float(lossPercent)
         stats.jitter_ms = Float(jitterMs)

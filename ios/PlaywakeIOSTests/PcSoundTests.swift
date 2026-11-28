@@ -4,21 +4,69 @@ import Testing
 
 struct PcSoundTests {
     @Test func schedulesSlotsUpToTheLead() {
-        let plan = OpusPlayer.plan(scheduled: 480, played: 240, lead: 720)
+        let plan = OpusPlayer.plan(scheduled: 480, played: 240, lead: 720, pending: 1)
         #expect(plan.start == 480)
         #expect(plan.slots == 2)
+        #expect(!plan.starved)
+    }
+
+    /// Before its first render the player's clock reads below zero; the
+    /// player must still get its lead, or nothing ever plays.
+    @Test func aPlayerThatHasNotRenderedYetGetsItsLead() {
+        let plan = OpusPlayer.plan(scheduled: 0, played: -100_000, lead: 720, pending: 0)
+        #expect(plan.start == 0)
+        #expect(plan.slots == 3)
+        #expect(plan.ahead == 0)
+    }
+
+    /// The speaker took every slot while its clock still lagged: with nothing
+    /// pending, the lead goes in anyway, or no slot would ever come again.
+    @Test func nothingPendingAlwaysGetsTheLead() {
+        let plan = OpusPlayer.plan(scheduled: 720, played: 0, lead: 720, pending: 0)
+        #expect(plan.slots == 3)
+        #expect(plan.starved)
     }
 
     @Test func schedulesNothingWhenTheLeadIsFull() {
-        #expect(OpusPlayer.plan(scheduled: 1200, played: 240, lead: 720).slots == 0)
+        #expect(OpusPlayer.plan(scheduled: 1200, played: 240, lead: 720, pending: 4).slots == 0)
     }
 
     /// The player's clock runs on through a gap: 100 ms with nothing to play
     /// must not be made up, or the sound would lag 100 ms behind for good.
     @Test func aGapInThePlayerIsNotMadeUp() {
-        let plan = OpusPlayer.plan(scheduled: 480, played: 480 + 4800, lead: 720)
+        let plan = OpusPlayer.plan(scheduled: 480, played: 480 + 4800, lead: 720, pending: 0)
         #expect(plan.start == 5280)
         #expect(plan.slots == 3)
+        #expect(plan.starved)
+    }
+
+    /// The player keeps asking the core for 5 ms slots at the speaker's pace,
+    /// silence included, and stops when told.
+    @Test(.timeLimit(.minutes(1))) func thePlayerPullsSlotsAtTheSpeakersPace() async throws {
+        final class Count: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value = 0
+            func add() { lock.withLock { value += 1 } }
+            var now: Int { lock.withLock { value } }
+        }
+        let count = Count()
+        let player = OpusPlayer { _, _ in
+            count.add()
+            return -1
+        }
+        player.start()
+        try await Task.sleep(for: .milliseconds(500))
+        let half = count.now
+        try await Task.sleep(for: .milliseconds(500))
+        player.stop()
+        let pulled = count.now
+        try await Task.sleep(for: .milliseconds(200))
+        // 100 slots each half second; a loaded machine may lag, a stalled
+        // loop would not pull, and a stopped player pulls no more.
+        #expect(half > 25, "pulled \(half) in the first 0.5 s")
+        #expect(pulled - half > 25, "pulled \(pulled - half) in the second 0.5 s")
+        #expect(count.now == pulled)
+        #expect(pulled < 400)
     }
 }
 
@@ -43,6 +91,7 @@ struct StreamStatsTests {
         var lab = LabStats()
         lab.height = 1080
         lab.renderFps = 59.6
+        lab.decodeFps = 60
         lab.network = "wifi"
         lab.rttMs = 3.2
         lab.bitrateMbps = 18.46
@@ -59,6 +108,14 @@ struct StreamStatsTests {
             "1080p · 60 fps", "Wi-Fi · RTT 3 ms", "18.5 Mb/s · loss 0.2%", "Jitter 2 ms · host — · client 12 ms",
             "Sound 40 ms · 3 gaps",
         ])
+    }
+
+    /// The renderer keeps its last rate while the picture is frozen.
+    @Test func aFrozenXboxPictureShowsNoFrames() {
+        var lab = LabStats()
+        lab.renderFps = 60
+        lab.decodeFps = 0
+        #expect(lab.streamStats.shown_fps == 0)
     }
 
     @Test func anUnmeasuredRoundTripShowsAsUnknown() {

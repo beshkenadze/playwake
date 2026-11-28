@@ -269,7 +269,9 @@ final class SessionController: ObservableObject {
                 ticks += 1
                 // Every 5 s, so the log shows where the sound and the picture stumble.
                 if ticks % 5 == 0 {
-                    LabLog.write("pc 5s: \(self.core.statsLog(stats, since: logged))")
+                    let speaker = self.pcPlayer?.speaker() ?? (starved: 0, fewestAheadMs: 0)
+                    LabLog.write("pc 5s: \(self.core.statsLog(stats, since: logged)) | speaker starved +\(speaker.starved) "
+                                 + String(format: "fewest %.1f ms ahead", speaker.fewestAheadMs))
                     logged = stats
                 }
                 return true
@@ -692,6 +694,7 @@ final class SessionController: ObservableObject {
             stats.width = 1280
             stats.height = 720
             stats.decodeFps = 60
+            stats.renderFps = 60
             stats.rttMs = 3
             stats.network = "wifi"
             stats.decodeMs = 3.9
