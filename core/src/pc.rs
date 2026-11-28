@@ -138,18 +138,21 @@ impl Panel {
         Self { width: width.max(height), height: width.min(height), fps }
     }
 
-    /// The stream the user set for this screen: `height` pixels high in its
-    /// shape, or the screen's own height for 0 (Auto); at `fps`, or the
-    /// screen's rate for 0, never faster than the screen shows. The width is
-    /// a multiple of 8 and the height even, as video encoders want. A screen
-    /// of unknown size counts as 1080p at 60.
+    /// The stream the user set for this screen: `height` pixels high (720,
+    /// 1080 or 1440) in its shape, else the screen's own height (Auto); at
+    /// `fps` (60 or 120), else the screen's rate, never faster than the
+    /// screen shows. The width is a multiple of 8 and at most 4096, the H.264
+    /// limit, and the height even, as video encoders want. A screen of
+    /// unknown size counts as 1080p at 60.
     pub fn chosen(self, height: u32, fps: u32) -> Self {
         let screen = Self {
             fps: if self.fps == 0 { 60 } else { self.fps },
             ..if self.height == 0 { Self { width: 1920, height: 1080, fps: 60 } } else { self }
         };
-        let height = if height == 0 { screen.height } else { height } & !1;
-        let fps = if fps == 0 { screen.fps } else { fps.min(screen.fps) };
+        let height = if [720, 1080, 1440].contains(&height) { height } else { screen.height };
+        let widest = (4096 * screen.height as u64 / screen.width as u64) as u32;
+        let height = height.min(widest) & !1;
+        let fps = if [60, 120].contains(&fps) { fps.min(screen.fps) } else { screen.fps };
         Self { width: screen.width_at(height), height, fps }
     }
 
@@ -721,6 +724,20 @@ mod tests {
         assert_eq!(iphone.chosen(1440, 0), Panel { width: 3120, height: 1440, fps: 120 });
         // A 60 Hz screen cannot show 120.
         assert_eq!(Panel::screen(2360, 1640, 60).chosen(1080, 120), Panel { width: 1552, height: 1080, fps: 60 });
+    }
+
+    #[test]
+    fn a_height_or_rate_not_offered_counts_as_auto() {
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(1, 7), iphone.chosen(0, 0));
+        assert_eq!(iphone.chosen(u32::MAX, u32::MAX), iphone.chosen(0, 0));
+    }
+
+    #[test]
+    fn the_stream_is_at_most_4096_wide_for_h264() {
+        // A 5K display.
+        assert_eq!(Panel::screen(5120, 2880, 60).chosen(0, 0), Panel { width: 4096, height: 2304, fps: 60 });
+        assert_eq!(Panel::screen(5120, 2880, 60).chosen(1440, 0), Panel { width: 2560, height: 1440, fps: 60 });
     }
 
     #[test]
