@@ -2,7 +2,7 @@
 //! and pairing PCs, and listing what they can stream.
 
 use crate::{device::Device, session_store};
-use gamestream::{Codec, Config, Event, Host, Identity, Launch, Stream};
+use gamestream::{Codec, Config, Event, Host, Identity, Launch, LaunchError, Stream};
 use serde::{Deserialize, Serialize};
 use std::{sync::{Mutex, MutexGuard, mpsc}, thread, time::Duration};
 
@@ -223,8 +223,9 @@ pub fn video_format(forced: Option<&str>, hdr: bool) -> (Codec, bool) {
 /// Starts the request's app on its PC and the stream from it, in the codec
 /// and HDR mode `video_format` chose. `full_range` where the player converts
 /// the picture itself. The player decodes and shows what the events carry.
+/// `LaunchError::OtherApp`: the PC runs another app the request may not end.
 pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u32, codec: Codec, hdr: bool,
-    full_range: bool) -> Result<(Stream, mpsc::Receiver<Event>)>
+    full_range: bool) -> std::result::Result<(Stream, mpsc::Receiver<Event>), LaunchError>
 {
     let identity = Identity::from_pem(&request.client_key, &request.client_certificate)?;
     let mut host = Host::new(&request.address);
@@ -236,7 +237,7 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
         end_other: request.end_other };
     let session = host.launch(&identity, &info, &launch)?;
     let config = Config { width, height, fps: request.fps, bitrate_kbps, codec, hdr, full_range };
-    Stream::start(&host, &session, &config)
+    Ok(Stream::start(&host, &session, &config)?)
 }
 
 /// A routed pad state in the PC protocol's buttons, ranges and stick signs.
@@ -276,6 +277,14 @@ impl Catalog {
     /// The apps of the PC with this ID.
     pub fn apps(&self, id: &str) -> Vec<&Game> {
         self.games.iter().filter(|game| game.pc.id == id).collect()
+    }
+
+    /// The app `app` that the PC of `game` refused to end without consent
+    /// (`LaunchError::OtherApp`); without a name when the PC does not list it.
+    pub fn running_app(&self, game: &Game, app: u32) -> Game {
+        let listed = self.games.iter().find(|other| other.pc.id == game.pc.id && other.app == app).cloned();
+        Game { running: true, end_other: None,
+            ..listed.unwrap_or_else(|| Game { name: String::new(), app, ..game.clone() }) }
     }
 
     pub fn choose(&self, id: &str, index: usize) -> Option<Choice> {
@@ -586,6 +595,23 @@ mod tests {
         assert!(capable.start(panel, true).hdr);
         assert!(!capable.start(panel, false).hdr);
         assert!(!catalog.games[0].start(panel, true).hdr);
+    }
+
+    #[test]
+    fn an_app_the_pc_refused_for_is_found_on_the_same_pc_or_left_unnamed() {
+        let app = |name: &str, pc: &str, app: u32| Game { app, ..game(name, pc) };
+        // Vibeshine hides from `serverinfo` an app another client started.
+        let catalog = Catalog { pcs: Vec::new(), games: vec![
+            app("Desktop", "den", 1), app("Steam", "den", 2), app("Steam", "attic", 2)] };
+        let running = catalog.running_app(&catalog.games[1], 1);
+        assert_eq!((running.name.as_str(), running.pc_id(), running.app_id(), running.running),
+            ("Desktop", "id-den", 1, true));
+        // An app the PC does not list, or one of another PC, has no name but is still the one agreed to.
+        let unlisted = catalog.running_app(&catalog.games[1], 5);
+        assert_eq!((unlisted.name.as_str(), unlisted.pc_id(), unlisted.app_id()), ("", "id-den", 5));
+        assert_eq!(catalog.running_app(&catalog.games[2], 1).name, "");
+        let panel = Panel { width: 1, height: 1, fps: 60 };
+        assert_eq!(catalog.games[1].clone().ending(&running).start(panel, false).end_other, Some(1));
     }
 
     fn paired(name: &str, address: &str) -> Pc {
