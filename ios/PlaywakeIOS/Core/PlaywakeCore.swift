@@ -131,11 +131,12 @@ final class PlaywakeCore {
             return
         }
         guard state.migratesDocuments else { return }
-        let kept = pw_migrate_state(StateDirectory.documents.path)
+        let source = StateDirectory.migrationSource.path
+        let kept = pw_migrate_state(source)
         if kept < 0 {
-            NSLog("playwake-core: the state in Documents could not be moved")
+            NSLog("playwake-core: the state in %@ could not be moved", source)
         } else if kept > 0 {
-            NSLog("playwake-core: %d state file(s) in Documents could not be read and stayed there", kept)
+            NSLog("playwake-core: %d state file(s) in %@ could not be read and stayed there", kept, source)
         }
     }
 

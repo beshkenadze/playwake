@@ -194,7 +194,7 @@ The sign-in (`playwake-session.json`, with the refresh token), the
 preferences, the paired PCs with the client's GameStream key
 (`playwake-session.pc.json`), the cloud catalogue and the covers are kept in
 `Library/Application Support/<bundle id>`: on a Mac, outside the sandbox,
-`~/Library/Application Support/io.github.beshkenadze.playwake.ios`. The
+`~/Library/Application Support/app.bshk.playwake`. The
 directory is `0700`, the files `0600`, and the directory is excluded from
 backups. `StateDirectory` picks it and the
 core keeps every file beside the session file.
@@ -205,6 +205,14 @@ then delete the old one). A file iCloud has taken off the disk (`dataless`)
 is not read: it stays in Documents, the log says so, and that sign-in has to
 be repeated. Documents is not read again after that. The covers are a cache
 and are fetched again; the old `covers` directory is left alone.
+
+The bundle id was `io.github.beshkenadze.playwake.ios` before
+`app.bshk.playwake`. On a Mac a build under the new id takes the state from
+`~/Library/Application Support/io.github.beshkenadze.playwake.ios` instead of
+Documents when a build under the old id left it there, the same way, once.
+It also copies the old id's settings (UserDefaults) that the new id does not
+have yet. An iPhone or iPad keeps each id's data apart: there the new id
+starts empty.
 
 The Debug-only diagnostics stay in Documents: `lab.log`, `ui-snapshot.png`
 (`-uiSnapshot`) and `remote/` (`-remote`). `-stateDir <path>` (Debug, relative

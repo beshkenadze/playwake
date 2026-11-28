@@ -27,6 +27,55 @@ struct StateDirectoryTests {
         #expect(resolve(["Playwake", "-stateDir"]).migratesDocuments)
     }
 
+    @Test func theOldBundleIdsStateIsTakenOnlyWhenABuildLeftItThere() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("support-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let documents = URL(fileURLWithPath: "/Documents", isDirectory: true)
+        let legacy = root.appendingPathComponent(StateDirectory.legacyBundleIdentifier, isDirectory: true)
+        #expect(StateDirectory.migrationSource(applicationSupport: root, documents: documents) == documents)
+
+        try FileManager.default.createDirectory(at: legacy, withIntermediateDirectories: true)
+        #expect(StateDirectory.migrationSource(applicationSupport: root, documents: documents) == documents)
+
+        FileManager.default.createFile(atPath: legacy.appendingPathComponent("playwake-session.migrated").path,
+                                       contents: Data())
+        #expect(StateDirectory.migrationSource(applicationSupport: root, documents: documents) == legacy)
+
+        try FileManager.default.removeItem(at: legacy.appendingPathComponent("playwake-session.migrated"))
+        FileManager.default.createFile(atPath: legacy.appendingPathComponent("playwake-session.json").path,
+                                       contents: Data("{}".utf8))
+        #expect(StateDirectory.migrationSource(applicationSupport: root, documents: documents) == legacy)
+
+        // A launch that moved the session file and stopped before the rest.
+        try FileManager.default.removeItem(at: legacy.appendingPathComponent("playwake-session.json"))
+        FileManager.default.createFile(atPath: legacy.appendingPathComponent("playwake-session.pc.json").path,
+                                       contents: Data("{}".utf8))
+        #expect(StateDirectory.migrationSource(applicationSupport: root, documents: documents) == legacy)
+    }
+
+    @Test func theOldSettingsAreCopiedOnceWithoutOverwritingNewOnes() throws {
+        let old = "old-\(UUID().uuidString)", new = "new-\(UUID().uuidString)"
+        let previous = try #require(UserDefaults(suiteName: old))
+        let defaults = try #require(UserDefaults(suiteName: new))
+        defer {
+            previous.removePersistentDomain(forName: old)
+            defaults.removePersistentDomain(forName: new)
+        }
+        previous.set("off", forKey: "virtualPad")
+        previous.set(3, forKey: "padStyle")
+        defaults.set(5, forKey: "padStyle")
+        // A launch argument or a registered default is not a saved setting.
+        defaults.register(defaults: ["virtualPad": "auto"])
+
+        StateDirectory.migrateDefaults(from: old, to: new, in: defaults)
+        #expect(defaults.string(forKey: "virtualPad") == "off")
+        #expect(defaults.integer(forKey: "padStyle") == 5)
+
+        defaults.removeObject(forKey: "virtualPad")
+        StateDirectory.migrateDefaults(from: old, to: new, in: defaults)
+        #expect(defaults.persistentDomain(forName: new)?["virtualPad"] == nil)
+    }
+
     @Test func thePreparedDirectoryIsPrivateAndOutOfBackups() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("state-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }

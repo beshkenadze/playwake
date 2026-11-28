@@ -14,7 +14,7 @@ APPLE_ID=${1:-${FASTLANE_USER:-}}
 fastlane produce \
     --username "$APPLE_ID" \
     --team_id Q8H6GWJ658 \
-    --app_identifier io.github.beshkenadze.playwake.ios \
+    --app_identifier app.bshk.playwake \
     --app_name Playwake \
     --sku playwake-ios \
     --language en-US \
