@@ -41,6 +41,12 @@ pub fn munge_offer(text: &str, bitrate: u32, capture: bool) -> (String, Option<u
     (out, extension)
 }
 
+/// The `a=mid` of each media section, in order: the `sdpMid` of a candidate
+/// on that m-line.
+pub fn media_ids(text: &str) -> Vec<String> {
+    text.lines().filter_map(|line| line.trim_end().strip_prefix("a=mid:")).map(str::to_string).collect()
+}
+
 /// Which capture/send-time extensions the console agreed to.
 pub fn inspect_answer(text: &str) -> (Option<u8>, bool) {
     let mut in_video = false;
@@ -84,6 +90,11 @@ mod tests {
         let (sdp, ext) = munge_offer(OFFER, 12000, true);
         assert_eq!(ext, Some(14));
         assert!(sdp.contains("a=extmap:14/recvonly http://www.webrtc.org/experiments/rtp-hdrext/abs-capture-time"));
+    }
+
+    #[test]
+    fn media_ids_follow_the_m_lines() {
+        assert_eq!(media_ids(OFFER), ["0", "1"]);
     }
 
     #[test]
