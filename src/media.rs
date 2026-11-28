@@ -710,7 +710,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             }
             if answer_set && candidates.is_some() {
                 let remote = xbox.ice(&path, candidates.take().unwrap_or_default())?;
-                if is_cloud { journal::record("cloud_ice_accepted", json!({"candidate_count":remote.as_array().map(Vec::len)})); }
+                if is_cloud { journal::record("cloud_ice_accepted", json!({"candidate_count":remote.len()})); }
                 command(&mut player, json!({"action":"ice","candidates":remote}))?;
             }
         }

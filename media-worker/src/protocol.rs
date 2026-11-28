@@ -53,7 +53,7 @@ pub enum Command {
         sdp: String,
     },
     Ice {
-        candidates: Vec<Value>,
+        candidates: Vec<playwake_core::xbox::IceCandidate>,
     },
     Pulse {
         #[serde(default)]
@@ -171,6 +171,13 @@ mod tests {
             parse(&line.to_string()).expect("start parses") else { panic!("wrong variant") };
         assert_eq!((bitrate, width, height, volume), (Some(20000), 1920, 1080, 100));
         assert!(interactive && compact_stats);
+    }
+
+    #[test]
+    fn ice_command_carries_clean_candidates() {
+        let Some(Command::Ice { candidates }) = parse(r#"{"action":"ice","candidates":[{"candidate":"candidate:1 1 UDP 1 10.0.0.2 9002 typ host","sdpMLineIndex":1}]}"#)
+            else { panic!("ice parses") };
+        assert_eq!((candidates[0].candidate.as_str(), candidates[0].mline), ("candidate:1 1 UDP 1 10.0.0.2 9002 typ host", 1));
     }
 
     #[test]

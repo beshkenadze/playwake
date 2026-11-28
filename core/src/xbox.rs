@@ -1,6 +1,6 @@
 use crate::{journal, session_store};
 use reqwest::{Method, Url, blocking::{Client, RequestBuilder, Response}, redirect::Policy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io::Read, sync::{Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
@@ -455,7 +455,8 @@ impl Streaming {
         field(&reply, "sdp", stage)
     }
 
-    pub fn ice(&self, path: &str, candidates: Value) -> Result<Value> {
+    /// Sends the local candidates and returns the console's, ready to add.
+    pub fn ice(&self, path: &str, candidates: Value) -> Result<Vec<IceCandidate>> {
         let cloud = self.cloud_route.is_some();
         let payload = if cloud { crate::cloud::ice_offer(&candidates)? }
             else { json!({"messageType":"iceCandidate","candidate":candidates}) };
@@ -464,7 +465,7 @@ impl Streaming {
         if cloud { crate::cloud::decode_ice(list)?; }
         let derived: Vec<_> = list.iter().flat_map(teredo_candidates).collect();
         list.extend(derived);
-        Ok(reply)
+        Ok(remote_candidates(list))
     }
 
     pub fn keepalive(&self, path: &str) -> Result<()> {
@@ -487,6 +488,35 @@ pub(super) fn session_path(reply: &Value, kind: &str, stage: &str) -> Result<Str
     Ok(format!("/{prefix}{id}"))
 }
 
+/// A remote ICE candidate as WebRTC stacks take it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IceCandidate {
+    /// `candidate:…`, without the `a=` prefix.
+    pub candidate: String,
+    #[serde(rename = "sdpMLineIndex")]
+    pub mline: u32,
+    #[serde(rename = "sdpMid", default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<String>,
+}
+
+/// The `candidate:` lines of the console's reply: without `a=` prefixes and
+/// end-of-candidates, one per line, fields joined by single spaces (libnice
+/// splits on single spaces, and Xbox Cloud pads some candidates).
+pub fn remote_candidates(list: &[Value]) -> Vec<IceCandidate> {
+    list.iter().flat_map(|entry| {
+        let text = entry.get("candidate").and_then(Value::as_str).unwrap_or_default();
+        let mline = entry.get("sdpMLineIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let mid = entry.get("sdpMid").and_then(Value::as_str).map(str::to_string);
+        text.lines().filter_map(move |line| {
+            let mut line = line.trim();
+            while let Some(rest) = line.strip_prefix("a=") { line = rest; }
+            line.starts_with("candidate:").then(|| IceCandidate {
+                candidate: line.split_whitespace().collect::<Vec<_>>().join(" "), mline, mid: mid.clone(),
+            })
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+
 fn teredo_candidates(value: &Value) -> Vec<Value> {
     let Some(address) = value.get("candidate").and_then(Value::as_str)
         .and_then(|line| line.split_whitespace().nth(4))
@@ -504,6 +534,28 @@ fn teredo_candidates(value: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_candidates_are_clean_lines() {
+        let list = [
+            json!({"candidate":"a=a=candidate:1 1 UDP 100 10.0.0.2  9002 typ host  ","sdpMLineIndex":1,"sdpMid":"1"}),
+            json!({"candidate":"candidate:2 1 UDP 90 10.0.0.3 9002 typ host\r\na=candidate:3 1 UDP 80 10.0.0.4 9002 typ host"}),
+            json!({"candidate":"a=end-of-candidates"}),
+            json!({"sdpMLineIndex":0}),
+        ];
+        let line = |text: &str, mline, mid: Option<&str>| IceCandidate { candidate: text.into(), mline, mid: mid.map(Into::into) };
+        assert_eq!(remote_candidates(&list), vec![
+            line("candidate:1 1 UDP 100 10.0.0.2 9002 typ host", 1, Some("1")),
+            line("candidate:2 1 UDP 90 10.0.0.3 9002 typ host", 0, None),
+            line("candidate:3 1 UDP 80 10.0.0.4 9002 typ host", 0, None),
+        ]);
+    }
+
+    #[test]
+    fn ice_candidates_keep_the_webrtc_field_names() {
+        let candidate = IceCandidate { candidate: "candidate:1".into(), mline: 0, mid: None };
+        assert_eq!(serde_json::to_value(&candidate).unwrap(), json!({"candidate":"candidate:1","sdpMLineIndex":0}));
+    }
+
     #[test]
     fn rejects_foreign_token_endpoints() {
         assert!(xbox_region("https://uks.core.gssv-play-prodxhome.xboxlive.com").is_ok());

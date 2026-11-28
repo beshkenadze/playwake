@@ -200,10 +200,11 @@ final class PlaywakeCore {
         return .success(sdp)
     }
 
+    /// A console candidate the core already cleaned: `candidate:…` alone.
     struct RemoteCandidate {
         let candidate: String
         let mid: String?
-        let line: Int?
+        let line: Int
     }
 
     func exchange(candidates: [[String: Any]]) -> Result<[RemoteCandidate], CoreError> {
@@ -221,7 +222,7 @@ final class PlaywakeCore {
             return RemoteCandidate(
                 candidate: candidate,
                 mid: entry["sdpMid"] as? String,
-                line: entry["sdpMLineIndex"] as? Int)
+                line: entry["sdpMLineIndex"] as? Int ?? 0)
         })
     }
 

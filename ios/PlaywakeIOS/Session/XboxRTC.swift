@@ -251,11 +251,8 @@ final class XboxRTC: NSObject {
             switch self.core.exchange(candidates: local) {
             case .success(let remote):
                 DispatchQueue.main.async {
-                    let candidates = remote.compactMap { entry -> RTCIceCandidate? in
-                        var text = entry.candidate
-                        while text.hasPrefix("a=") { text.removeFirst(2) }
-                        guard text.hasPrefix("candidate:"), !text.contains("end-of-candidates") else { return nil }
-                        return RTCIceCandidate(sdp: text, sdpMLineIndex: Int32(entry.line ?? 0), sdpMid: entry.mid)
+                    let candidates = remote.map {
+                        RTCIceCandidate(sdp: $0.candidate, sdpMLineIndex: Int32($0.line), sdpMid: $0.mid)
                     }
                     for candidate in candidates { self.add(candidate) }
                     self.emit(.state("candidates exchanged (\(local.count) → \(candidates.count))"))
