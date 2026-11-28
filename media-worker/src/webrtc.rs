@@ -13,6 +13,8 @@ pub struct Rtc {
     pub element: gst::Element,
     pub channels: Channels,
     pub candidates: Vec<Value>,
+    /// The offer's `a=mid` values, by m-line.
+    pub media_ids: Vec<String>,
     pub transport: Arc<Mutex<Transport>>,
     pub capture_diagnostics: bool,
 }
@@ -54,7 +56,7 @@ pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, trans
         }
     }
 
-    Ok(Rtc { element, channels: Channels::new(), candidates: Vec::new(), transport, capture_diagnostics })
+    Ok(Rtc { element, channels: Channels::new(), candidates: Vec::new(), media_ids: Vec::new(), transport, capture_diagnostics })
 }
 
 /// Datachannels must be created after the pipeline reaches PLAYING (Python parity).
@@ -99,9 +101,9 @@ pub fn wire_signals(rtc: &Arc<Mutex<Rtc>>, on_pad: impl Fn(&gst::Pad) + Send + S
     element.connect("on-ice-candidate", false, move |values| {
         let index = values[1].get::<u32>().unwrap_or(0);
         let candidate = values[2].get::<String>().unwrap_or_default();
-        buffered.lock().unwrap().candidates.push(json!({
-            "candidate": candidate, "sdpMLineIndex": index,
-        }));
+        let mut rtc = buffered.lock().unwrap();
+        let entry = local_candidate(index, candidate, &rtc.media_ids);
+        rtc.candidates.push(entry);
         None
     });
     let buffered = rtc.clone();
@@ -129,12 +131,20 @@ pub fn wire_signals(rtc: &Arc<Mutex<Rtc>>, on_pad: impl Fn(&gst::Pad) + Send + S
     element.connect_pad_added(move |_element, pad| on_pad(pad));
 }
 
+/// A local candidate for the console; Xbox Cloud needs its `sdpMid`.
+fn local_candidate(index: u32, candidate: String, media_ids: &[String]) -> Value {
+    let mut entry = json!({ "candidate": candidate, "sdpMLineIndex": index });
+    if let Some(mid) = media_ids.get(index as usize) { entry["sdpMid"] = json!(mid); }
+    entry
+}
+
 pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: Option<u32>) {
     let (element, capture, transport_arc) = {
         let rtc = rtc.lock().unwrap();
         (rtc.element.clone(), rtc.capture_diagnostics, rtc.transport.clone())
     };
     let element_inner = element.clone();
+    let rtc_inner = rtc.clone();
     let promise = gst::Promise::with_change_func(move |reply| {
         let Ok(Some(reply)) = reply else {
             protocol::error("create-offer failed");
@@ -156,6 +166,8 @@ pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: Option<u32>) {
             protocol::error("munged offer did not parse");
             return;
         };
+        // Before set-local-description: gathering starts with it.
+        rtc_inner.lock().unwrap().media_ids = playwake_core::sdp::media_ids(&munged);
         let description = gst_webrtc::WebRTCSessionDescription::new(gst_webrtc::WebRTCSDPType::Offer, sdp);
         let element = element_inner.clone();
         let set_promise = gst::Promise::with_change_func(move |reply| {
@@ -222,6 +234,13 @@ mod tests {
         assert_eq!(rtc.element.property::<Option<String>>("stun-server").as_deref(), Some("stun://stun.example.org:3478"));
         let rtc = build(&gst::Pipeline::new(), 20, None, transport, false).unwrap();
         assert_eq!(rtc.element.property::<Option<String>>("stun-server"), None);
+    }
+
+    #[test]
+    fn local_candidates_carry_their_media_id() {
+        let mids = ["0".to_string(), "1".to_string()];
+        assert_eq!(local_candidate(1, "candidate:1".into(), &mids), json!({"candidate":"candidate:1","sdpMLineIndex":1,"sdpMid":"1"}));
+        assert_eq!(local_candidate(2, "candidate:2".into(), &mids), json!({"candidate":"candidate:2","sdpMLineIndex":2}));
     }
 
     const OFFER: &str = "v=0\r\no=- 1 0 IN IP4 0.0.0.0\r\ns=-\r\nt=0 0\r\na=group:BUNDLE audio0 video1\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\na=recvonly\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\na=recvonly\r\na=fingerprint:sha-256 AA\r\n";

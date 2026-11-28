@@ -46,6 +46,12 @@ pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, 
     (out, extension)
 }
 
+/// The `a=mid` of each media section, in order: the `sdpMid` of a candidate
+/// on that m-line.
+pub fn media_ids(text: &str) -> Vec<String> {
+    text.lines().filter_map(|line| line.trim_end().strip_prefix("a=mid:")).map(str::to_string).collect()
+}
+
 /// Which capture/send-time extensions the console agreed to.
 pub fn inspect_answer(text: &str) -> (Option<u8>, bool) {
     let mut in_video = false;
@@ -102,6 +108,11 @@ mod tests {
         let (sdp, ext) = munge_offer(offer, None, true);
         assert_eq!(ext, Some(13));
         assert!(sdp.contains("m=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:13/recvonly "));
+    }
+
+    #[test]
+    fn media_ids_follow_the_m_lines() {
+        assert_eq!(media_ids(OFFER), ["0", "1"]);
     }
 
     #[test]
