@@ -13,6 +13,11 @@ pub struct Session {
 pub(super) const PREFERENCES: &str = "preferences.json";
 pub(super) const PCS: &str = "pc.json";
 pub(super) const CLOUD_CATALOG: &str = "cloud-catalog.json";
+/// The marks of a move from an older directory: done, to be tried again, and
+/// signed out meanwhile, so the older sign-in must not come back.
+const MIGRATED: &str = "migrated";
+const MIGRATING: &str = "migrating";
+const SIGNED_OUT: &str = "signed-out";
 
 pub(super) fn path() -> io::Result<PathBuf> {
     if let Some(path) = env::var_os("ALLY_SESSION_FILE").filter(|path| !path.is_empty()) {
@@ -225,7 +230,7 @@ pub fn migrate_from(old_dir: &Path) -> io::Result<Migration> {
 fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Vec<u8>>,
     write: impl Fn(&Path, &[u8]) -> io::Result<()>) -> io::Result<Migration> {
     let mut migration = Migration::default();
-    let done = session.with_extension("migrated");
+    let done = session.with_extension(MIGRATED);
     if fs::symlink_metadata(&done).is_ok() {
         return Ok(migration);
     }
@@ -244,6 +249,10 @@ fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Ve
         match fs::symlink_metadata(&old) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             _ => {}
+        }
+        if new == session && fs::symlink_metadata(session.with_extension(SIGNED_OUT)).is_ok() {
+            crate::journal::record("state_migration", serde_json::json!({"file": name, "result": "signed_out"}));
+            continue;
         }
         if fs::symlink_metadata(&new).is_ok() {
             // Copied before, by a launch that stopped short of removing it.
@@ -274,9 +283,13 @@ fn migrate(old_dir: &Path, session: &Path, read: impl Fn(&Path) -> io::Result<Ve
             "removed": removed.is_ok()}));
     }
     if let Some(error) = write_error {
+        let _ = fs::File::create(session.with_extension(MIGRATING));
         return Err(error);
     }
     fs::File::create(done)?;
+    for mark in [MIGRATING, SIGNED_OUT] {
+        let _ = fs::remove_file(session.with_extension(mark));
+    }
     Ok(migration)
 }
 
@@ -320,10 +333,19 @@ fn dataless(metadata: &fs::Metadata) -> bool {
 }
 
 pub fn clear() -> io::Result<()> {
-    match fs::remove_file(path()?) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        result => result,
+    clear_at(&path()?)
+}
+
+fn clear_at(session: &Path) -> io::Result<()> {
+    match fs::remove_file(session) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        result => result?,
     }
+    // A move still to be tried again must not bring the older sign-in back.
+    if fs::symlink_metadata(session.with_extension(MIGRATING)).is_ok() {
+        fs::File::create(session.with_extension(SIGNED_OUT))?;
+    }
+    Ok(())
 }
 
 
@@ -442,13 +464,41 @@ mod tests {
         assert!(migrate(&old, &session, read_local, disk_full).is_err());
         assert_eq!(fs::read_to_string(old.join("playwake-session.pc.json")).unwrap(), "old playwake-session.pc.json");
         assert!(!session.with_extension(PCS).exists());
-        assert!(!session.with_extension("migrated").exists());
+        assert!(!session.with_extension(MIGRATED).exists());
         assert!(!old.join("playwake-session.json").exists(), "the other files move all the same");
 
         assert_eq!(migrate(&old, &session, read_local, write_checked).unwrap(), Migration { moved: 1, kept: vec![] });
         assert_eq!(fs::read_to_string(session.with_extension(PCS)).unwrap(), "old playwake-session.pc.json");
         assert!(!old.join("playwake-session.pc.json").exists());
-        assert!(session.with_extension("migrated").exists());
+        assert!(session.with_extension(MIGRATED).exists());
+    }
+
+    #[test]
+    fn signing_out_before_the_move_is_tried_again_keeps_the_older_sign_in_out() {
+        let (_root, old, session) = state(&STATE);
+        let disk_full = |path: &Path, bytes: &[u8]| if path.ends_with("playwake-session.json") {
+            Err(io::Error::from(io::ErrorKind::StorageFull))
+        } else {
+            write_checked(path, bytes)
+        };
+        assert!(migrate(&old, &session, read_local, disk_full).is_err());
+        write_json(session.clone(), &"another sign-in").unwrap();
+        clear_at(&session).unwrap();
+
+        assert_eq!(migrate(&old, &session, read_local, write_checked).unwrap(), Migration::default());
+        assert!(!session.exists(), "the older sign-in came back");
+        assert!(old.join("playwake-session.json").exists());
+        assert!(session.with_extension(MIGRATED).exists());
+        assert!(!session.with_extension(MIGRATING).exists() && !session.with_extension(SIGNED_OUT).exists());
+    }
+
+    #[test]
+    fn signing_out_with_no_move_pending_leaves_no_mark() {
+        let root = tempfile::tempdir().unwrap();
+        let session = root.path().join("session.json");
+        write_json(session.clone(), &"sign-in").unwrap();
+        clear_at(&session).unwrap();
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
     }
 
     #[test]
@@ -465,7 +515,7 @@ mod tests {
     fn a_missing_old_directory_moves_nothing() {
         let (root, _, session) = state(&[]);
         assert_eq!(migrate(&root.path().join("none"), &session, never_read, write_checked).unwrap(), Migration::default());
-        assert!(session.with_extension("migrated").exists());
+        assert!(session.with_extension(MIGRATED).exists());
     }
 
     #[test]
