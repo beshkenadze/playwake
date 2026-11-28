@@ -379,7 +379,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
                 (true, false, true) => format!("LSFG 2× Качество · Flow Scale {flow_scale}"),
                 (true, false, false) => format!("LSFG 2× Quality · Flow Scale {flow_scale}"),
             };
-            start(slot, quit, 20000, width, height, false, false, "vulkan".into(), lsfg,
+            start(slot, quit, Some(20000), width, height, false, false, "vulkan".into(), lsfg,
                 true, russian, xbox_palette, true, 100, "Playwake".into(), None, Source::Scene { fps, title });
         }
         Command::Answer { sdp } => {
@@ -539,11 +539,11 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
 #[allow(clippy::too_many_arguments)]
 fn start(
     slot: &Slot, quit: &glib::MainLoop,
-    bitrate: u32, width: u32, height: u32, benchmark: bool, capture_diagnostics: bool,
+    bitrate: Option<u32>, width: u32, height: u32, benchmark: bool, capture_diagnostics: bool,
     renderer: String, lsfg: bool, interactive: bool, russian: bool, xbox_palette: bool,
     compact_stats: bool, volume: u32, console_name: String, jitter_ms: Option<u32>, source: Source,
 ) {
-    LIMIT_KBPS.store(bitrate, std::sync::atomic::Ordering::Relaxed);
+    LIMIT_KBPS.store(bitrate.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     // ALLY_JITTER_MS overrides the setting for diagnostics.
     let jitter: u32 = std::env::var("ALLY_JITTER_MS").ok().and_then(|v| v.parse().ok()).or(jitter_ms).unwrap_or(20);
     let parent = std::env::var("GREENLIGHT_VIDEO_PARENT_XID").ok().and_then(|v| parse_xid(&v));
@@ -700,7 +700,7 @@ fn start(
     // plays at once and gets its branches when the tracks arrive.
     let Some(rtc) = rtc else {
         let started = match source {
-            Source::Pc(pc) => pc::start(slot, &pipeline, pc, width, height, bitrate,
+            Source::Pc(pc) => pc::start(slot, &pipeline, pc, width, height, bitrate.unwrap_or(20000),
                 std::time::Duration::from_millis(jitter.into()), quit.clone()),
             Source::Scene { fps, .. } => scene::start(slot, &pipeline, width, height, fps, russian, quit.clone()),
             Source::Xbox => Ok(()),

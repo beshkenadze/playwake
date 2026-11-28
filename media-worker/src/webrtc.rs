@@ -126,7 +126,7 @@ pub fn wire_signals(rtc: &Arc<Mutex<Rtc>>, on_pad: impl Fn(&gst::Pad) + Send + S
     element.connect_pad_added(move |_element, pad| on_pad(pad));
 }
 
-pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: u32) {
+pub fn create_offer(rtc: &Arc<Mutex<Rtc>>, bitrate: Option<u32>) {
     let (element, capture, transport_arc) = {
         let rtc = rtc.lock().unwrap();
         (rtc.element.clone(), rtc.capture_diagnostics, rtc.transport.clone())

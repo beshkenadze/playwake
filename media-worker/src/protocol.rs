@@ -12,7 +12,9 @@ use std::io::Write;
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum Command {
     Start {
-        bitrate: u32,
+        /// The video limit in kbit/s; a cloud stream has none.
+        #[serde(default)]
+        bitrate: Option<u32>,
         #[serde(default = "default_width")]
         width: u32,
         #[serde(default = "default_height")]
@@ -164,8 +166,16 @@ mod tests {
         });
         let Command::Start { bitrate, width, height, interactive, compact_stats, volume, .. } =
             parse(&line.to_string()).expect("start parses") else { panic!("wrong variant") };
-        assert_eq!((bitrate, width, height, volume), (20000, 1920, 1080, 100));
+        assert_eq!((bitrate, width, height, volume), (Some(20000), 1920, 1080, 100));
         assert!(interactive && compact_stats);
+    }
+
+    #[test]
+    fn cloud_start_command_parses_without_a_bitrate() {
+        // A cloud stream has no bitrate limit: src/media.rs sends null.
+        let line = r#"{"action":"start","bitrate":null,"cloud":true}"#;
+        let Some(Command::Start { bitrate, .. }) = parse(line) else { panic!("start parses") };
+        assert_eq!(bitrate, None);
     }
 
     #[test]

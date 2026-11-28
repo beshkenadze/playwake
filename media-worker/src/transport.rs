@@ -27,7 +27,7 @@ pub struct Transport {
 
 /// Insert b=AS and (when capturing) the abs-capture-time extmap into the
 /// m=video section, Python munge parity.
-pub fn munge_offer(text: &str, bitrate: u32, capture: bool) -> (String, Option<u8>) {
+pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, Option<u8>) {
     let mut lines: Vec<String> = text.split("\r\n").map(str::to_string).collect();
     let Some(start) = lines.iter().position(|line| line.starts_with("m=video ")) else {
         return (text.to_string(), None);
@@ -38,7 +38,9 @@ pub fn munge_offer(text: &str, bitrate: u32, capture: bool) -> (String, Option<u
     let first_attr = lines[start..end].iter().position(|line| line.starts_with("a="))
         .map(|offset| start + offset)
         .unwrap_or(end);
-    lines.insert(first_attr, format!("b=AS:{bitrate}"));
+    if let Some(bitrate) = bitrate {
+        lines.insert(first_attr, format!("b=AS:{bitrate}"));
+    }
     let mut extension = None;
     if capture {
         let mut used: Vec<u8> = Vec::new();
@@ -247,7 +249,7 @@ mod tests {
     #[test]
     fn munge_inserts_bitrate_and_extmap() {
         let offer = "v=0\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:audio0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\na=extmap:3 urn:ietf:params:rtp-hdrext:sdes:mid\r\n";
-        let (out, ext) = munge_offer(offer, 20000, true);
+        let (out, ext) = munge_offer(offer, Some(20000), true);
         assert!(out.contains("b=AS:20000\r\n"));
         assert_eq!(ext, Some(14));
         assert!(out.contains("a=extmap:14/recvonly "));
@@ -257,9 +259,16 @@ mod tests {
     #[test]
     fn munge_without_capture_has_no_extmap() {
         let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\n";
-        let (out, ext) = munge_offer(offer, 1000, false);
+        let (out, ext) = munge_offer(offer, Some(1000), false);
         assert_eq!(ext, None);
         assert!(!out.contains("extmap:14"));
+    }
+
+    #[test]
+    fn munge_without_a_limit_has_no_bitrate_line() {
+        let offer = "v=0\r\nm=video 0 UDP/TLS/RTP/SAVPF 103\r\na=mid:video1\r\n";
+        let (out, _) = munge_offer(offer, None, false);
+        assert_eq!(out, offer);
     }
 
     #[test]
