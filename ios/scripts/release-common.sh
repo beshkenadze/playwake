@@ -18,12 +18,14 @@ require_env() {
 
 # Sets VERSION and BUILD. A release must come from committed, full history.
 release_inputs() {
-    [[ -z "$(git -C "$IOS_DIR" status --porcelain)" ]] || die "commit the working tree first"
+    local changes tag
+    changes=$(git -C "$IOS_DIR" status --porcelain) || die "git status failed"
+    [[ -z "$changes" ]] || die "commit the working tree first"
     [[ "$(git -C "$IOS_DIR" rev-parse --is-shallow-repository)" == false ]] ||
         die "a shallow clone gives wrong build numbers"
-    local tag
     tag=$(git -C "$IOS_DIR" describe --tags --abbrev=0 --match 'v[0-9]*') || die "no v* tag"
     VERSION=${tag#v}
+    [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "tag $tag is not vMAJOR.MINOR.PATCH"
     BUILD=$(git -C "$IOS_DIR" rev-list --count HEAD)
     printf 'note: Playwake %s (%s)\n' "$VERSION" "$BUILD" >&2
 }

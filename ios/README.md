@@ -98,7 +98,9 @@ the Playwake window is focused (the app polls for it once per second).
 The version is the newest `v*` tag reachable from HEAD (`v0.2.0` gives
 `0.2.0`); the build number is `git rev-list --count HEAD`. Both scripts refuse
 uncommitted changes and shallow clones. Commit before each run: TestFlight and
-Zamok each accept a build number only once.
+Zamok each accept a build number only once. Release from `main` only: another
+branch can reach the same commit count at a different commit.
+`bash ios/scripts/tests/release-common-test.sh` checks these rules.
 
 Secrets come from 1Password through AgentVault (`agentvault.yaml`, profile
 `apple-release`): the App Store Connect API key id and issuer from

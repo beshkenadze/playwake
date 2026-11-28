@@ -70,7 +70,7 @@ zamokctl release --config "$IOS_DIR/zamok.config.json" --artifact "$APP" --no-co
 
 DMG=$(find "$WORK" -name '*.dmg' -newer "$APP" | head -1)
 [[ -n "$DMG" ]] || die "zamokctl left no DMG in $WORK"
-spctl -a -vvv -t install "$DMG"
+spctl -a -vvv -t open --context context:primary-signature "$DMG"
 xcrun stapler validate "$DMG"
 printf 'Zamok draft: Playwake %s (%s), %s\n' "$VERSION" "$BUILD" "$DMG"
 printf 'Publish only with approval: zamokctl promote --config ios/zamok.config.json --short-version %s --version %s\n' \
