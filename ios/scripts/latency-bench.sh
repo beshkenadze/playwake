@@ -29,8 +29,8 @@ APP="$IOS_ROOT/build/DerivedData/Build/Products/Debug-iphonesimulator/Playwake.a
 # Keep the signed-in session across the reinstall.
 SESSION_TMP=$(mktemp -d)
 if OLD_DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data 2>/dev/null); then
-    for f in "$OLD_DATA"/Documents/playwake-session*.json; do
-        [ -f "$f" ] && cp "$f" "$SESSION_TMP/" || true
+    for f in "$OLD_DATA"/Documents/playwake-session*.json "$OLD_DATA/Library/Application Support/$BUNDLE"/playwake-session*.json; do
+        [ -f "$f" ] && cp -p "$f" "$SESSION_TMP/" || true
     done
 fi
 
@@ -39,9 +39,10 @@ xcrun simctl uninstall "$UDID" "$BUNDLE" >/dev/null 2>&1 || true
 xcrun simctl install "$UDID" "$APP"
 
 NEW_DATA=$(xcrun simctl get_app_container "$UDID" "$BUNDLE" data)
-mkdir -p "$NEW_DATA/Documents"
+STATE="$NEW_DATA/Library/Application Support/$BUNDLE"
+mkdir -p -m 700 "$STATE"
 for f in "$SESSION_TMP"/*.json; do
-    [ -f "$f" ] && cp "$f" "$NEW_DATA/Documents/" || true
+    [ -f "$f" ] && cp -p "$f" "$STATE/" || true
 done
 rm -rf "$SESSION_TMP"
 # shellcheck disable=SC2086

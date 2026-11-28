@@ -120,29 +120,23 @@ final class PlaywakeCore {
     }
 
     private init() {
-        let documents = Self.stateDirectory
-        try? FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
-        let session = documents.appendingPathComponent("playwake-session.json").path
-        let storage = documents.appendingPathComponent("playwake-storage").path
-        try? FileManager.default.createDirectory(atPath: storage, withIntermediateDirectories: true)
-        if pw_init(session) != 0 {
+        let state = StateDirectory.current
+        do {
+            try state.prepare()
+        } catch {
+            NSLog("playwake-core: state directory %@: %@", state.url.path, "\(error)")
+        }
+        guard pw_init(state.sessionFile.path) == 0 else {
             NSLog("playwake-core: pw_init failed")
+            return
         }
-    }
-
-    /// Where the sign-in, the paired PCs and the caches are kept: Documents,
-    /// or in debug builds `-stateDir <path>` (relative to the temporary
-    /// directory), so a check can start empty without touching the saved state.
-    private static var stateDirectory: URL {
-        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        #if DEBUG
-        let arguments = ProcessInfo.processInfo.arguments
-        if let i = arguments.firstIndex(of: "-stateDir"), i + 1 < arguments.count, !arguments[i + 1].isEmpty {
-            return URL(fileURLWithPath: arguments[i + 1],
-                       relativeTo: FileManager.default.temporaryDirectory).standardizedFileURL
+        guard state.migratesDocuments else { return }
+        let kept = pw_migrate_state(StateDirectory.documents.path)
+        if kept < 0 {
+            NSLog("playwake-core: the state in Documents could not be moved")
+        } else if kept > 0 {
+            NSLog("playwake-core: %d state file(s) in Documents could not be read and stayed there", kept)
         }
-        #endif
-        return documents
     }
 
     // MARK: - Account
