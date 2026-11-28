@@ -24,7 +24,7 @@ struct StreamView: View {
             if !controller.firstFrame {
                 ConnectingView(title: controller.streamTitle, status: controller.status) { controller.stop() }
             } else if controller.showStats {
-                StatsHUD(stats: controller.stats)
+                StatsHUD(overlay: controller.overlay)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(20)
                     .allowsHitTesting(false)
@@ -156,41 +156,33 @@ private struct ConnectingView: View {
 }
 
 /// Small, without blur: it sits over live video and redraws once a second.
+/// The core writes the pills, so a PC and an Xbox stream show the same.
 private struct StatsHUD: View {
-    let stats: LabStats
+    let overlay: StatsOverlay
 
     var body: some View {
-        HStack(spacing: 6) {
-            pill {
-                StatusDot(color: stats.decodeFps > 0 ? Theme.mint : Theme.amber)
-                    .scaleEffect(0.75)
-                Text("\(stats.height)p · \(Int(stats.decodeFps.rounded())) fps")
-            }
-            pill {
-                Text(network.isEmpty
-                     ? "RTT \(Int(stats.rttMs.rounded())) ms"
-                     : "\(network) · RTT \(Int(stats.rttMs.rounded())) ms")
-            }
-            pill { Text("Client \(Int(stats.clientMs.rounded())) ms") }
+        // One row where it fits, else one pill under another.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) { pills }
+            VStack(alignment: .trailing, spacing: 6) { pills }
         }
         .font(.system(size: 12, weight: .semibold).monospacedDigit())
         .foregroundStyle(Color(hex: 0xDFE2E1))
     }
 
-    private var network: String {
-        switch stats.network {
-        case "wifi": "Wi-Fi"
-        case "ethernet": "Ethernet"
-        case "cellular": "Cellular"
-        default: ""
-        }
-    }
-
-    private func pill<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-        HStack(spacing: 6, content: content)
+    private var pills: some View {
+        ForEach(Array(overlay.pills.enumerated()), id: \.offset) { index, pill in
+            HStack(spacing: 6) {
+                if index == 0 {
+                    StatusDot(color: overlay.live ? Theme.mint : Theme.amber)
+                        .scaleEffect(0.75)
+                }
+                Text(pill).fixedSize()
+            }
             .padding(.horizontal, 11)
             .frame(height: 28)
             .background(Color.black.opacity(0.55), in: Capsule())
+        }
     }
 }
 

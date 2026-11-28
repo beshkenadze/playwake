@@ -58,7 +58,7 @@ pub(crate) fn emit_error(callback: Emit, message: impl AsRef<str>) {
     emit_event(callback, json!({ "event": "error", "message": message.as_ref() }));
 }
 
-fn json_pointer(value: Value) -> *mut c_char {
+pub(crate) fn json_pointer(value: Value) -> *mut c_char {
     CString::new(value.to_string()).unwrap_or_default().into_raw()
 }
 

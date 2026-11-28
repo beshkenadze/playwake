@@ -179,8 +179,24 @@ final class PlaywakeCore {
     /// The stream's session, or 0 when it could not start. `endOther`: the
     /// app the user agreed to end (`PcOtherApp.app`), or 0.
     func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  endOther: UInt32, video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video, audio)
+                  endOther: UInt32, video: pw_pc_video) -> UInt64 {
+        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video)
+    }
+
+    /// The statistics overlay's pills, the same for every stream.
+    func statsPills(_ stats: pw_stream_stats) -> [String] {
+        var stats = stats
+        guard let raw = pw_stats_pills(&stats) else { return [] }
+        defer { pw_free_string(raw) }
+        return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
+    }
+
+    /// A log line: what changed since `before`, and the numbers now.
+    func statsLog(_ now: pw_stream_stats, since before: pw_stream_stats) -> String {
+        var (now, before) = (now, before)
+        guard let raw = pw_stats_log(&now, &before) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
     }
 
     /// The positions of `names` that match `query`, best first.
