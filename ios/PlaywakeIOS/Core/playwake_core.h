@@ -23,8 +23,12 @@ typedef void (*pw_emit)(const char *json);
 
 const char *pw_core_version(void);
 
-/// Points the shared session/cache code at the app's Documents directory.
+/// Points the shared session and cache code at the app's state directory.
 int32_t pw_init(const char *session_path);
+
+/// Moves the state an older build kept in `old_dir` next to the session file,
+/// once. Returns how many files stayed unread in `old_dir`, or -1 on failure.
+int32_t pw_migrate_state(const char *old_dir);
 
 void pw_free_string(char *pointer);
 
@@ -109,13 +113,27 @@ void pw_pc_pair(pw_emit callback, const char *address);
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
-/// Streams the app with this `id` (from `pcs`). Returns the stream's
+/// The size and rate of a PC stream.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+} pw_panel;
+/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
+/// orientation) that shows `screen_fps` frames a second: `height` pixels high
+/// (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other value, 0
+/// too, is the screen's own (Auto). The width is a multiple of 8 and at most
+/// 4096, the height even, the rate never above the screen's.
+pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t screen_fps, uint32_t height, uint32_t fps);
+/// Streams the app with this `id` (from `pcs`). `end_other`: the app the user
+/// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
-/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `video` is
-/// called on the stream's own thread. The speaker takes the sound with
-/// `pw_pc_sound`.
+/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `pcEnded`
+/// has `other` (`app`, `name`) when the PC runs another app that the start
+/// may not end. `video` is called on the stream's own thread. The speaker
+/// takes the sound with `pw_pc_sound`.
 uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uint32_t height, uint32_t fps,
-                  uint32_t bitrate_kbps, bool hdr, pw_pc_video video);
+                  uint32_t bitrate_kbps, bool hdr, uint32_t end_other, pw_pc_video video);
 /// Writes the next 5 ms of the PC stream's sound into `buffer`: returns the
 /// length of an Opus packet (48 kHz stereo) to decode and play, 0 when the
 /// decoder conceals a lost packet (decode no data), or -1 for 5 ms of silence

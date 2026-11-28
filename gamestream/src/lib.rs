@@ -18,7 +18,7 @@ mod video;
 pub use audio::{AudioStats, Playout, Sound};
 pub use control::*;
 pub use discovery::discover;
-pub use http::{App, Host, Launch, ServerInfo, Session};
+pub use http::{App, Host, Launch, LaunchError, ServerInfo, Session};
 pub use identity::Identity;
 pub use pairing::{pair, pin};
 pub use stats::StreamStats;

@@ -63,17 +63,75 @@ pub struct Launch {
     pub end_other: Option<u32>,
 }
 
+/// Why a host did not start an app.
+#[derive(Clone, Debug, PartialEq)]
+pub enum LaunchError {
+    /// The host runs this other app, and starting the asked one ends it. That
+    /// takes the user's consent, which `Launch::end_other` carries.
+    OtherApp(u32),
+    Failed(String),
+}
+
+impl std::fmt::Display for LaunchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OtherApp(_) => f.write_str("The PC is running another app"),
+            Self::Failed(message) => f.write_str(message),
+        }
+    }
+}
+
+impl From<String> for LaunchError {
+    fn from(message: String) -> Self { Self::Failed(message) }
+}
+
+impl From<&str> for LaunchError {
+    fn from(message: &str) -> Self { Self::Failed(message.to_owned()) }
+}
+
+impl From<LaunchError> for String {
+    fn from(error: LaunchError) -> Self { error.to_string() }
+}
+
 /// How to start an app on a host.
 #[derive(Debug, PartialEq)]
 enum Start { Launch, Resume, EndOtherThenLaunch }
 
 /// How to start `app` on a host that runs `running`, or nothing when 0.
-fn start(running: u32, app: u32, end_other: Option<u32>) -> Result<Start> {
+fn start(running: u32, app: u32, end_other: Option<u32>) -> std::result::Result<Start, LaunchError> {
     match running {
         0 => Ok(Start::Launch),
         running if running == app => Ok(Start::Resume),
         running if end_other == Some(running) => Ok(Start::EndOtherThenLaunch),
-        _ => Err("The PC is running another app".into()),
+        running => Err(LaunchError::OtherApp(running)),
+    }
+}
+
+/// Vibeshine's answer to a launch that would end an app it did not name in
+/// `serverinfo`. It names that app to this client from then on, and a second
+/// launch of the same app within 60 seconds confirms.
+const CONFIRM_FIRST: &str = "410";
+
+/// Starts the request's app on a host that runs `running` and returns the
+/// answer to the launch. `send` makes one request with the verb; `ask` asks
+/// the host again which app runs. Another app is ended only when the request
+/// names it, also when the host asks to confirm instead of naming it first.
+/// The consent ends one app, once.
+fn start_app(running: u32, request: &Launch, mut send: impl FnMut(&str) -> Result<String>,
+    ask: impl FnOnce() -> Result<u32>) -> std::result::Result<String, LaunchError>
+{
+    let mut end_other = request.end_other;
+    let verb = match start(running, request.app, end_other)? {
+        Start::Launch => "launch",
+        Start::Resume => "resume",
+        Start::EndOtherThenLaunch => { check_status(&send("cancel")?)?; end_other = None; "launch" }
+    };
+    let answer = send(verb)?;
+    if verb != "launch" || status_code(&answer).as_deref() != Some(CONFIRM_FIRST) { return Ok(answer); }
+    match start(ask()?, request.app, end_other)? {
+        Start::EndOtherThenLaunch => Ok(send("launch")?),
+        // It names no other app: there is nothing to agree to.
+        Start::Launch | Start::Resume => Err(check_status(&answer).err().unwrap_or_default().into()),
     }
 }
 
@@ -110,21 +168,21 @@ fn launch_query(request: &Launch, key: &[u8; 16], key_id: u32) -> String {
 
 impl Host {
     /// Starts the app, or rejoins it when it is the one already running.
-    /// Another running app is ended first only when the request names it.
-    pub fn launch(&self, identity: &Identity, info: &ServerInfo, request: &Launch) -> Result<Session> {
+    /// Another running app is ended only when the request names it.
+    pub fn launch(&self, identity: &Identity, info: &ServerInfo, request: &Launch)
+        -> std::result::Result<Session, LaunchError>
+    {
         // Only a paired answer came over the pinned connection, and what the
         // host runs decides whether an app is ended.
         if !info.paired { return Err("This PC is not paired".into()); }
-        let verb = match start(info.current_app, request.app, request.end_other)? {
-            Start::Launch => "launch",
-            Start::Resume => "resume",
-            Start::EndOtherThenLaunch => { self.cancel(identity)?; "launch" }
-        };
         let mut key = [0u8; 16];
         rand::fill(&mut key);
         // The host reads the ID as a signed number.
         let key_id = rand::random::<u32>() >> 1;
-        let xml = self.get(identity, true, verb, &launch_query(request, &key, key_id), Some(LAUNCH_TIMEOUT))?;
+        let query = launch_query(request, &key, key_id);
+        let xml = start_app(info.current_app, request,
+            |verb| self.get(identity, true, verb, if verb == "cancel" { "" } else { &query }, Some(LAUNCH_TIMEOUT)),
+            || { let info = self.ask(identity, true)?; Ok(if info.paired { info.current_app } else { 0 }) })?;
         check_status(&xml)?;
         let rtsp_url = value(&xml, "sessionUrl0").filter(|url| !url.is_empty())
             .ok_or("The PC did not start the stream")?;
@@ -352,15 +410,21 @@ pub(crate) fn value(xml: &str, tag: &str) -> Option<String> {
         .replace("&quot;", "\"").replace("&apos;", "'"))
 }
 
+/// An attribute of the root element.
+fn attribute(xml: &str, name: &str) -> Option<String> {
+    let rest = xml.split_once(&format!("{name}=\""))?.1;
+    Some(rest.split_once('"')?.0.to_owned())
+}
+
+fn status_code(xml: &str) -> Option<String> {
+    attribute(xml, "status_code")
+}
+
 /// The host reports failures in the root element, with HTTP status 200.
 pub(crate) fn check_status(xml: &str) -> Result<()> {
-    let attribute = |name: &str| {
-        let rest = xml.split_once(&format!("{name}=\""))?.1;
-        Some(rest.split_once('"')?.0.to_owned())
-    };
-    match attribute("status_code").as_deref() {
+    match status_code(xml).as_deref() {
         Some("200") => Ok(()),
-        Some(code) => Err(attribute("status_message").filter(|message| !message.is_empty())
+        Some(code) => Err(attribute(xml, "status_message").filter(|message| !message.is_empty())
             .unwrap_or_else(|| format!("The PC refused the request ({code})"))),
         None => Err("The PC sent an unexpected answer".into()),
     }
@@ -458,7 +522,7 @@ mod tests {
         // Such an answer cannot start, rejoin or end an app; this fails before any request is made.
         let request = Launch { app: 1, width: 1280, height: 800, fps: 60, hdr: false, host_audio: false, end_other: Some(7) };
         let refused = Host::new("192.0.2.1").launch(&Identity::generate().unwrap(), &plain, &request);
-        assert_eq!(refused.unwrap_err(), "This PC is not paired");
+        assert_eq!(refused.unwrap_err().to_string(), "This PC is not paired");
     }
 
     #[test]
@@ -476,10 +540,84 @@ mod tests {
         assert_eq!(start(0, 7, None), Ok(Start::Launch));
         assert_eq!(start(7, 7, None), Ok(Start::Resume));
         assert_eq!(start(7, 7, Some(9)), Ok(Start::Resume));
-        assert!(start(9, 7, None).is_err());
+        assert_eq!(start(9, 7, None), Err(LaunchError::OtherApp(9)));
         assert_eq!(start(9, 7, Some(9)), Ok(Start::EndOtherThenLaunch));
         // The user agreed to end app 9; app 8 took its place since.
-        assert!(start(8, 7, Some(9)).is_err());
+        assert_eq!(start(8, 7, Some(9)), Err(LaunchError::OtherApp(8)));
+    }
+
+    const STARTED: &str = "<root status_code=\"200\"><sessionUrl0>rtsp://pc:48010</sessionUrl0></root>";
+    /// What Vibeshine answers a launch while it runs an app it did not name.
+    const CONFIRM_FIRST: &str = "<root status_code=\"410\" status_message=\"An app is already running. \
+        Launch this app again within 60 seconds to confirm that you want to close it.\"><resume>0</resume></root>";
+
+    /// Starts app 7 with consent to end `end_other` on a host whose
+    /// `serverinfo` named `running` and names `named` when asked again.
+    /// Returns the outcome and the verbs sent, in order.
+    fn start_with(running: u32, end_other: Option<u32>, answers: &[&str], named: u32)
+        -> (std::result::Result<String, LaunchError>, Vec<String>)
+    {
+        let request = Launch { app: 7, width: 1280, height: 800, fps: 60, hdr: false, host_audio: false, end_other };
+        let mut sent = Vec::new();
+        let mut answers = answers.iter();
+        let outcome = start_app(running, &request, |verb| {
+            sent.push(verb.to_owned());
+            Ok(answers.next().expect("an answer for each request").to_string())
+        }, || Ok(named));
+        (outcome, sent)
+    }
+
+    #[test]
+    fn a_launch_the_pc_wants_confirmed_is_not_repeated_without_consent() {
+        let (outcome, sent) = start_with(0, None, &[CONFIRM_FIRST], 9);
+        assert_eq!(outcome, Err(LaunchError::OtherApp(9)));
+        // A second launch would confirm it and end app 9.
+        assert_eq!(sent, ["launch"]);
+    }
+
+    #[test]
+    fn consent_to_end_the_app_the_pc_names_repeats_the_launch() {
+        let (outcome, sent) = start_with(0, Some(9), &[CONFIRM_FIRST, STARTED], 9);
+        assert_eq!(outcome.as_deref(), Ok(STARTED));
+        assert_eq!(sent, ["launch", "launch"]);
+    }
+
+    #[test]
+    fn consent_to_end_another_app_does_not_repeat_the_launch() {
+        let (outcome, sent) = start_with(0, Some(9), &[CONFIRM_FIRST], 8);
+        assert_eq!(outcome, Err(LaunchError::OtherApp(8)));
+        assert_eq!(sent, ["launch"]);
+        // The PC names no app: nothing to agree to, so its own words are shown.
+        let (outcome, sent) = start_with(0, Some(9), &[CONFIRM_FIRST], 0);
+        assert_eq!(outcome, Err(LaunchError::Failed("An app is already running. \
+            Launch this app again within 60 seconds to confirm that you want to close it.".into())));
+        assert_eq!(sent, ["launch"]);
+    }
+
+    #[test]
+    fn an_app_the_pc_names_is_refused_before_any_request() {
+        // In Vibeshine's 60 seconds the PC names the app; a launch then would confirm.
+        let (outcome, sent) = start_with(9, None, &[], 9);
+        assert_eq!(outcome, Err(LaunchError::OtherApp(9)));
+        assert!(sent.is_empty());
+        // With consent it is ended first; a failed end stops there.
+        let (outcome, sent) = start_with(9, Some(9), &["<root status_code=\"200\"/>", STARTED], 9);
+        assert_eq!(outcome.as_deref(), Ok(STARTED));
+        assert_eq!(sent, ["cancel", "launch"]);
+        let (outcome, sent) = start_with(9, Some(9), &["<root status_code=\"503\" status_message=\"Busy\"/>"], 9);
+        assert_eq!(outcome, Err(LaunchError::Failed("Busy".into())));
+        assert_eq!(sent, ["cancel"]);
+        // The consent ended app 9 once; a new run of it that took its place is asked about again.
+        let (outcome, sent) = start_with(9, Some(9), &["<root status_code=\"200\"/>", CONFIRM_FIRST], 9);
+        assert_eq!(outcome, Err(LaunchError::OtherApp(9)));
+        assert_eq!(sent, ["cancel", "launch"]);
+    }
+
+    #[test]
+    fn only_a_launch_is_confirmed() {
+        let (outcome, sent) = start_with(7, None, &[CONFIRM_FIRST], 9);
+        assert_eq!(outcome.as_deref(), Ok(CONFIRM_FIRST));
+        assert_eq!(sent, ["resume"]);
     }
 
     #[test]

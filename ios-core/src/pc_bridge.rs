@@ -152,17 +152,59 @@ pub unsafe extern "C" fn pw_pc_pair(callback: Emit, address: *const c_char) {
     });
 }
 
+/// The game with the user's consent to end the app `end_other` on its PC;
+/// none for 0.
+fn agreed(game: pc::Game, end_other: u32, catalog: &pc::Catalog) -> pc::Game {
+    if end_other == 0 { game } else { let other = catalog.running_app(&game, end_other); game.ending(&other) }
+}
+
+/// `pcEnded` with why the stream ended. `other` names the app the PC runs
+/// when it refused to end it without the user's consent.
+fn ended_event(session: u64, ended: Result<(), gamestream::LaunchError>, game: &pc::Game,
+    catalog: Option<&pc::Catalog>) -> Value
+{
+    let other = match &ended {
+        Err(gamestream::LaunchError::OtherApp(app)) => {
+            let running = catalog.map(|catalog| catalog.running_app(game, *app)).map(|running| running.name);
+            json!({ "app": app, "name": running.unwrap_or_default() })
+        }
+        _ => Value::Null,
+    };
+    json!({ "event": "pcEnded", "session": session, "error": ended.err().map(String::from), "other": other })
+}
+
+/// The size and rate of a PC stream.
+#[repr(C)]
+#[derive(Debug, PartialEq)]
+pub struct PwPanel {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
+/// orientation) that shows `screen_fps` frames a second: `height` pixels
+/// high (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other
+/// value, 0 too, is the screen's own (Auto). See `pc::Panel::chosen`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_panel(screen_width: u32, screen_height: u32, screen_fps: u32, height: u32, fps: u32) -> PwPanel {
+    let pc::Panel { width, height, fps } = pc::Panel::screen(screen_width, screen_height, screen_fps).chosen(height, fps);
+    PwPanel { width, height, fps }
+}
+
 /// Streams the game with this ID (`id` from `pcs`) at `width`×`height` and
-/// `fps`. Returns the stream's session, or 0 when it cannot start (then
-/// `pcError` says why). Emits `status`, `pcStreaming`, `pcHdr` and `pcEnded`,
-/// each with its `session`; frames go to `video` from the stream's own
-/// thread, and the speaker takes the sound with `pw_pc_sound`.
+/// `fps`. `end_other`: the app the user agreed to end, from `pcEnded`'s
+/// `other`, or 0. Returns the stream's session, or 0 when it cannot start
+/// (then `pcError` says why). Emits `status`, `pcStreaming`, `pcHdr` and
+/// `pcEnded`, each with its `session`; frames go to `video` from the stream's
+/// own thread, and the speaker takes the sound with `pw_pc_sound`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width: u32, height: u32, fps: u32,
-    bitrate_kbps: u32, hdr: bool, video: VideoSink) -> u64
+    bitrate_kbps: u32, hdr: bool, end_other: u32, video: VideoSink) -> u64
 {
     let id = unsafe { read_string(game) }.unwrap_or_default();
-    let game = lock(&CATALOG).as_ref().and_then(|catalog| catalog.games.iter().find(|game| game.cover() == id).cloned());
+    let game = lock(&CATALOG).as_ref().and_then(|catalog| catalog.games.iter().find(|game| game.cover() == id).cloned()
+        .map(|game| agreed(game, end_other, catalog)));
     let Some(game) = game else { emit_error(callback, "Game not found"); return 0 };
     let Some(session) = lock(&SLOT).begin() else {
         emit_error(callback, "The last stream is still stopping");
@@ -179,7 +221,7 @@ pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width
                 if lock(&SLOT).publish(session, &stream) {
                     emit_event(callback, json!({ "event": "pcStreaming", "session": session,
                         "hevc": codec == gamestream::Codec::Hevc, "hdr": hdr }));
-                    play(callback, session, codec, events, video)
+                    play(callback, session, codec, events, video).map_err(Into::into)
                 } else {
                     // Stopped while the PC was launching the app.
                     stream.stop();
@@ -188,7 +230,8 @@ pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width
             }
         };
         lock(&SLOT).finish(session);
-        emit_event(callback, json!({ "event": "pcEnded", "session": session, "error": ended.err() }));
+        let event = ended_event(session, ended, &game, lock(&CATALOG).as_ref());
+        emit_event(callback, event);
     });
     session
 }
@@ -278,7 +321,7 @@ pub extern "C" fn pw_pc_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{Slot, write_sound};
+    use super::{PwPanel, Slot, agreed, ended_event, pw_pc_panel, write_sound};
 
     fn slot() -> Slot { Slot { session: 0, active: false, stopping: false, stream: None } }
 
@@ -292,6 +335,12 @@ mod tests {
         assert_eq!(write_sound(Sound::Silence, &mut out), -1);
         // A packet that does not fit is concealed rather than cut.
         assert_eq!(write_sound(Sound::Play(vec![1; 5]), &mut out), 0);
+    }
+
+    #[test]
+    fn the_panel_comes_from_the_screen_and_the_setting() {
+        assert_eq!(pw_pc_panel(1179, 2556, 120, 0, 0), PwPanel { width: 2552, height: 1178, fps: 120 });
+        assert_eq!(pw_pc_panel(1179, 2556, 120, 720, 60), PwPanel { width: 1560, height: 720, fps: 60 });
     }
 
     #[test]
@@ -324,5 +373,28 @@ mod tests {
         slot.finish(old);
         assert!(slot.active, "the old session ended the new one");
         assert_eq!(slot.session, new);
+    }
+
+    #[test]
+    fn a_start_the_pc_refused_names_the_app_to_agree_to_end() {
+        use playwake_core::{gamestream::LaunchError, pc};
+        use serde_json::json;
+        let catalog = pc::Catalog::one_pc("den", &["Desktop", "Steam"]);
+        let steam = &catalog.games[1];
+        assert_eq!(ended_event(4, Err(LaunchError::OtherApp(1)), steam, Some(&catalog)), json!({ "event": "pcEnded",
+            "session": 4, "error": "The PC is running another app", "other": { "app": 1, "name": "Desktop" } }));
+        assert_eq!(ended_event(4, Err(LaunchError::OtherApp(9)), steam, None)["other"], json!({ "app": 9, "name": "" }));
+        assert_eq!(ended_event(4, Err("Lost the PC".into()), steam, Some(&catalog)), json!({ "event": "pcEnded",
+            "session": 4, "error": "Lost the PC", "other": null }));
+        assert_eq!(ended_event(4, Ok(()), steam, Some(&catalog))["error"], json!(null));
+    }
+
+    #[test]
+    fn consent_names_the_app_it_was_given_for() {
+        use playwake_core::pc;
+        let catalog = pc::Catalog::one_pc("den", &["Desktop", "Steam"]);
+        let panel = pc::Panel { width: 1, height: 1, fps: 60 };
+        assert_eq!(agreed(catalog.games[1].clone(), 1, &catalog).start(panel, false).end_other, Some(1));
+        assert_eq!(agreed(catalog.games[1].clone(), 0, &catalog).start(panel, false).end_other, None);
     }
 }

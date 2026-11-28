@@ -35,14 +35,17 @@ final class PcPlayer {
         pw_route_free(route)
     }
 
-    /// False when the core refused the stream.
-    func start(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32) -> Bool {
+    /// False when the core refused the stream. `endOther`: the app the user
+    /// agreed to end on the PC, or 0.
+    func start(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
+               endOther: UInt32) -> Bool {
         Self.playing = self
         shownBefore = renderer.snapshotShown()
         sound.start()
         Gamepad.shared.start()
         startInput()
         session = PlaywakeCore.shared.streamPc(game: id, width: width, height: height, fps: fps, bitrateKbps: bitrateKbps,
+                                     endOther: endOther,
                                      video: { data, length, sets, lengths, count, hevc, _ in
                                          guard let data else { return }
                                          PcPlayer.playing?.decode(data, length, sets: sets, lengths: lengths,
