@@ -11,9 +11,11 @@ mod input_bridge;
 mod input_route;
 mod overlay_bridge;
 mod pc_bridge;
+mod stats_bridge;
 
 pub use bridge::*;
 pub use input_bridge::*;
 pub use input_route::*;
 pub use overlay_bridge::*;
 pub use pc_bridge::*;
+pub use stats_bridge::*;

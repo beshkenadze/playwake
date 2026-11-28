@@ -21,10 +21,54 @@ struct LabStats: Equatable {
     var latencyMs = 0.0
     var framesDropped = 0
     var decodable = "waiting"
+    /// Video frames that arrived whole, a second.
+    var receivedFps = 0.0
+    /// Video and sound packets since the start, and those lost.
+    var packets = 0
+    var packetsLost = 0
+    /// Packets lost over the last interval, of those sent.
+    var lossPercent = 0.0
+    /// Sound waiting in the jitter buffer.
+    var audioBufferMs = 0.0
+    /// Sound concealed and sped up, in 5 ms slots since the start.
+    var audioConcealed = 0
+    var audioSkipped = 0
 
     /// Client share of the latency: jitter buffer, decode, hand-off to the
     /// renderer, enqueue and display.
     var clientMs: Double { jitterBufferMs + decodeMs + holdMs + submitMs + presentMs }
+
+    /// Packets lost of those sent over an interval, from the change in
+    /// WebRTC's counts. A replaced stream can make the counts go back: that
+    /// interval shows no loss.
+    static func lossPercent(lost: Double, received: Double) -> Double {
+        guard lost > 0, received >= 0 else { return 0 }
+        return lost / (lost + received) * 100
+    }
+
+    /// These numbers in the model every stream shows (`pw_stream_stats`).
+    var streamStats: pw_stream_stats {
+        var stats = pw_stream_stats()
+        stats.width = UInt32(max(width, 0))
+        stats.height = UInt32(max(height, 0))
+        stats.received_fps = Float(receivedFps)
+        stats.decoded_fps = Float(decodeFps)
+        stats.shown_fps = Float(renderFps)
+        stats.bitrate_mbps = Float(bitrateMbps)
+        stats.loss_percent = Float(lossPercent)
+        stats.jitter_ms = Float(jitterMs)
+        stats.rtt_ms = rttMs > 0 ? Float(rttMs) : -1
+        stats.host_ms = -1
+        stats.client_ms = Float(clientMs)
+        stats.audio_buffer_ms = Float(audioBufferMs)
+        stats.network = switch network { case "wifi": 1; case "ethernet": 2; case "cellular": 3; default: 0 }
+        stats.packets = UInt64(max(packets, 0))
+        stats.packets_lost = UInt64(max(packetsLost, 0))
+        stats.frames_lost = UInt64(max(framesDropped, 0))
+        stats.audio_concealed = UInt64(max(audioConcealed, 0))
+        stats.audio_skipped = UInt64(max(audioSkipped, 0))
+        return stats
+    }
 
     var summary: String {
         String(

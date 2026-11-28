@@ -488,6 +488,7 @@ final class XboxRTC: NSObject {
                     updated.decodeFps = decoded / dt
                     updated.bitrateMbps = (bytes - previous.bytes) * 8 / dt / 1_000_000
                 }
+                updated.receivedFps = max(self.delta("statsFramesReceived", values["framesReceived"]) / dt, 0)
                 updated.decodeMs = decoded > 0 ? (decode - previous.decode) / decoded * 1000 : 0
                 updated.jitterBufferMs = released > 0 ? (delay - previous.jbDelay) / released * 1000 : 0
                 self.lastInbound = (frames, bytes, decode, delay, emitted, now)
@@ -496,6 +497,26 @@ final class XboxRTC: NSObject {
                 updated.width = Int(self.number(values["frameWidth"]))
                 updated.height = Int(self.number(values["frameHeight"]))
             }
+            // Packets of both streams, and how the sound's jitter buffer copes.
+            var received = 0.0
+            var lost = 0.0
+            for (_, stat) in report.statistics where stat.type == "inbound-rtp" {
+                let values = stat.values
+                received += self.number(values["packetsReceived"])
+                lost += max(self.number(values["packetsLost"]), 0)
+                guard values["kind"] as? String == "audio" else { continue }
+                // In 48 kHz samples: 240 make one 5 ms slot.
+                updated.audioConcealed = Int(self.number(values["concealedSamples"]) / 240)
+                updated.audioSkipped = Int(self.number(values["removedSamplesForAcceleration"]) / 240)
+                let emitted = self.delta("statsAudioEmitted", values["jitterBufferEmittedCount"])
+                let delay = self.delta("statsAudioDelay", values["jitterBufferDelay"])
+                updated.audioBufferMs = emitted > 0 ? delay / emitted * 1000 : 0
+            }
+            updated.packets = Int(received)
+            updated.packetsLost = Int(lost)
+            let newlyLost = self.delta("statsLost", NSNumber(value: lost))
+            let newlyReceived = self.delta("statsReceived", NSNumber(value: received))
+            updated.lossPercent = LabStats.lossPercent(lost: newlyLost, received: newlyReceived)
             // RTT and network type of the pair the transport actually uses.
             if let pairId = report.statistics.values.first(where: { $0.type == "transport" })?
                 .values["selectedCandidatePairId"] as? String,

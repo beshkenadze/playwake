@@ -254,6 +254,15 @@ fn write_sound(sound: gamestream::Sound, out: &mut [u8]) -> i32 {
     }
 }
 
+/// Fills `out` with the PC stream's numbers now; `decoded` and `shown` are
+/// the frames the player decoded and showed so far. False without a stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_stats(decoded: u64, shown: u64, out: *mut gamestream::StreamStats) -> bool {
+    let (Some((_, stream)), Some(out)) = (stream(), unsafe { out.as_mut() }) else { return false };
+    *out = stream.stats(decoded, shown);
+    true
+}
+
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its
 /// thread to finish: after it returns, no frame or sound of it arrives.
 /// `pcEnded` follows.

@@ -180,6 +180,22 @@ final class PlaywakeCore {
         pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, video)
     }
 
+    /// The statistics overlay's pills, the same for every stream.
+    func statsPills(_ stats: pw_stream_stats) -> [String] {
+        var stats = stats
+        guard let raw = pw_stats_pills(&stats) else { return [] }
+        defer { pw_free_string(raw) }
+        return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
+    }
+
+    /// A log line: what changed since `before`, and the numbers now.
+    func statsLog(_ now: pw_stream_stats, since before: pw_stream_stats) -> String {
+        var (now, before) = (now, before)
+        guard let raw = pw_stats_log(&now, &before) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
+    }
+
     /// The positions of `names` that match `query`, best first.
     func search(_ names: [String], query: String) -> [Int] {
         guard let data = try? JSONEncoder().encode(names),

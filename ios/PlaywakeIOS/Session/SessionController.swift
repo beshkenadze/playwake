@@ -77,6 +77,8 @@ final class SessionController: ObservableObject {
     @Published private(set) var pcStatus = ""
     @Published private(set) var streaming = false
     @Published private(set) var stats = LabStats()
+    /// What the statistics overlay shows, the same for a PC and an Xbox stream.
+    @Published private(set) var overlay = StatsOverlay()
     @Published var target: Target = .home
     @Published var section: Section = .consoles
     @Published var height: UInt32 = 720 {
@@ -99,6 +101,7 @@ final class SessionController: ObservableObject {
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
+    private var pcStatsTask: Task<Void, Never>?
     private let autoStream = ProcessInfo.processInfo.arguments.contains("-autostream")
     private var autoStarted = false
     private var rtc: XboxRTC?
@@ -244,7 +247,30 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let size = resolution(height)
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, width: size.0, height: size.1, fps: 60, bitrateKbps: 20_000) { stop() }
+        if !player.start(game: game.id, width: size.0, height: size.1, fps: 60, bitrateKbps: 20_000) { stop(); return }
+        pcStatsTask = Task { [weak self] in
+            var logged = pw_stream_stats()
+            var ticks = 0
+            await Self.repeating(every: .seconds(1)) {
+                guard let self else { return false }
+                guard let stats = self.pcPlayer?.stats() else { return true }
+                self.overlay = StatsOverlay(stats, core: self.core)
+                ticks += 1
+                // Every 5 s, so the log shows where the sound and the picture stumble.
+                if ticks % 5 == 0 {
+                    LabLog.write("pc 5s: \(self.core.statsLog(stats, since: logged))")
+                    logged = stats
+                }
+                return true
+            }
+        }
+    }
+
+    /// Calls `tick` every `interval` while it returns true. A cancel during
+    /// the wait ends it before the next tick, so a stopped stream's task never
+    /// reads the next stream.
+    static func repeating(every interval: Duration, _ tick: () -> Bool) async {
+        while (try? await Task.sleep(for: interval)) != nil, !Task.isCancelled, tick() {}
     }
 
     func refreshConsoles() {
@@ -318,6 +344,8 @@ final class SessionController: ObservableObject {
         rtc = nil
         pcPlayer?.stop()
         pcPlayer = nil
+        pcStatsTask?.cancel()
+        pcStatsTask = nil
         core.stop()
         streaming = false
         firstFrame = false
@@ -426,6 +454,7 @@ final class SessionController: ObservableObject {
         streamStart = .now()
         streamStartedAt = CFAbsoluteTimeGetCurrent()
         stats = LabStats()
+        overlay = StatsOverlay()
         self.status = status
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -522,6 +551,7 @@ final class SessionController: ObservableObject {
         rtc.onStats = { [weak self] stats in
             guard let self else { return }
             self.stats = stats
+            self.overlay = StatsOverlay(stats.streamStats, core: self.core)
             // The renderer outlives sessions, so its last frame must be from this one.
             if !self.firstFrame, stats.decodeFps > 0 || self.renderer.lastFrameAt > self.streamStartedAt {
                 self.firstFrame = true
@@ -638,8 +668,22 @@ final class SessionController: ObservableObject {
             stats.submitMs = 1.5
             stats.presentMs = 13.4
             stats.jitterBufferMs = 0.6
+            overlay = StatsOverlay(stats.streamStats, core: core)
         default: break
         }
     }
     #endif
+}
+
+/// The statistics overlay: its pills from the core, and whether frames show.
+struct StatsOverlay: Equatable {
+    var pills: [String] = []
+    var live = false
+
+    init() {}
+
+    init(_ stats: pw_stream_stats, core: PlaywakeCore) {
+        pills = core.statsPills(stats)
+        live = stats.shown_fps > 0 || stats.decoded_fps > 0
+    }
 }

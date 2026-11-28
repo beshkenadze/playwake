@@ -122,6 +122,45 @@ uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uin
 /// (also without a stream). Call it each time the speaker has room for 5 ms
 /// more, from one thread: the speaker's clock paces the sound.
 int32_t pw_pc_sound(uint8_t *buffer, size_t capacity);
+/// One stream's numbers, for a PC stream and an Xbox stream alike
+/// (`gamestream::StreamStats`). Counts run from the start of the stream; a
+/// time below zero is not known for the stream.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    float received_fps;      /* frames that arrived whole */
+    float decoded_fps;
+    float shown_fps;
+    float bitrate_mbps;
+    float loss_percent;      /* packets lost over the last second */
+    float jitter_ms;
+    float rtt_ms;
+    float host_ms;           /* host: capture to send */
+    float client_ms;         /* client: arrival to the screen */
+    float audio_buffer_ms;   /* sound waiting to play */
+    uint32_t network;        /* 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular */
+    uint64_t packets;
+    uint64_t packets_lost;
+    uint64_t packets_recovered;
+    uint64_t frames_lost;
+    uint64_t audio_late;
+    uint64_t audio_concealed;
+    uint64_t audio_skipped;
+} pw_stream_stats;
+/// The size of `pw_stream_stats` in the core, to check this header against.
+size_t pw_stream_stats_size(void);
+/// Fills `out` with each field's number, counting from 1 in order: for the
+/// app's tests, to check this header against the core field by field.
+void pw_stream_stats_probe(pw_stream_stats *out);
+/// The statistics overlay's pills for `stats`, as a JSON array of strings.
+/// Free with `pw_free_string`.
+char *pw_stats_pills(const pw_stream_stats *stats);
+/// One log line: what changed from `before` to `now`, and the numbers now.
+/// Free with `pw_free_string`.
+char *pw_stats_log(const pw_stream_stats *now, const pw_stream_stats *before);
+/// Fills `out` with the PC stream's numbers now; `decoded` and `shown` are the
+/// frames the player decoded and showed so far. False without a stream.
+bool pw_pc_stats(uint64_t decoded, uint64_t shown, pw_stream_stats *out);
 /// Sends a routed pad state (after `pw_route_input`) to the PC stream.
 void pw_pc_gamepad(const pw_pad *pad);
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its

@@ -11,6 +11,7 @@ mod http;
 mod identity;
 mod pairing;
 mod rtsp;
+mod stats;
 mod stream;
 mod video;
 
@@ -20,6 +21,7 @@ pub use discovery::discover;
 pub use http::{App, Host, Launch, ServerInfo, Session};
 pub use identity::Identity;
 pub use pairing::{pair, pin};
+pub use stats::StreamStats;
 pub use stream::{Codec, Config, Event, Stream};
 pub use video::Frame;
 

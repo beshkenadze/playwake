@@ -17,6 +17,11 @@ final class PcPlayer {
     private var format: CMVideoFormatDescription?
     private var decoder: VTDecompressionSession?
     private var decoded = false
+    /// Frames decoded, from the decoder's thread.
+    private let counter = NSLock()
+    private var decodedFrames: UInt64 = 0
+    /// Frames the renderer had shown when this stream started.
+    private var shownBefore: UInt64 = 0
     private let sound = OpusPlayer()
     private let route = pw_route_new()
     private let inputQueue = DispatchQueue(label: "io.playwake.pc.input", qos: .userInteractive)
@@ -33,6 +38,7 @@ final class PcPlayer {
     /// False when the core refused the stream.
     func start(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32) -> Bool {
         Self.playing = self
+        shownBefore = renderer.snapshotShown()
         sound.start()
         Gamepad.shared.start()
         startInput()
@@ -171,7 +177,19 @@ final class PcPlayer {
         }
     }
 
+    /// The stream's numbers now, from the core; nil without a stream.
+    func stats() -> pw_stream_stats? {
+        counter.lock()
+        let decoded = decodedFrames
+        counter.unlock()
+        var stats = pw_stream_stats()
+        return pw_pc_stats(decoded, renderer.snapshotShown() - shownBefore, &stats) ? stats : nil
+    }
+
     private func show(_ image: CVPixelBuffer) {
+        counter.lock()
+        decodedFrames += 1
+        counter.unlock()
         let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: image), rotation: ._0,
                                   timeStampNs: Int64(CACurrentMediaTime() * 1_000_000_000))
         renderer.renderFrame(frame)

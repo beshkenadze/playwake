@@ -1,7 +1,8 @@
 //! A running stream: the handshake, then one thread each for the control
 //! stream, video and audio. Events reach the caller through a channel.
 
-use crate::audio::{AudioStats, Playout, Sound};
+use crate::audio::{Playout, Sound};
+use crate::stats::{StreamStats, Tally};
 use crate::control::{self, Cipher, Gamepad, MouseButton, Touch};
 use crate::enet::{self, Enet};
 use crate::video::{Assembler, Frame};
@@ -174,6 +175,7 @@ fn queue_gamepad(waiting: &mut VecDeque<Gamepad>, state: Gamepad) {
 pub struct Stream {
     control: Arc<Control>,
     sound: Arc<Mutex<Playout>>,
+    tally: Arc<Mutex<Tally>>,
     /// The host takes touches: it said so in its stream description.
     touch: bool,
     stop: Arc<AtomicBool>,
@@ -304,13 +306,16 @@ impl Stream {
         }));
 
         let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
-        threads.push(thread::spawn(move || play_video(video, &link, &sender, &running)));
+        let tally = Arc::new(Mutex::new(Tally::new(config.width, config.height)));
+        let counts = tally.clone();
+        threads.push(thread::spawn(move || play_video(video, &link, &sender, &running, &counts)));
 
         let sound = Arc::new(Mutex::new(Playout::new()));
         let (running, playout) = (stop.clone(), sound.clone());
-        threads.push(thread::spawn(move || receive_sound(audio, &playout, &events, &running)));
+        let counts = tally.clone();
+        threads.push(thread::spawn(move || receive_sound(audio, &playout, &events, &running, &counts)));
 
-        Ok((Self { control, sound, touch: ports.touch, stop, threads: Mutex::new(threads) }, receiver))
+        Ok((Self { control, sound, tally, touch: ports.touch, stop, threads: Mutex::new(threads) }, receiver))
     }
 
     /// The next 5 ms of sound for the speaker. Call it each time the speaker
@@ -319,8 +324,11 @@ impl Stream {
         self.sound.lock().unwrap().pull()
     }
 
-    pub fn audio_stats(&self) -> AudioStats {
-        self.sound.lock().unwrap().stats()
+    /// The stream's numbers now. `decoded` and `shown` are the frames the
+    /// player decoded and showed so far.
+    pub fn stats(&self, decoded: u64, shown: u64) -> StreamStats {
+        let audio = self.sound.lock().unwrap().stats();
+        self.tally.lock().unwrap().snapshot(Instant::now(), decoded, shown, audio, self.control.enet.round_trip())
     }
 
     /// Sends the gamepad state to the host at once.
@@ -394,19 +402,25 @@ impl Stream {
 /// Turns the video datagrams into frames until `running` says stop, and asks
 /// the host for a key frame for as long as the picture needs one. `start`
 /// asked for the first.
-fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, running: &AtomicBool) {
+fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, running: &AtomicBool, tally: &Mutex<Tally>) {
     let mut assembler = Assembler::new();
     let mut buffer = vec![0u8; 2048];
     let mut asked_at = Instant::now();
     while !running.load(Ordering::Relaxed) {
         let frame = match video.receive(&mut buffer) {
-            Ok(datagram) => assembler.push(datagram),
+            Ok(datagram) => {
+                tally.lock().unwrap().video_datagram(datagram);
+                assembler.push(datagram)
+            }
             // Nothing for RECEIVE_WAIT: a frame still missing packets is lost.
             Err(error) if quiet(&error) => { assembler.idle(); None }
             // A signal or a refused ping says nothing about the frame.
             Err(_) => None,
         };
-        if let Some(frame) = frame { let _ = sender.send(Event::Video(frame)); }
+        if let Some(frame) = frame {
+            tally.lock().unwrap().frame(&frame, assembler.recovered);
+            let _ = sender.send(Event::Video(frame));
+        }
         // The answer to a request can be lost as well, so ask again
         // for as long as the picture needs a key frame.
         if assembler.needs_key_frame() && asked_at.elapsed() >= KEY_FRAME_REQUEST_GAP {
@@ -418,13 +432,16 @@ fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, ru
 
 /// Hands the sound datagrams to the playout until `running` says stop, and
 /// each Opus packet that comes after the last one to the events.
-fn receive_sound(mut audio: Media, sound: &Mutex<Playout>, events: &mpsc::Sender<Event>, running: &AtomicBool) {
+fn receive_sound(mut audio: Media, sound: &Mutex<Playout>, events: &mpsc::Sender<Event>, running: &AtomicBool,
+    tally: &Mutex<Tally>)
+{
     const RTP_HEADER: usize = 12;
     const OPUS_DATA: u8 = 97;
     let mut buffer = vec![0u8; 2048];
     let mut last = None;
     while !running.load(Ordering::Relaxed) {
         let Ok(datagram) = audio.receive(&mut buffer) else { continue };
+        tally.lock().unwrap().audio_datagram(datagram, Instant::now());
         sound.lock().unwrap().push(datagram);
         if datagram.len() <= RTP_HEADER || datagram[1] != OPUS_DATA { continue; }
         let sequence = u16::from_be_bytes([datagram[2], datagram[3]]);
@@ -551,7 +568,7 @@ mod tests {
             gamepads: Mutex::new(VecDeque::new()),
             motion: Mutex::new(None),
         });
-        let mut stream = Stream { control, sound: Default::default(), touch: false, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) };
+        let mut stream = Stream { control, sound: Default::default(), tally: Default::default(), touch: false, stop: Arc::new(AtomicBool::new(false)), threads: Mutex::new(Vec::new()) };
         for _ in 0..IN_FLIGHT + 3 { stream.mouse_move(1, -1); }
         stream.mouse_move(0, 0);
         stream.scroll(0);
@@ -609,10 +626,19 @@ mod tests {
         let (events, frames) = mpsc::channel();
         let stop = Arc::new(AtomicBool::new(false));
         let (link, stopped) = (control.clone(), stop.clone());
-        let player = thread::spawn(move || play_video(video, &link, &events, &stopped));
+        let tally = Arc::new(Mutex::new(Tally::default()));
+        let counts = tally.clone();
+        let player = thread::spawn(move || play_video(video, &link, &events, &stopped, &counts));
 
-        for packet in crate::video::tests::packets(1, true, &[1; 40], 1) { sender.send_to(&packet, to).unwrap(); }
+        let first = crate::video::tests::packets(1, true, &[1; 40], 1);
+        for (sequence, mut packet) in first.clone().into_iter().enumerate() {
+            packet[2..4].copy_from_slice(&(sequence as u16).to_be_bytes());
+            sender.send_to(&packet, to).unwrap();
+        }
         assert!(matches!(frames.recv_timeout(Duration::from_secs(2)), Ok(Event::Video(Frame { index: 1, key: true, .. }))));
+        // The statistics count what came.
+        let counted = tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None);
+        assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64, 0));
         // A whole frame and silence ask for nothing. Requests for the first
         // key frame, if the machine was slow to deliver it, end here too.
         while requests.recv_timeout(KEY_FRAME_REQUEST_GAP + RECEIVE_WAIT).is_ok() {}
@@ -645,13 +671,16 @@ mod tests {
         let sound = Arc::new(Mutex::new(Playout::new()));
         let stop = Arc::new(AtomicBool::new(false));
         let (playout, stopped) = (sound.clone(), stop.clone());
-        let receiver = thread::spawn(move || receive_sound(audio, &playout, &events, &stopped));
+        let tally = Arc::new(Mutex::new(Tally::default()));
+        let counts = tally.clone();
+        let receiver = thread::spawn(move || receive_sound(audio, &playout, &events, &stopped, &counts));
         for sequence in [1u16, 0, 2, 3] { sender.send_to(&data(sequence, &[sequence as u8]), to).unwrap(); }
         // The events keep what they always had: forward packets as they come.
         let got: Vec<Event> = (0..3).map(|_| received.recv_timeout(Duration::from_secs(2)).unwrap()).collect();
         assert_eq!(got, [Event::Audio(vec![1]), Event::Audio(vec![2]), Event::Audio(vec![3])]);
         stop.store(true, Ordering::Relaxed);
         receiver.join().unwrap();
+        assert_eq!(tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None).packets, 4);
         let mut playout = sound.lock().unwrap();
         assert_eq!((0..4).map(|_| playout.pull()).collect::<Vec<_>>(),
             (0..4u8).map(|byte| Sound::Play(vec![byte])).collect::<Vec<_>>());
@@ -685,7 +714,7 @@ mod tests {
             while !running.load(Ordering::Relaxed) { thread::sleep(Duration::from_millis(1)); }
             done.store(true, Ordering::Relaxed);
         });
-        drop(Stream { control, sound: Default::default(), touch: false, stop, threads: Mutex::new(vec![worker]) });
+        drop(Stream { control, sound: Default::default(), tally: Default::default(), touch: false, stop, threads: Mutex::new(vec![worker]) });
         assert!(finished.load(Ordering::Relaxed));
         host.join().unwrap();
     }
