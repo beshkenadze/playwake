@@ -259,8 +259,8 @@ final class SessionController: ObservableObject {
     }
 
     /// The PC ends the other app and starts the game the user asked for.
-    func confirmReplace() {
-        guard let replace = pcReplace else { return }
+    /// Takes what the alert showed: dismissing it may clear `pcReplace` first.
+    func confirmReplace(_ replace: PcReplace) {
         pcReplace = nil
         startPc(replace.game, endOther: replace.other.app)
     }

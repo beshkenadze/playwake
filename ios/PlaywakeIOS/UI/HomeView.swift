@@ -356,7 +356,7 @@ struct PcView: View {
                isPresented: Binding(get: { controller.pcReplace != nil },
                                     set: { if !$0 { controller.cancelReplace() } }),
                presenting: controller.pcReplace) { replace in
-            Button("Close it and start \(replace.game.name)", role: .destructive) { controller.confirmReplace() }
+            Button("Close it and start \(replace.game.name)", role: .destructive) { controller.confirmReplace(replace) }
             Button("Cancel", role: .cancel) { controller.cancelReplace() }
         } message: { replace in
             Text("Starting \(replace.game.name) closes it. Unsaved progress in it can be lost.")
