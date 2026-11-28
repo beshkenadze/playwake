@@ -115,12 +115,26 @@ typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *c
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
 /// One Opus packet, 48 kHz stereo, 5 ms. Valid for the call only.
 typedef void (*pw_pc_audio)(const uint8_t *data, size_t length);
-/// Streams the app with this `id` (from `pcs`). Returns the stream's
+/// The size and rate of a PC stream.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t fps;
+} pw_panel;
+/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
+/// orientation) that shows `screen_fps` frames a second: `height` pixels high
+/// (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other value, 0
+/// too, is the screen's own (Auto). The width is a multiple of 8 and at most
+/// 4096, the height even, the rate never above the screen's.
+pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t screen_fps, uint32_t height, uint32_t fps);
+/// Streams the app with this `id` (from `pcs`). `end_other`: the app the user
+/// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
-/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `video` and
-/// `audio` are called on the stream's own thread.
+/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `pcEnded`
+/// has `other` (`app`, `name`) when the PC runs another app that the start
+/// may not end. `video` and `audio` are called on the stream's own thread.
 uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uint32_t height, uint32_t fps,
-                  uint32_t bitrate_kbps, bool hdr, pw_pc_video video, pw_pc_audio audio);
+                  uint32_t bitrate_kbps, bool hdr, uint32_t end_other, pw_pc_video video, pw_pc_audio audio);
 /// Sends a routed pad state (after `pw_route_input`) to the PC stream.
 void pw_pc_gamepad(const pw_pad *pad);
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its

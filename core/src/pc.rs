@@ -2,7 +2,7 @@
 //! and pairing PCs, and listing what they can stream.
 
 use crate::{device::Device, session_store};
-use gamestream::{Codec, Config, Event, Host, Identity, Launch, Stream};
+use gamestream::{Codec, Config, Event, Host, Identity, Launch, LaunchError, Stream};
 use serde::{Deserialize, Serialize};
 use std::{sync::{Mutex, MutexGuard, mpsc}, thread, time::Duration};
 
@@ -125,8 +125,35 @@ impl Panel {
     /// itself for 0. The width is a multiple of 8, which video encoders want.
     pub fn scaled_to(self, height: u32) -> Self {
         if height == 0 || height == self.height { return self; }
-        let width = ((height as f64 * self.width as f64 / self.height as f64 / 8.0).round() as u32) * 8;
-        Self { width, height, ..self }
+        Self { width: self.width_at(height), height, ..self }
+    }
+
+    fn width_at(self, height: u32) -> u32 {
+        ((height as f64 * self.width as f64 / self.height as f64 / 8.0).round() as u32) * 8
+    }
+
+    /// A screen `width`×`height` pixels in either orientation that shows up
+    /// to `fps` frames a second; the stream is landscape.
+    pub fn screen(width: u32, height: u32, fps: u32) -> Self {
+        Self { width: width.max(height), height: width.min(height), fps }
+    }
+
+    /// The stream the user set for this screen: `height` pixels high (720,
+    /// 1080 or 1440) in its shape, else the screen's own height (Auto); at
+    /// `fps` (60 or 120), else the screen's rate, never faster than the
+    /// screen shows. The width is a multiple of 8 and at most 4096, the H.264
+    /// limit, and the height even, as video encoders want. A screen of
+    /// unknown size counts as 1080p at 60.
+    pub fn chosen(self, height: u32, fps: u32) -> Self {
+        let screen = Self {
+            fps: if self.fps == 0 { 60 } else { self.fps },
+            ..if self.height == 0 { Self { width: 1920, height: 1080, fps: 60 } } else { self }
+        };
+        let height = if [720, 1080, 1440].contains(&height) { height } else { screen.height };
+        let widest = (4096 * screen.height as u64 / screen.width as u64) as u32;
+        let height = height.min(widest) & !1;
+        let fps = if [60, 120].contains(&fps) { fps.min(screen.fps) } else { screen.fps };
+        Self { width: screen.width_at(height), height, fps }
     }
 
     /// LSFG shows two frames for each one sent, so the PC sends half the
@@ -223,8 +250,9 @@ pub fn video_format(forced: Option<&str>, hdr: bool) -> (Codec, bool) {
 /// Starts the request's app on its PC and the stream from it, in the codec
 /// and HDR mode `video_format` chose. `full_range` where the player converts
 /// the picture itself. The player decodes and shows what the events carry.
+/// `LaunchError::OtherApp`: the PC runs another app the request may not end.
 pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u32, codec: Codec, hdr: bool,
-    full_range: bool) -> Result<(Stream, mpsc::Receiver<Event>)>
+    full_range: bool) -> std::result::Result<(Stream, mpsc::Receiver<Event>), LaunchError>
 {
     let identity = Identity::from_pem(&request.client_key, &request.client_certificate)?;
     let mut host = Host::new(&request.address);
@@ -236,7 +264,7 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
         end_other: request.end_other };
     let session = host.launch(&identity, &info, &launch)?;
     let config = Config { width, height, fps: request.fps, bitrate_kbps, codec, hdr, full_range };
-    Stream::start(&host, &session, &config)
+    Ok(Stream::start(&host, &session, &config)?)
 }
 
 /// A routed pad state in the PC protocol's buttons, ranges and stick signs.
@@ -276,6 +304,14 @@ impl Catalog {
     /// The apps of the PC with this ID.
     pub fn apps(&self, id: &str) -> Vec<&Game> {
         self.games.iter().filter(|game| game.pc.id == id).collect()
+    }
+
+    /// The app `app` that the PC of `game` refused to end without consent
+    /// (`LaunchError::OtherApp`); without a name when the PC does not list it.
+    pub fn running_app(&self, game: &Game, app: u32) -> Game {
+        let listed = self.games.iter().find(|other| other.pc.id == game.pc.id && other.app == app).cloned();
+        Game { running: true, end_other: None,
+            ..listed.unwrap_or_else(|| Game { name: String::new(), app, ..game.clone() }) }
     }
 
     pub fn choose(&self, id: &str, index: usize) -> Option<Choice> {
@@ -588,6 +624,23 @@ mod tests {
         assert!(!catalog.games[0].start(panel, true).hdr);
     }
 
+    #[test]
+    fn an_app_the_pc_refused_for_is_found_on_the_same_pc_or_left_unnamed() {
+        let app = |name: &str, pc: &str, app: u32| Game { app, ..game(name, pc) };
+        // Vibeshine hides from `serverinfo` an app another client started.
+        let catalog = Catalog { pcs: Vec::new(), games: vec![
+            app("Desktop", "den", 1), app("Steam", "den", 2), app("Steam", "attic", 2)] };
+        let running = catalog.running_app(&catalog.games[1], 1);
+        assert_eq!((running.name.as_str(), running.pc_id(), running.app_id(), running.running),
+            ("Desktop", "id-den", 1, true));
+        // An app the PC does not list, or one of another PC, has no name but is still the one agreed to.
+        let unlisted = catalog.running_app(&catalog.games[1], 5);
+        assert_eq!((unlisted.name.as_str(), unlisted.pc_id(), unlisted.app_id()), ("", "id-den", 5));
+        assert_eq!(catalog.running_app(&catalog.games[2], 1).name, "");
+        let panel = Panel { width: 1, height: 1, fps: 60 };
+        assert_eq!(catalog.games[1].clone().ending(&running).start(panel, false).end_other, Some(1));
+    }
+
     fn paired(name: &str, address: &str) -> Pc {
         Pc { id: format!("id-{name}"), name: name.into(), address: address.into(), certificate: String::new() }
     }
@@ -677,6 +730,46 @@ mod tests {
         assert_eq!(deck.scaled_to(1080), Panel { width: 1728, height: 1080, fps: 90 });
         let ally = Panel { width: 1920, height: 1080, fps: 120 };
         assert_eq!(ally.scaled_to(800), Panel { width: 1424, height: 800, fps: 120 });
+    }
+
+    #[test]
+    fn auto_streams_at_the_screens_own_size_and_rate() {
+        // iPhone 15 Pro: 1179×2556 pixels in portrait, 120 Hz.
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(0, 0), Panel { width: 2552, height: 1178, fps: 120 });
+        // A Mac's window screen comes in landscape.
+        assert_eq!(Panel::screen(3024, 1964, 120).chosen(0, 0), Panel { width: 3024, height: 1964, fps: 120 });
+        assert_eq!(Panel::screen(3960, 2640, 60).chosen(0, 0), Panel { width: 3960, height: 2640, fps: 60 });
+    }
+
+    #[test]
+    fn a_set_height_and_rate_keep_the_screens_shape_and_limit() {
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(720, 60), Panel { width: 1560, height: 720, fps: 60 });
+        assert_eq!(iphone.chosen(1080, 120), Panel { width: 2344, height: 1080, fps: 120 });
+        assert_eq!(iphone.chosen(1440, 0), Panel { width: 3120, height: 1440, fps: 120 });
+        // A 60 Hz screen cannot show 120.
+        assert_eq!(Panel::screen(2360, 1640, 60).chosen(1080, 120), Panel { width: 1552, height: 1080, fps: 60 });
+    }
+
+    #[test]
+    fn a_height_or_rate_not_offered_counts_as_auto() {
+        let iphone = Panel::screen(1179, 2556, 120);
+        assert_eq!(iphone.chosen(1, 7), iphone.chosen(0, 0));
+        assert_eq!(iphone.chosen(u32::MAX, u32::MAX), iphone.chosen(0, 0));
+    }
+
+    #[test]
+    fn the_stream_is_at_most_4096_wide_for_h264() {
+        // A 5K display.
+        assert_eq!(Panel::screen(5120, 2880, 60).chosen(0, 0), Panel { width: 4096, height: 2304, fps: 60 });
+        assert_eq!(Panel::screen(5120, 2880, 60).chosen(1440, 0), Panel { width: 2560, height: 1440, fps: 60 });
+    }
+
+    #[test]
+    fn an_unknown_screen_streams_1080p_at_60() {
+        assert_eq!(Panel::screen(0, 0, 0).chosen(0, 0), Panel { width: 1920, height: 1080, fps: 60 });
+        assert_eq!(Panel::screen(0, 0, 0).chosen(720, 120), Panel { width: 1280, height: 720, fps: 60 });
     }
 
     #[test]
