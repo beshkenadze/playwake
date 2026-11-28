@@ -26,7 +26,7 @@ rm -rf -- "$WORK"
 mkdir -p "$WORK"
 ARCHIVE="$WORK/Playwake.xcarchive"
 
-nice -n 10 xcodebuild archive -quiet \
+nice -n 10 xcodebuild archive -quiet -jobs 4 \
     -workspace "$IOS_DIR/PlaywakeIOS.xcworkspace" -scheme PlaywakeIOS \
     -configuration Release -destination 'generic/platform=iOS' \
     -derivedDataPath "$OUT/DerivedData-ios" -archivePath "$ARCHIVE" \

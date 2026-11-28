@@ -37,7 +37,7 @@ rm -rf -- "$WORK" "$DERIVED/Build/Products"
 mkdir -p "$WORK"
 
 # The Rust core is built for arm64 only. Signing happens below, inside out.
-nice -n 10 xcodebuild build -quiet \
+nice -n 10 xcodebuild build -quiet -jobs 4 \
     -workspace "$IOS_DIR/PlaywakeIOS.xcworkspace" -scheme PlaywakeIOS \
     -configuration Release -destination 'generic/platform=macOS,variant=Mac Catalyst' \
     -derivedDataPath "$DERIVED" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
