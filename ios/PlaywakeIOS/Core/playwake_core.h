@@ -23,8 +23,12 @@ typedef void (*pw_emit)(const char *json);
 
 const char *pw_core_version(void);
 
-/// Points the shared session/cache code at the app's Documents directory.
+/// Points the shared session and cache code at the app's state directory.
 int32_t pw_init(const char *session_path);
+
+/// Moves the state an older build kept in `old_dir` next to the session file,
+/// once. Returns how many files stayed unread in `old_dir`, or -1 on failure.
+int32_t pw_migrate_state(const char *old_dir);
 
 void pw_free_string(char *pointer);
 

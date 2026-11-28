@@ -165,7 +165,8 @@ receive path stays ~2 ms.
 
 ## Live stream
 
-With a saved session (the app keeps `playwake-session*.json` in Documents),
+With a saved session (the app keeps `playwake-session*.json` in
+`Library/Application Support/<bundle id>`, see "App state" below),
 `-autostream` connects to the first console and starts streaming. The
 `XboxRTC` stats timer appends one `LabStats` summary per second to `lab.log`,
 in the same format as the lab, so live jitter buffer, decode, submit, vsync
@@ -186,6 +187,28 @@ code.
 The video view's `CADisplayLink` asks for 120 Hz, and `Info.plist` sets
 `CADisableMinimumFrameDurationOnPhone`, so ProMotion iPhones present each
 decoded frame on the next vsync instead of waiting up to a 60 Hz interval.
+
+## App state
+
+The sign-in (`playwake-session.json`, with the refresh token), the
+preferences, the paired PCs with the client's GameStream key
+(`playwake-session.pc.json`), the cloud catalogue and the covers are kept in
+`Library/Application Support/<bundle id>`: on a Mac, outside the sandbox,
+`~/Library/Application Support/io.github.beshkenadze.playwake.ios`. The
+directory is `0700`, the files `0600`, and the directory is excluded from
+backups. `StateDirectory` picks it and the
+core keeps every file beside the session file.
+
+Older builds kept the state in Documents, which on a Mac syncs to iCloud.
+The first launch moves the session files from there once (copy, read back,
+then delete the old one). A file iCloud has taken off the disk (`dataless`)
+is not read: it stays in Documents, the log says so, and that sign-in has to
+be repeated. Documents is not read again after that. The covers are a cache
+and are fetched again; the old `covers` directory is left alone.
+
+The Debug-only diagnostics stay in Documents: `lab.log`, `ui-snapshot.png`
+(`-uiSnapshot`) and `remote/` (`-remote`). `-stateDir <path>` (Debug, relative
+to the temporary directory) uses another directory and moves nothing.
 
 ## Notes
 

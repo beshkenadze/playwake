@@ -59,7 +59,7 @@ impl CatalogCache {
 
 fn with_cache<T>(update: impl FnOnce(&mut CatalogCache) -> Option<T>) -> Option<T> {
     let _guard = CACHE_LOCK.lock().ok()?;
-    let path = session_store::path().ok()?.with_extension("cloud-catalog.json");
+    let path = session_store::path().ok()?.with_extension(session_store::CLOUD_CATALOG);
     let mut cache: CatalogCache = fs::File::open(&path).ok()
         .filter(|file| file.metadata().is_ok_and(|metadata| metadata.len() <= CACHE_BYTES))
         .and_then(|file| serde_json::from_reader(file.take(CACHE_BYTES)).ok())
