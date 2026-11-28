@@ -186,7 +186,15 @@ impl Heartbeat {
 
 pub struct SessionConfig {
     pub heartbeat: Duration,
+    /// `stun://host:port`, the form webrtcbin's stun-server takes.
     pub stun: Option<String>,
+}
+
+impl SessionConfig {
+    /// The ICE servers in the W3C form (`stun:host:port`) that libwebrtc takes.
+    pub fn ice_servers(&self) -> Vec<String> {
+        self.stun.iter().map(|url| format!("stun:{}", url.strip_prefix("stun://").unwrap_or(url))).collect()
+    }
 }
 
 pub fn client() -> Result<Client> {
@@ -610,6 +618,13 @@ mod tests {
             line("candidate:2 1 UDP 90 10.0.0.3 9002 typ host", 0, None),
             line("candidate:3 1 UDP 80 10.0.0.4 9002 typ host", 0, None),
         ]);
+    }
+
+    #[test]
+    fn ice_servers_take_the_w3c_form() {
+        let config = SessionConfig { heartbeat: Duration::ZERO, stun: Some("stun://stun.example.org:3478".into()) };
+        assert_eq!(config.ice_servers(), ["stun:stun.example.org:3478"]);
+        assert!(SessionConfig { heartbeat: Duration::ZERO, stun: None }.ice_servers().is_empty());
     }
 
     #[test]

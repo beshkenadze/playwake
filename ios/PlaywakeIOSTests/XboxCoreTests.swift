@@ -14,3 +14,15 @@ struct XboxCoreTests {
         #expect(!PlaywakeCore.shared.isH264Baseline(profileLevelId: "640c1f"))
     }
 }
+
+extension XboxCoreTests {
+    @Test func readyCarriesTheCoresIceServers() {
+        let event = PlaywakeCore.event(#"{"event":"ready","iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}"#)
+        guard case .ready(let stun, let heartbeatMs) = event else {
+            Issue.record("not a ready event")
+            return
+        }
+        #expect(stun == ["stun:stun.example.org:3478"])
+        #expect(heartbeatMs == 20000)
+    }
+}

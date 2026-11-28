@@ -269,6 +269,14 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
 
 // MARK: - Streaming
 
+fn ready_event(config: &xbox::SessionConfig) -> Value {
+    json!({
+        "event": "ready",
+        "iceServers": config.ice_servers(),
+        "heartbeatMs": config.heartbeat.as_millis() as u64,
+    })
+}
+
 fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -> Result<(xbox::Streaming, String, xbox::SessionConfig), String> + Send + 'static) {
     if lock(active_slot()).is_some() {
         emit_error(callback, "A stream is already active");
@@ -280,14 +288,11 @@ fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -
         let result = prepare(callback, cancel.clone());
         match result {
             Ok((streaming, path, config)) => {
-                emit_event(callback, json!({
-                    "event": "ready",
-                    "stun": config.stun,
-                    "heartbeatMs": config.heartbeat.as_millis() as u64,
-                }));
+                // Installed before `ready`, so the SDP and ICE calls it starts find the session.
                 *lock(active_slot()) = Some(Active {
                     streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(), ice: xbox::IceGate::default(),
                 });
+                emit_event(callback, ready_event(&config));
                 let mut heartbeat = xbox::Heartbeat::new(config.heartbeat);
                 thread::spawn(move || {
                     while !cancel.load(Ordering::Relaxed) {
@@ -504,6 +509,12 @@ pub unsafe extern "C" fn pw_connect_packet(start_time: f64, out: *mut u8, capaci
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_lists_the_ice_servers() {
+        let config = xbox::SessionConfig { heartbeat: Duration::from_secs(20), stun: Some("stun://stun.example.org:3478".into()) };
+        assert_eq!(ready_event(&config), json!({"event":"ready","iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}));
+    }
 
     fn game(name: &str) -> cloud::Game {
         cloud::Game { id: format!("id-{name}"), name: name.into(), cover: None }

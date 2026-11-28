@@ -332,7 +332,7 @@ final class PlaywakeCore {
             event = .status(object["message"] as? String ?? "")
         case "ready":
             event = .ready(
-                stun: object["stun"] as? [String] ?? [],
+                stun: object["iceServers"] as? [String] ?? [],
                 heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0)
         case "done":
             event = .done
