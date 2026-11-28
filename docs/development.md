@@ -11,7 +11,7 @@ Install GStreamer with the WebRTC, ICE and SCTP plugins, H.264/Opus plugins and
 X11 video output. An AMD VA-API H.264 decoder is preferred. Run:
 
 ```sh
-cargo run --locked
+cargo build --locked --workspace && cargo run --locked
 ```
 
 The media worker can be placed beside the executable or selected with
@@ -32,7 +32,7 @@ listed in the [Linux setup action](../.github/actions/setup-linux-rust/action.ym
 
 ```sh
 cargo test --release --locked
-cargo build --release --locked
+cargo build --release --locked --workspace
 packaging/flatpak/build-bundle.sh target/release/playwake Playwake-steamos-x86_64.flatpak
 ```
 
@@ -106,7 +106,7 @@ decoded frame sizes and five-second video counters and stops each stream
 after 16 seconds of video.
 
 Run the binary with `--probe-latency` for a 720p and 1080p comparison at an
-SDP limit of 20,000 kbit/s. It requires NumPy and an active gameplay scene
+SDP limit of 20,000 kbit/s. It requires an active gameplay scene
 with a stationary camera. It injects a repeatable right-stick motion at the
 input loop and uses decoded frame motion to detect the response. It records
 input-loop-to-data-channel time, first RTP packet to video-sink entry time

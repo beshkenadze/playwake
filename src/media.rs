@@ -48,16 +48,17 @@ fn classify(path: PathBuf) -> Result<PathBuf> {
 }
 
 /// `ALLY_MEDIA_WORKER`, else `playwake-media` next to the application.
-fn resolve_worker(override_path: Option<PathBuf>, app_dir: Option<&std::path::Path>) -> Result<PathBuf> {
+/// The application's directory is looked up only without an override.
+fn resolve_worker(override_path: Option<PathBuf>, app_dir: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf> {
     match override_path {
         Some(path) => classify(path),
-        None => classify(app_dir.ok_or("Cannot locate the application")?.join("playwake-media")),
+        None => classify(app_dir().ok_or("Cannot locate the application")?.join("playwake-media")),
     }
 }
 
 fn worker() -> Result<PathBuf> {
-    let exe = env::current_exe().map_err(|_| "Cannot locate the application")?;
-    resolve_worker(env::var_os("ALLY_MEDIA_WORKER").map(PathBuf::from), exe.parent())
+    resolve_worker(env::var_os("ALLY_MEDIA_WORKER").map(PathBuf::from),
+        || env::current_exe().ok()?.parent().map(PathBuf::from))
 }
 
 fn runtime_env(root: &std::path::Path, plugin_path: Option<std::ffi::OsString>, lib_path: Option<std::ffi::OsString>)
@@ -785,7 +786,7 @@ mod tests {
         let dir = temp_dir();
         let script = dir.path().join("worker.py");
         fs::write(&script, b"").unwrap();
-        let error = resolve_worker(Some(script), None).unwrap_err();
+        let error = resolve_worker(Some(script), || None).unwrap_err();
         assert!(error.contains("Python"), "{error}");
     }
 
@@ -797,16 +798,16 @@ mod tests {
         let bin = dir.path().join("playwake-media");
         fs::write(&bin, b"#!/bin/sh\n").unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
-        let error = resolve_worker(Some(bin.clone()), None).unwrap_err();
+        let error = resolve_worker(Some(bin.clone()), || None).unwrap_err();
         assert!(error.contains("not executable"), "{error}");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(resolve_worker(Some(bin.clone()), None).unwrap(), bin);
+        assert_eq!(resolve_worker(Some(bin.clone()), || panic!("an override needs no application path")).unwrap(), bin);
     }
 
     #[test]
     fn override_missing_file_errors() {
         let dir = temp_dir();
-        let error = resolve_worker(Some(dir.path().join("absent")), None).unwrap_err();
+        let error = resolve_worker(Some(dir.path().join("absent")), || None).unwrap_err();
         assert!(error.contains("missing"), "{error}");
     }
 
@@ -818,14 +819,14 @@ mod tests {
         let bin = dir.path().join("playwake-media");
         fs::write(&bin, b"#!/bin/sh\n").unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(resolve_worker(None, Some(dir.path())).unwrap(), bin);
+        assert_eq!(resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap(), bin);
     }
 
     #[test]
     fn a_python_worker_next_to_the_app_does_not_stand_in() {
         let dir = temp_dir();
         fs::write(dir.path().join("gstreamer_player.py"), b"").unwrap();
-        let error = resolve_worker(None, Some(dir.path())).unwrap_err();
+        let error = resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap_err();
         assert!(error.contains("missing"), "{error}");
     }
 
