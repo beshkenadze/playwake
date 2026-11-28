@@ -38,48 +38,7 @@ impl Confirm {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Key {
-    Up,
-    Down,
-    Left,
-    Right,
-    Accept,
-    Back,
-    /// X: quits the app the PC runs.
-    Quit,
-    /// View: searches the library.
-    Search,
-    /// The triggers: the first name of the previous or next letter.
-    PreviousLetter,
-    NextLetter,
-    Settings,
-    Refresh,
-    PreviousTab,
-    NextTab,
-}
-
-impl Key {
-    pub fn parse(key: &str) -> Option<Self> {
-        Some(match key {
-            "up" => Self::Up,
-            "down" => Self::Down,
-            "left" => Self::Left,
-            "right" => Self::Right,
-            "accept" | "enter" | "return" => Self::Accept,
-            "back" | "escape" => Self::Back,
-            "quit" | "delete" => Self::Quit,
-            "search" => Self::Search,
-            "previous-letter" => Self::PreviousLetter,
-            "next-letter" => Self::NextLetter,
-            "settings" => Self::Settings,
-            "refresh" => Self::Refresh,
-            "previous-tab" => Self::PreviousTab,
-            "next-tab" => Self::NextTab,
-            _ => return None,
-        })
-    }
-}
+pub use playwake_core::menu::Key;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {

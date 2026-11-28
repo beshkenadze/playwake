@@ -9,6 +9,7 @@ pub mod handshake;
 pub mod input;
 pub mod journal;
 pub mod library;
+pub mod menu;
 pub mod nal;
 pub mod pc;
 pub mod route;
