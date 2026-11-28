@@ -9,11 +9,13 @@ use playwake_core::{cloud, handshake, library, route, sdp, session_store, wire, 
 mod bridge;
 mod input_bridge;
 mod input_route;
+mod menu_bridge;
 mod overlay_bridge;
 mod pc_bridge;
 
 pub use bridge::*;
 pub use input_bridge::*;
 pub use input_route::*;
+pub use menu_bridge::*;
 pub use overlay_bridge::*;
 pub use pc_bridge::*;

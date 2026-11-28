@@ -112,6 +112,22 @@ pub unsafe extern "C" fn pw_library_search(names_json: *const c_char, query: *co
     json_pointer(json!(library::library_view(&names, &query)))
 }
 
+/// The position in `names_json` (a JSON array of names in letter order) of
+/// the first name of the next (`direction` 1) or previous (-1) letter after
+/// `position`; `position` when there is none.
+///
+/// # Safety
+/// `names_json` must be a valid C string, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_library_letter_jump(names_json: *const c_char, position: usize, direction: i32) -> usize {
+    let names: Vec<String> = unsafe { read_string(names_json) }
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let view: Vec<usize> = (0..names.len()).collect();
+    library::letter_jump(&names, &view, position, direction as isize)
+}
+
 // MARK: - Lifecycle
 
 #[unsafe(no_mangle)]
@@ -500,5 +516,17 @@ mod tests {
         assert_eq!(search(c"halo"), "[4,3]");
         assert_eq!(search(c""), "[0,1,2,3,4]");
         assert_eq!(search(c"zzz"), "[]");
+    }
+
+    #[test]
+    fn a_letter_jump_lands_on_the_first_name_of_the_next_or_previous_letter() {
+        let names = c"[\"Avowed\",\"Alan Wake\",\"Balatro\",\"Bayonetta\",\"Celeste\"]";
+        let jump = |position, direction| unsafe { pw_library_letter_jump(names.as_ptr(), position, direction) };
+        assert_eq!(jump(1, 1), 2);
+        assert_eq!(jump(3, 1), 4);
+        assert_eq!(jump(4, 1), 4, "no letter after the last");
+        assert_eq!(jump(3, -1), 0);
+        assert_eq!(jump(4, -1), 2);
+        assert_eq!(jump(9, 1), 9, "a position past the names stays");
     }
 }
