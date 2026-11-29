@@ -147,7 +147,9 @@ Older builds kept the state in Documents, which on a Mac syncs to iCloud.
 The first launch moves the session files from there once (copy, read back,
 then delete the old one). A file iCloud has taken off the disk (`dataless`)
 is not read: it stays in Documents, the log says so, and that sign-in has to
-be repeated. Documents is not read again after that. The covers are a cache
+be repeated. A file that cannot be written (a full disk) stays as well, and
+the next launch tries again. Documents is not read again once a launch has
+written everything it could read. The covers are a cache
 and are fetched again; the old `covers` directory is left alone.
 
 The Debug-only diagnostics stay in Documents: `lab.log`, `ui-snapshot.png`

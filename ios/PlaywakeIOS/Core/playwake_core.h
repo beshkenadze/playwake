@@ -48,6 +48,9 @@ void pw_cloud_catalog(pw_emit callback);
 /// The positions in `names_json` (a JSON array of strings) that fuzzily
 /// match `query`, best first, as a JSON array; all of them for "".
 char *pw_library_search(const char *names_json, const char *query);
+/// The position in `names_json` (names in letter order) of the first name of
+/// the next (`direction` 1) or previous (-1) letter; `position` if none.
+size_t pw_library_letter_jump(const char *names_json, size_t position, int32_t direction);
 
 /// Reserves and provisions a stream. Emits `status`, then `ready` (with the
 /// STUN list and heartbeat interval), then `done`.
@@ -98,6 +101,29 @@ uint32_t pw_route_input(pw_route *route, pw_pad *pad, double now_ms);
 uint32_t pw_route_open(pw_route *route);
 uint32_t pw_route_close(pw_route *route, bool guide);
 
+/* Menus driven by a controller (core/src/menu.rs), the same as on SteamOS:
+ * the keys a pad's state gives, and where the selection goes. */
+enum {
+    PW_KEY_UP, PW_KEY_DOWN, PW_KEY_LEFT, PW_KEY_RIGHT, PW_KEY_ACCEPT, PW_KEY_BACK,
+    PW_KEY_QUIT, PW_KEY_SEARCH, PW_KEY_PREVIOUS_LETTER, PW_KEY_NEXT_LETTER,
+    PW_KEY_SETTINGS, PW_KEY_REFRESH, PW_KEY_PREVIOUS_TAB, PW_KEY_NEXT_TAB,
+};
+typedef struct pw_menu_pad pw_menu_pad;
+typedef struct {
+    uint32_t group;
+    uint32_t index;
+} pw_focus;
+pw_menu_pad *pw_menu_pad_new(void);
+void pw_menu_pad_free(pw_menu_pad *keys);
+/* The next state only primes: a button still held presses nothing. */
+void pw_menu_pad_reset(pw_menu_pad *keys);
+/* Writes the PW_KEY_* codes `pad` gives into `out` (at most `capacity`) and
+ * returns how many; a held direction repeats. Call it every input tick. */
+size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uint8_t *out, size_t capacity);
+/* Moves `focus` for `key` over `groups` groups shown top to bottom,
+ * `counts[i]` items in rows of `columns[i]`. */
+void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
+
 /* PCs with Sunshine (GameStream), from the same core as on SteamOS. */
 
 /// Emits `pcs` with the PCs (`state`: paired, unpaired or offline) and the
@@ -116,8 +142,6 @@ void pw_pc_pair(pw_emit callback, const char *address);
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
-/// One Opus packet, 48 kHz stereo, 5 ms. Valid for the call only.
-typedef void (*pw_pc_audio)(const uint8_t *data, size_t length);
 /// The size and rate of a PC stream.
 typedef struct {
     uint32_t width;
@@ -135,9 +159,55 @@ pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t scr
 /// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
 /// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `pcEnded`
 /// has `other` (`app`, `name`) when the PC runs another app that the start
-/// may not end. `video` and `audio` are called on the stream's own thread.
+/// may not end. `video` is called on the stream's own thread. The speaker
+/// takes the sound with `pw_pc_sound`.
 uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uint32_t height, uint32_t fps,
-                  uint32_t bitrate_kbps, bool hdr, uint32_t end_other, pw_pc_video video, pw_pc_audio audio);
+                  uint32_t bitrate_kbps, bool hdr, uint32_t end_other, pw_pc_video video);
+/// Writes the next 5 ms of the PC stream's sound into `buffer`: returns the
+/// length of an Opus packet (48 kHz stereo) to decode and play, 0 when the
+/// decoder conceals a lost packet (decode no data), or -1 for 5 ms of silence
+/// (also without a stream). Call it each time the speaker has room for 5 ms
+/// more, from one thread: the speaker's clock paces the sound.
+int32_t pw_pc_sound(uint8_t *buffer, size_t capacity);
+/// One stream's numbers, for a PC stream and an Xbox stream alike
+/// (`gamestream::StreamStats`). Counts run from the start of the stream; a
+/// time below zero is not known for the stream.
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    float received_fps;      /* frames that arrived whole */
+    float decoded_fps;
+    float shown_fps;
+    float bitrate_mbps;
+    float loss_percent;      /* packets lost over the last second */
+    float jitter_ms;
+    float rtt_ms;
+    float host_ms;           /* host: capture to send */
+    float client_ms;         /* client: arrival to the screen */
+    float audio_buffer_ms;   /* sound waiting to play */
+    uint32_t network;        /* 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular */
+    uint64_t packets;
+    uint64_t packets_lost;
+    uint64_t packets_recovered;
+    uint64_t frames_lost;
+    uint64_t audio_late;
+    uint64_t audio_concealed;
+    uint64_t audio_skipped;
+} pw_stream_stats;
+/// The size of `pw_stream_stats` in the core, to check this header against.
+size_t pw_stream_stats_size(void);
+/// Fills `out` with each field's number, counting from 1 in order: for the
+/// app's tests, to check this header against the core field by field.
+void pw_stream_stats_probe(pw_stream_stats *out);
+/// The statistics overlay's pills for `stats`, as a JSON array of strings.
+/// Free with `pw_free_string`.
+char *pw_stats_pills(const pw_stream_stats *stats);
+/// One log line: what changed from `before` to `now`, and the numbers now.
+/// Free with `pw_free_string`.
+char *pw_stats_log(const pw_stream_stats *now, const pw_stream_stats *before);
+/// Fills `out` with the PC stream's numbers now; `decoded` and `shown` are the
+/// frames the player decoded and showed so far. False without a stream.
+bool pw_pc_stats(uint64_t decoded, uint64_t shown, pw_stream_stats *out);
 /// Sends a routed pad state (after `pw_route_input`) to the PC stream.
 void pw_pc_gamepad(const pw_pad *pad);
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its

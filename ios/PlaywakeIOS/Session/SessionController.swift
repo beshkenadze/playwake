@@ -83,8 +83,12 @@ final class SessionController: ObservableObject {
     @Published private(set) var status = ""
     /// What the PCs are doing or why they failed, for the PC section.
     @Published private(set) var pcStatus = ""
-    @Published private(set) var streaming = false
+    @Published private(set) var streaming = false {
+        didSet { Gamepad.monitorBackground(streaming) }
+    }
     @Published private(set) var stats = LabStats()
+    /// What the statistics overlay shows, the same for a PC and an Xbox stream.
+    @Published private(set) var overlay = StatsOverlay()
     @Published var target: Target = .home
     @Published var section: Section = .consoles
     @Published var height: UInt32 = 720 {
@@ -107,6 +111,7 @@ final class SessionController: ObservableObject {
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
+    private var pcStatsTask: Task<Void, Never>?
     private let autoStream = ProcessInfo.processInfo.arguments.contains("-autostream")
     private var autoStarted = false
     private var rtc: XboxRTC?
@@ -116,6 +121,8 @@ final class SessionController: ObservableObject {
     private var restoreAsked = false
     private var lastTarget: StreamTarget?
     private var fixture = false
+    /// A fixture's PCs stay: the network's do not replace them.
+    private var fixturePcs = false
     private var pairedPc = false
     /// `pcStatus` says a PC added by its address is looked for.
     private var addingPc = false
@@ -196,6 +203,12 @@ final class SessionController: ObservableObject {
         }
     }
 
+    /// The console `id` as it is now, if it can be started: a console that
+    /// went offline cannot, one that came on can.
+    nonisolated static func playable(_ consoles: [XboxConsole], id: String) -> XboxConsole? {
+        consoles.first { $0.id == id && ConsolePower($0.power) != .offline }
+    }
+
     /// The section home opens on: the PCs without a Microsoft account.
     nonisolated static func startSection(account: Account, asked: Section?) -> Section {
         asked ?? (account == .signedIn ? .consoles : .pcs)
@@ -255,7 +268,32 @@ final class SessionController: ObservableObject {
         let panel = PcStream.panel(screen: PcStream.screen)
         // A refused start says why in `pcError`; leave the connecting screen.
         if !player.start(game: game.id, width: panel.width, height: panel.height, fps: panel.fps,
-                         bitrateKbps: 20_000, endOther: endOther) { stop() }
+                         bitrateKbps: 20_000, endOther: endOther) { stop(); return }
+        pcStatsTask = Task { [weak self] in
+            var logged = pw_stream_stats()
+            var ticks = 0
+            await Self.repeating(every: .seconds(1)) {
+                guard let self else { return false }
+                guard let stats = self.pcPlayer?.stats() else { return true }
+                self.overlay = StatsOverlay(stats, core: self.core)
+                ticks += 1
+                // Every 5 s, so the log shows where the sound and the picture stumble.
+                if ticks % 5 == 0 {
+                    let speaker = self.pcPlayer?.speaker() ?? (starved: 0, fewestAheadMs: 0)
+                    LabLog.write("pc 5s: \(self.core.statsLog(stats, since: logged)) | speaker starved +\(speaker.starved) "
+                                 + String(format: "fewest %.1f ms ahead", speaker.fewestAheadMs))
+                    logged = stats
+                }
+                return true
+            }
+        }
+    }
+
+    /// Calls `tick` every `interval` while it returns true. A cancel during
+    /// the wait ends it before the next tick, so a stopped stream's task never
+    /// reads the next stream.
+    static func repeating(every interval: Duration, _ tick: () -> Bool) async {
+        while (try? await Task.sleep(for: interval)) != nil, !Task.isCancelled, tick() {}
     }
 
     /// The PC ends the other app and starts the game the user asked for.
@@ -347,6 +385,8 @@ final class SessionController: ObservableObject {
         rtc = nil
         pcPlayer?.stop()
         pcPlayer = nil
+        pcStatsTask?.cancel()
+        pcStatsTask = nil
         core.stop()
         streaming = false
         firstFrame = false
@@ -455,6 +495,7 @@ final class SessionController: ObservableObject {
         streamStart = .now()
         streamStartedAt = CFAbsoluteTimeGetCurrent()
         stats = LabStats()
+        overlay = StatsOverlay()
         self.status = status
         UIApplication.shared.isIdleTimerDisabled = true
     }
@@ -507,6 +548,9 @@ final class SessionController: ObservableObject {
                 account = .signedOut
             }
         case .pcs(let computers, let games):
+            #if DEBUG
+            if fixturePcs { return }
+            #endif
             pcs = computers
             pcGames = games
             pcLoading = false
@@ -552,6 +596,7 @@ final class SessionController: ObservableObject {
         rtc.onStats = { [weak self] stats in
             guard let self else { return }
             self.stats = stats
+            self.overlay = StatsOverlay(stats.streamStats, core: self.core)
             // The renderer outlives sessions, so its last frame must be from this one.
             if !self.firstFrame, stats.decodeFps > 0 || self.renderer.lastFrameAt > self.streamStartedAt {
                 self.firstFrame = true
@@ -617,7 +662,8 @@ final class SessionController: ObservableObject {
 
     /// `-uiFixture <state>`: fills the screens with sample data so every state
     /// can be checked without a console (welcome, signedout, signin, code,
-    /// consoles, cloud, settings, connecting, stream, menu; pcstream, a PC's).
+    /// consoles, cloud, settings, connecting, stream, menu; pcstream, a PC's;
+    /// pcpair and pin, PCs to pair).
     func loadFixture(_ name: String) {
         fixture = true
         consoles = [
@@ -628,7 +674,7 @@ final class SessionController: ObservableObject {
                  "Grounded", "Indiana Jones", "Microsoft Flight Simulator", "Gears 5", "Avowed",
                  "Doom: The Dark Ages", "Palworld"].sorted().enumerated().map { index, name in
             // Sample tiles without covers; the real fields come from the core.
-            CloudGame(id: "\(index)", name: name, cover: nil, letter: String(name.prefix(1)),
+            CloudGame(id: "\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)),
                       monogram: name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased(),
                       hue: Double(index * 47 % 360))
         }
@@ -650,7 +696,17 @@ final class SessionController: ObservableObject {
             device = DeviceCode(url: URL(string: "https://www.microsoft.com/link?otc=K7PMQ2XD"),
                                 code: "K7PM-Q2XD", prefilled: true)
         case "cloud": section = .cloud
-        case "settings": section = .settings
+        case "settings":
+            section = .settings
+            showStats = false
+        case "pcpair", "pin":
+            // More PCs to pair than fit across; `pin` asks for the PIN.
+            account = .signedOut
+            section = .pcs
+            fixturePcs = true
+            pcs = (1...6).map { PcComputer(id: "\($0)", name: "Living Room PC \($0)", address: "192.0.2.\($0)", state: .unpaired) }
+            pcLoading = false
+            if name == "pin" { pairing = Pairing(name: "Living Room PC 1", pin: "4721") }
         case "connecting", "stream", "menu", "pcstream":
             pcStream = name == "pcstream"
             streamTitle = pcStream ? "Gaming PC" : "Living Room"
@@ -662,14 +718,29 @@ final class SessionController: ObservableObject {
             stats.width = 1280
             stats.height = 720
             stats.decodeFps = 60
+            stats.renderFps = 60
             stats.rttMs = 3
             stats.network = "wifi"
             stats.decodeMs = 3.9
             stats.submitMs = 1.5
             stats.presentMs = 13.4
             stats.jitterBufferMs = 0.6
+            overlay = StatsOverlay(stats.streamStats, core: core)
         default: break
         }
     }
     #endif
+}
+
+/// The statistics overlay: its pills from the core, and whether frames show.
+struct StatsOverlay: Equatable {
+    var pills: [String] = []
+    var live = false
+
+    init() {}
+
+    init(_ stats: pw_stream_stats, core: PlaywakeCore) {
+        pills = core.statsPills(stats)
+        live = stats.shown_fps > 0 || stats.decoded_fps > 0
+    }
 }

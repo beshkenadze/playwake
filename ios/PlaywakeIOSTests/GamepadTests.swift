@@ -92,3 +92,44 @@ struct GamepadSelectionTests {
         return controller
     }
 }
+
+/// What the screens show: the physical pad in use, never the on-screen one.
+@MainActor
+struct GamepadStatusTests {
+    let physical = GCController.withExtendedGamepad()
+    let touch = GCController.withExtendedGamepad()
+    let gamepad: Gamepad
+
+    init() {
+        let touch = touch
+        gamepad = Gamepad(kind: { $0 === touch ? .touch : .physical })
+    }
+
+    @Test func noPadShowsNothing() {
+        #expect(gamepad.connected == nil)
+    }
+
+    /// A pad that connected before any screen looked still shows.
+    @Test func aPhysicalPadShowsWithAName() {
+        gamepad.adopt(physical)
+        #expect(gamepad.connected?.name == physical.vendorName ?? "Controller")
+    }
+
+    @Test func theOnScreenPadIsNotShown() {
+        gamepad.adopt(touch)
+        #expect(gamepad.connected == nil)
+    }
+
+    @Test func losingThePhysicalPadClearsItEvenWithTheOnScreenOneLeft() {
+        gamepad.adopt(touch)
+        gamepad.adopt(physical)
+        gamepad.disconnected(physical, remaining: [physical, touch])
+        #expect(gamepad.connected == nil)
+    }
+
+    @Test func theOnScreenPadArrivingKeepsThePhysicalOneShown() {
+        gamepad.adopt(physical)
+        gamepad.adopt(touch)
+        #expect(gamepad.connected != nil)
+    }
+}
