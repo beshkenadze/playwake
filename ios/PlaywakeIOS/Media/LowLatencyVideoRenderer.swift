@@ -27,7 +27,10 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     private let pending = FrameQueue<(sample: CMSampleBuffer, readyAt: CFTimeInterval)>()
     private var paced: Bool { !syncEnqueue && !dropOld }
     private var streamFpsValue = Double(pw_xbox_fps())
-    private var smoothest = pw_frame_pacing() == 1
+    private var smoothest = false
+    private var shownCount = 0
+    private var shownWindowStart = CACurrentMediaTime()
+    private var shownFps = 0.0
     private var lastNewFrameAt: CFTimeInterval = 0
     private var stallLogged = false
     private var formatDescription: CMVideoFormatDescription?
@@ -151,10 +154,12 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer setSize \(Int(size.width))x\(Int(size.height))")
     }
 
+    /// Frames a second that reached the screen; paced, the decoder's extra
+    /// frames do not count.
     func snapshotFPS() -> Double {
         lock.lock()
         defer { lock.unlock() }
-        return frameFps
+        return paced && targetLayer != nil ? shownFps : frameFps
     }
 
     func snapshotLatency() -> Double {
@@ -194,7 +199,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         pending.clear()
         lock.lock()
         streamFpsValue = fps
-        smoothest = pw_frame_pacing() == 1
+        smoothest = PlaywakeCore.shared.smoothestPacing
         lastNewFrameAt = 0
         stallLogged = false
         lock.unlock()
@@ -232,6 +237,12 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                 submitSum += submittedAt - frame.readyAt
                 submitCount += 1
                 enqueuedAt = submittedAt
+                shownCount += 1
+                if submittedAt - shownWindowStart >= 1 {
+                    shownFps = Double(shownCount) / (submittedAt - shownWindowStart)
+                    shownCount = 0
+                    shownWindowStart = submittedAt
+                }
                 lock.unlock()
             }
         }
@@ -251,6 +262,11 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                 LabLog.write(String(format: "display stall: no new frame for %.0f ms at %.0f fps", gapMs, streamFpsValue))
             }
             return
+        }
+        // A refresh the main thread missed shows as a long gap between frames.
+        let gapMs = lastNewFrameAt > 0 ? (enqueuedAt - lastNewFrameAt) * 1000 : 0
+        if !stallLogged, pw_is_stall(gapMs, streamFpsValue) == 1 {
+            stallCount += 1
         }
         lastNewFrameAt = enqueuedAt
         stallLogged = false
@@ -444,7 +460,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                         attachmentMode: kCMAttachmentMode_ShouldPropagate)
 
         if paced {
-            pending.push((sampleBuffer, entryTime))
+            pending.push((sampleBuffer, entryTime), at: entryTime)
             if now - lastLog > 5 {
                 lastLog = now
                 lock.lock()

@@ -13,7 +13,7 @@ struct FrameQueueTests {
     @Test func theLowestLatencyShowsTheNewestFrame() {
         let queue = FrameQueue<CVPixelBuffer>(limit: 3)
         let frames = (0..<3).map { _ in buffer() }
-        frames.forEach(queue.push)
+        frames.forEach { queue.push($0) }
         #expect(queue.take(smoothest: false, streamFps: 60, displayHz: 60) === frames[2])
         #expect(queue.take(smoothest: false, streamFps: 60, displayHz: 60) == nil)
         #expect(queue.snapshotLost() == 2)
@@ -22,26 +22,28 @@ struct FrameQueueTests {
     @Test func smoothestKeepsOneFrameBack() {
         let queue = FrameQueue<CVPixelBuffer>(limit: 3)
         let first = buffer(), second = buffer()
-        queue.push(first)
-        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60) == nil)
-        queue.push(second)
-        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60) === first)
+        queue.push(first, at: 1.000)
+        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60, now: 1.005) == nil)
+        queue.push(second, at: 1.010)
+        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60, now: 1.012) === first)
         #expect(queue.count == 1)
+        // No newer frame within a frame interval: the reserve goes out.
+        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60, now: 1.030) === second)
     }
 
     @Test func aFastStreamOnASlowScreenLosesTheExtraFrames() {
         let queue = FrameQueue<CVPixelBuffer>(limit: 3)
         let frames = (0..<2).map { _ in buffer() }
-        frames.forEach(queue.push)
+        frames.forEach { queue.push($0) }
         #expect(queue.take(smoothest: true, streamFps: 120, displayHz: 60) === frames[1])
         #expect(queue.snapshotLost() == 1)
     }
 
     @Test func aFullQueueLosesItsOldestAndClearEmptiesIt() {
         let queue = FrameQueue<Int>(limit: 2)
-        (1...3).forEach(queue.push)
+        for frame in 1...3 { queue.push(frame, at: 1.0) }
         #expect(queue.snapshotLost() == 1)
-        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60) == 2)
+        #expect(queue.take(smoothest: true, streamFps: 60, displayHz: 60, now: 1.001) == 2)
         queue.clear()
         #expect(queue.count == 0)
     }

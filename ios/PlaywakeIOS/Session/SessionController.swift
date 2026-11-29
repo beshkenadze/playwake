@@ -105,7 +105,7 @@ final class SessionController: ObservableObject {
     @Published var playoutMs: Int
     @Published var vsyncOn: Bool
     /// The core's shared preference; a change applies to the next stream.
-    @Published var smoothestPacing = pw_frame_pacing() == 1
+    @Published var smoothestPacing = PlaywakeCore.shared.smoothestPacing
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -299,8 +299,8 @@ final class SessionController: ObservableObject {
 
     /// Applies live: CAMetalLayer.displaySyncEnabled can change mid-stream.
     func setSmoothestPacing(_ on: Bool) {
-        _ = pw_set_frame_pacing(on ? 1 : 0)
-        smoothestPacing = pw_frame_pacing() == 1
+        core.smoothestPacing = on
+        smoothestPacing = core.smoothestPacing
     }
 
     func setVsync(_ on: Bool) {

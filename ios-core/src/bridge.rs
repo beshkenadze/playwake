@@ -480,13 +480,13 @@ pub extern "C" fn pw_set_frame_pacing(smoothest: i32) -> i32 {
     session_store::save_preferences(prefs).map_or(-1, |()| 0)
 }
 
-/// A refresh with `queued` frames waiting: writes how many old ones to drop
+/// A refresh with `queued` frames waiting, the oldest for `waited_ms`: writes how many old ones to drop
 /// and returns 1 when the next one is shown.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_pacing_tick(queued: u32, smoothest: i32, stream_fps: f64, display_hz: f64,
-                                        drop: *mut u32) -> i32 {
+                                        waited_ms: f64, drop: *mut u32) -> i32 {
     let pacing = if smoothest != 0 { pacing::FramePacing::Smoothest } else { pacing::FramePacing::LowestLatency };
-    let tick = pacing::tick(queued as usize, pacing, stream_fps, display_hz);
+    let tick = pacing::tick(queued as usize, pacing, stream_fps, display_hz, waited_ms);
     if !drop.is_null() { unsafe { *drop = tick.drop as u32 }; }
     tick.show as i32
 }

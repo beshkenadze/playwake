@@ -242,6 +242,13 @@ final class PlaywakeCore {
 
     // MARK: - Media helpers
 
+    /// Smoothest video rather than the lowest latency: the preference all
+    /// clients share.
+    var smoothestPacing: Bool {
+        get { pw_frame_pacing() == 1 }
+        set { _ = pw_set_frame_pacing(newValue ? 1 : 0) }
+    }
+
     /// The data channels of an Xbox stream, in the order to create them.
     func xboxChannels() -> [(label: String, proto: String)] {
         guard let raw = pw_xbox_channels() else { return [] }
