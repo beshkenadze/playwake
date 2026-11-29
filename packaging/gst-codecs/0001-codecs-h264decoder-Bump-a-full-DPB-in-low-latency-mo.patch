@@ -11,22 +11,21 @@ a stream without reordering signals through max_dec_frame_buffering 1 and
 num_reorder_frames 0, the DPB is full after every picture, so every picture
 is output only when the next one is decoded: one frame of extra latency.
 
-Check for a full DPB after the rules that are safe by the specification
-(POC type 2, consecutive non-reference pictures, num_reorder_frames), so
-they also apply to a full DPB. The heuristic rules still need a free frame
-buffer.
+Check for a full DPB after the two rules that follow from the bitstream,
+POC type 2 and num_reorder_frames, so they also apply to a full DPB. The
+other low-latency rules still need a free frame buffer.
 ---
- .../gst-libs/gst/codecs/gsth264picture.c      |  10 +-
- .../tests/check/libs/h264picture.c            | 119 ++++++++++++++++++
+ .../gst-libs/gst/codecs/gsth264picture.c      |  31 ++--
+ .../tests/check/libs/h264picture.c            | 156 ++++++++++++++++++
  .../gst-plugins-bad/tests/check/meson.build   |   1 +
- 3 files changed, 126 insertions(+), 4 deletions(-)
+ 3 files changed, 174 insertions(+), 14 deletions(-)
  create mode 100644 subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
 
 diff --git a/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c b/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
-index b49bfcd..793ab7e 100644
+index b49bfcd..97e09db 100644
 --- a/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
 +++ b/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
-@@ -722,10 +722,6 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
+@@ -722,26 +722,12 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
      if (gst_h264_dpb_get_interlaced (dpb))
        goto normal_bump;
  
@@ -37,25 +36,52 @@ index b49bfcd..793ab7e 100644
      /* In case of POC type 2, decoding order is equal to output order */
      if (picture->pic_order_cnt_type == 2) {
        GST_TRACE ("POC type == 2, bumping");
-@@ -763,6 +759,12 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
+       return TRUE;
+     }
+ 
+-    /* 7.4.1.2.2: The values of picture order count for the coded pictures
+-       in consecutive access units in decoding order containing non-reference
+-       pictures shall be non-decreasing. Safe. */
+-    if (dpb->last_output_non_ref && !is_ref_picture) {
+-      g_assert (dpb->last_output_poc < G_MAXINT32);
+-      GST_TRACE ("Continuous non-reference frame poc: %d -> %d,"
+-          " bumping for low-latency.", dpb->last_output_poc, lowest_poc);
+-      return TRUE;
+-    }
+-
+     /* num_reorder_frames indicates the maximum number of frames, that
+        precede any frame in the coded video sequence in decoding order
+        and follow it in output order. Safe. */
+@@ -763,6 +749,23 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
        }
      }
  
-+    /* Equal to normal bump. The safe rules above also apply to a full DPB:
-+       after the current picture is stored, the normal rules never bump, and
-+       with a DPB of one frame every picture would wait for the next one. */
++    /* Equal to normal bump. The two rules above follow from the bitstream,
++       so they also apply to a full DPB: after the current picture is stored
++       the normal rules never bump, and with a DPB of one frame every picture
++       would wait for the next one. */
 +    if (!gst_h264_dpb_has_empty_frame_buffer (dpb))
 +      goto normal_bump;
++
++    /* 7.4.1.2.2: The values of picture order count for the coded pictures
++       in consecutive access units in decoding order containing non-reference
++       pictures shall be non-decreasing. Safe. */
++    if (dpb->last_output_non_ref && !is_ref_picture) {
++      g_assert (dpb->last_output_poc < G_MAXINT32);
++      GST_TRACE ("Continuous non-reference frame poc: %d -> %d,"
++          " bumping for low-latency.", dpb->last_output_poc, lowest_poc);
++      return TRUE;
++    }
 +
      /* Bump leading picture with the negative POC if already found positive
         POC. It's even impossible to insert another negative POC after the
         positive POCs. Almost safe. */
 diff --git a/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c b/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
 new file mode 100644
-index 0000000..a59221a
+index 0000000..afc5291
 --- /dev/null
 +++ b/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
-@@ -0,0 +1,119 @@
+@@ -0,0 +1,156 @@
 +/* GStreamer
 + *
 + * This library is free software; you can redistribute it and/or
@@ -78,15 +104,23 @@ index 0000000..a59221a
 +#include <gst/codecs/gsth264picture.h>
 +
 +static GstH264Picture *
-+new_reference_frame (gint poc)
++new_frame (gint poc, gboolean reference)
 +{
 +  GstH264Picture *picture = gst_h264_picture_new ();
 +
 +  picture->pic_order_cnt = poc;
-+  picture->ref = GST_H264_PICTURE_REF_SHORT_TERM;
-+  picture->ref_pic = TRUE;
++  if (reference) {
++    picture->ref = GST_H264_PICTURE_REF_SHORT_TERM;
++    picture->ref_pic = TRUE;
++  }
 +
 +  return picture;
++}
++
++static GstH264Picture *
++new_reference_frame (gint poc)
++{
++  return new_frame (poc, TRUE);
 +}
 +
 +/* A stream without reordering whose VUI says max_dec_frame_buffering 1 and
@@ -161,6 +195,34 @@ index 0000000..a59221a
 +
 +GST_END_TEST;
 +
++/* Decoding order P 8, b 1, b 5, B 2 (reference) in a DPB of two frames
++ * that reorders two: once b 1 is out and P 8 and b 5 fill the DPB, b 5 must
++ * wait for B 2, although the last output picture was a non-reference one. */
++GST_START_TEST (test_h264_dpb_full_dpb_waits_after_non_reference)
++{
++  GstH264Dpb *dpb = gst_h264_dpb_new ();
++  GstH264Picture *out;
++
++  gst_h264_dpb_set_max_num_frames (dpb, 2);
++  gst_h264_dpb_set_max_num_reorder_frames (dpb, 2);
++
++  gst_h264_dpb_add (dpb, new_frame (8, TRUE));
++  gst_h264_dpb_add (dpb, new_frame (1, FALSE));
++  out = gst_h264_dpb_bump (dpb, FALSE);
++  fail_unless (out != NULL);
++  fail_unless_equals_int (out->pic_order_cnt, 1);
++  gst_h264_picture_unref (out);
++
++  gst_h264_dpb_add (dpb, new_frame (5, FALSE));
++  fail_if (gst_h264_dpb_has_empty_frame_buffer (dpb));
++  fail_if (gst_h264_dpb_needs_bump (dpb, NULL,
++          GST_H264_DPB_BUMP_LOW_LATENCY));
++
++  gst_h264_dpb_free (dpb);
++}
++
++GST_END_TEST;
++
 +static Suite *
 +h264picture_suite (void)
 +{
@@ -170,6 +232,7 @@ index 0000000..a59221a
 +  suite_add_tcase (s, tc_chain);
 +  tcase_add_test (tc_chain, test_h264_dpb_low_latency_bump_full_dpb);
 +  tcase_add_test (tc_chain, test_h264_dpb_full_dpb_keeps_reorder);
++  tcase_add_test (tc_chain, test_h264_dpb_full_dpb_waits_after_non_reference);
 +
 +  return s;
 +}
