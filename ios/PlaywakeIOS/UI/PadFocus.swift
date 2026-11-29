@@ -39,6 +39,12 @@ extension View {
         modifier(PadScroll(axis: axis))
     }
 
+    /// Shows all of this view, `id`, when the controller selects one of the
+    /// items `ids` inside it: a row with its buttons.
+    func padArea(_ id: String, for ids: [String]) -> some View {
+        modifier(PadArea(id: id, ids: ids))
+    }
+
     /// A system alert or sheet the controller answers: A runs `accept` and
     /// closes it, B closes it (nothing for a nil `cancel`).
     func padDialog(_ id: String, isPresented: Binding<Bool>, accept: (() -> Void)?,
@@ -107,19 +113,47 @@ private struct PadFocus: ViewModifier {
         .accessibilityAddTraits(focused ? .isSelected : [])
         .background {
             GeometryReader { geometry in
-                Color.clear.preference(key: PadFrameKey.self, value: focused ? [id: geometry.frame(in: .global)] : [:])
+                Color.clear.preference(key: PadFrameKey.self,
+                                       value: focused ? [id: PadTarget(frame: geometry.frame(in: .global), view: id)] : [:])
             }
             .accessibilityHidden(true)
         }
     }
 }
 
+private struct PadArea: ViewModifier {
+    @ObservedObject private var navigator = PadNavigator.shared
+    let id: String
+    let ids: [String]
+
+    func body(content: Content) -> some View {
+        content
+            .id(id)
+            .background {
+                GeometryReader { geometry in
+                    let selected = navigator.focused.flatMap { ids.contains($0) ? $0 : nil }
+                    Color.clear.preference(key: PadFrameKey.self, value: selected.map {
+                        [$0: PadTarget(frame: geometry.frame(in: .global), view: id)]
+                    } ?? [:])
+                }
+                .accessibilityHidden(true)
+            }
+    }
+}
+
+/// What to show for a selection: its frame on screen and the view to scroll to.
+private struct PadTarget: Equatable {
+    let frame: CGRect
+    let view: String
+}
+
 /// Where the selected item is on screen, for the scroll view around it.
 private struct PadFrameKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
+    static var defaultValue: [String: PadTarget] = [:]
 
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { $1 }
+    /// An item inside an area reports both: the area, the larger, is shown.
+    static func reduce(value: inout [String: PadTarget], nextValue: () -> [String: PadTarget]) {
+        value.merge(nextValue()) { $0.frame.height * $0.frame.width >= $1.frame.height * $1.frame.width ? $0 : $1 }
     }
 }
 
@@ -154,6 +188,8 @@ private struct PadScroll: ViewModifier {
     /// The scroll view's frame, which is what the bars leave: its content
     /// runs on under them.
     @State private var visible: CGRect = .zero
+    /// The view shown for the selection: its item, or the area around it
+    /// once that reports its frame.
     @State private var shown: String?
 
     func body(content: Content) -> some View {
@@ -165,9 +201,9 @@ private struct PadScroll: ViewModifier {
                     shown = nil
                 }
                 .onPreferenceChange(PadFrameKey.self) { frames in
-                    guard let id = navigator.focused, id != shown, let frame = frames[id] else { return }
-                    shown = id
-                    reveal(id, frame, proxy)
+                    guard let id = navigator.focused, let target = frames[id], target.view != shown else { return }
+                    shown = target.view
+                    reveal(target.view, target.frame, proxy)
                 }
                 .onChange(of: navigator.focused, initial: true) { _, id in
                     shown = nil
@@ -175,7 +211,7 @@ private struct PadScroll: ViewModifier {
                     // bring it near, and its frame then places it exactly.
                     guard let id else { return }
                     DispatchQueue.main.async {
-                        if navigator.focused == id, shown != id { proxy.scrollTo(id) }
+                        if navigator.focused == id, shown == nil { proxy.scrollTo(id) }
                     }
                 }
         }

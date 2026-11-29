@@ -91,32 +91,64 @@ final class PadNavigationUITests: XCTestCase {
     /// the shelf, Up from the shelf to the PCs to pair above it.
     @MainActor
     func testTheRunningGameHasAShelfAboveAllTheGames() {
+        walkShelf(sideways: false, shots: "shelf-portrait")
+    }
+
+    /// The same sideways.
+    @MainActor
+    func testTheRunningGameHasAShelfAboveAllTheGamesSideways() {
+        walkShelf(sideways: true, shots: "shelf-landscape")
+    }
+
+    @MainActor
+    private func walkShelf(sideways: Bool, shots: String, file: StaticString = #filePath, line: UInt = #line) {
         let app = XCUIApplication()
-        app.launchArguments = ["-uiFixture", "pclibrary", "-padKeys"]
+        app.launchArguments = ["-uiFixture", "pclibrary", "-padKeys"] + (sideways ? ["-uiLandscape"] : [])
         app.launch()
-        XCTAssertTrue(app.staticTexts["Running on PC"].waitForExistence(timeout: 20), "no shelf for the running game")
-        XCTAssertTrue(app.staticTexts["All games"].exists)
-        XCTAssertTrue(app.staticTexts["● Running"].exists)
+        XCTAssertTrue(app.staticTexts["Running on PC"].waitForExistence(timeout: 20), "no shelf for the running game",
+                      file: file, line: line)
+        XCTAssertTrue(app.staticTexts["All games"].exists, file: file, line: line)
+        XCTAssertTrue(app.staticTexts["● Running"].exists, file: file, line: line)
         // The first two by name; the running one would come first.
-        XCTAssertTrue(tile("Ash Garden", in: app).exists)
-        XCTAssertFalse(tile("Amber Coast", in: app).exists, "the running game is also among all the games")
+        XCTAssertTrue(tile("Ash Garden", in: app).exists, file: file, line: line)
+        XCTAssertFalse(tile("Amber Coast", in: app).exists, "the running game is also among all the games",
+                       file: file, line: line)
         let pair = app.buttons["Pair Living Room PC"], resume = app.buttons["Resume"], quit = app.buttons["Quit"]
         // The first press that arrives shows the selection on the first item.
         for _ in 0..<3 where !pair.isSelected {
             app.typeKey(.downArrow, modifierFlags: [.control, .option])
             _ = waitFor("isSelected == true", pair, timeout: 2)
         }
-        XCTAssertTrue(pair.isSelected, "the selection did not start on the PC to pair")
+        XCTAssertTrue(pair.isSelected, "the selection did not start on the PC to pair", file: file, line: line)
         let steps: [(XCUIKeyboardKey, XCUIElement, String)] = [
             (.downArrow, resume, "Down from the PCs did not reach the shelf"),
             (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games"),
             (.upArrow, resume, "Up from the first row did not reach the shelf"),
             (.rightArrow, quit, "Right on the shelf did not reach Quit"),
             (.upArrow, pair, "Up from the shelf did not reach the PCs above it"),
+            (.downArrow, resume, "Down from the PCs did not reach the shelf again"),
+            (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games again"),
+            (.rightArrow, tile("Basalt Run", in: app), "Right in the first row did not reach the second game"),
+            // The shelf keeps the column: from the second column, Up reaches Quit, which still asks first.
+            (.upArrow, quit, "Up from the second column did not reach Quit"),
         ]
-        for (key, element, failure) in steps {
+        let cover = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'shelfCover:'")).firstMatch
+        for (index, (key, element, failure)) in steps.enumerated() {
             app.typeKey(key, modifierFlags: [.control, .option])
-            XCTAssertTrue(waitFor("isSelected == true", element, timeout: 5), failure)
+            XCTAssertTrue(waitFor("isSelected == true", element, timeout: 5), failure, file: file, line: line)
+            if element == resume || element == quit {
+                // The whole running game shows with its buttons, between the bars.
+                _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.6)
+                let top = app.navigationBars.firstMatch.frame.maxY, bottom = app.tabBars.firstMatch.frame.minY
+                XCTAssertGreaterThanOrEqual(cover.frame.minY, top, "step \(index): the shelf's cover is under the navigation bar",
+                                            file: file, line: line)
+                XCTAssertLessThanOrEqual(cover.frame.maxY, bottom, "step \(index): the shelf's cover is under the tab bar",
+                                         file: file, line: line)
+            }
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "\(shots)-\(index)-\(element.label)"
+            shot.lifetime = .keepAlways
+            add(shot)
         }
     }
 
@@ -166,6 +198,18 @@ final class PadNavigationUITests: XCTestCase {
     @MainActor
     func testEveryRowOfTheLibraryIsWholeBetweenTheBarsSideways() {
         walk("library", steps: 6, sideways: true, rows: 3, shots: "library-landscape")
+    }
+
+    /// The PC's library, below its PCs to pair and the running game's shelf.
+    @MainActor
+    func testEveryRowOfThePcLibraryIsWholeBetweenTheBars() {
+        walk("pclibrary", steps: 9, rows: 6, shots: "pc-portrait")
+    }
+
+    /// The same sideways.
+    @MainActor
+    func testEveryRowOfThePcLibraryIsWholeBetweenTheBarsSideways() {
+        walk("pclibrary", steps: 6, sideways: true, rows: 4, shots: "pc-landscape")
     }
 
     /// The consoles sideways.
