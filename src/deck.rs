@@ -768,7 +768,8 @@ fn action(
         .cursor_pointer()
         .rounded(px(12. * unit))
         .child(child)
-        .hover(|style| style.border_color(rgb(accent)))
+        // No hover frame: on a Deck the pointer stays where the last touch was,
+        // and its frame beside the focus's showed two selections.
         .on_click(cx.listener(move |view, _, win, cx| {
             view.activate(command, 1, win, cx);
             cx.notify();
