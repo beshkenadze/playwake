@@ -490,9 +490,12 @@ final class SessionController: ObservableObject {
     }
 
     func stop() {
-        // Leaving the stream leaves a waiting try too.
-        retryTask?.cancel()
-        retryTask = nil
+        // Leaving the stream leaves a waiting try too, and its status.
+        if let waiting = retryTask {
+            waiting.cancel()
+            retryTask = nil
+            pcStatus = ""
+        }
         rtc?.stop()
         rtc = nil
         pcPlayer?.stop()
