@@ -536,9 +536,12 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
             ),
             Row::new(
                 t.t("Битрейт", "Bitrate"),
-                t.t("Выше — чётче картинка, но нужен быстрый Wi-Fi · со следующего подключения",
-                    "Higher is sharper but needs fast Wi-Fi · applies on reconnect"),
-                format!("‹  {} {}  ›", p.pc_bitrate_mbps, t.t("Мбит/с", "Mbps")),
+                t.t("Авто — по размеру и частоте потока, как в Moonlight. Выше — чётче картинка, но нужен быстрый Wi-Fi · со следующего подключения",
+                    "Auto follows the stream's size and rate, as Moonlight does. Higher is sharper but needs fast Wi-Fi · applies on reconnect"),
+                if p.pc_bitrate_mbps == 0 {
+                    let panel = crate::pc::Panel::of(crate::device::current()).scaled_to(p.pc_stream_height);
+                    format!("‹  {} · {} {}  ›", t.t("Авто", "Auto"), crate::pc::bitrate_kbps(panel, 0) / 1000, t.t("Мбит/с", "Mbps"))
+                } else { format!("‹  {} {}  ›", p.pc_bitrate_mbps, t.t("Мбит/с", "Mbps")) },
                 Some(PcBitrate),
             ),
             Row::new(

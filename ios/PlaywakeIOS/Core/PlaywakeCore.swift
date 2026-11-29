@@ -87,6 +87,9 @@ enum CoreEvent {
     case pcPin(pin: String, name: String)
     case pcPaired(name: String)
     case pcStreaming(session: UInt64, hevc: Bool, hdr: Bool)
+    /// Whether the host sends HDR now, with its display's metadata, if any,
+    /// in the bytes VideoToolbox takes.
+    case pcHdr(session: UInt64, hdr: Bool, mastering: Data?, light: Data?)
     /// `other`: the PC runs this app, and the start may not end it.
     case pcEnded(session: UInt64, error: String?, other: PcOtherApp?)
     case pcError(String)
@@ -178,9 +181,10 @@ final class PlaywakeCore {
 
     /// The stream's session, or 0 when it could not start. `endOther`: the
     /// app the user agreed to end (`PcOtherApp.app`), or 0.
-    func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  endOther: UInt32, video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video, audio)
+    func streamPc(game id: String, options: pw_pc_options, endOther: UInt32, video: pw_pc_video,
+                  audio: pw_pc_audio) -> UInt64 {
+        var options = options
+        return pw_pc_stream(trampoline, id, &options, endOther, video, audio)
     }
 
     /// The positions of `names` that match `query`, best first.
@@ -319,6 +323,10 @@ final class PlaywakeCore {
         case "pcStreaming":
             event = .pcStreaming(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
                                  hevc: object["hevc"] as? Bool ?? false, hdr: object["hdr"] as? Bool ?? false)
+        case "pcHdr":
+            let bytes = { (key: String) in (object[key] as? [NSNumber]).map { Data($0.map(\.uint8Value)) } }
+            event = .pcHdr(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
+                           hdr: object["hdr"] as? Bool ?? false, mastering: bytes("mastering"), light: bytes("light"))
         case "pcEnded":
             event = .pcEnded(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
                              error: object["error"] as? String,

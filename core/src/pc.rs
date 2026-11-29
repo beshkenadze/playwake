@@ -79,6 +79,8 @@ pub struct Game {
     pub running: bool,
     /// The PC can encode HDR.
     hdr: bool,
+    /// The PC can encode HEVC.
+    hevc: bool,
     /// The other app the user agreed to end if its PC still runs it.
     end_other: Option<u32>,
 }
@@ -141,16 +143,17 @@ impl Panel {
     /// The stream the user set for this screen: `height` pixels high (720,
     /// 1080 or 1440) in its shape, else the screen's own height (Auto); at
     /// `fps` (60 or 120), else the screen's rate, never faster than the
-    /// screen shows. The width is a multiple of 8 and at most 4096, the H.264
-    /// limit, and the height even, as video encoders want. A screen of
-    /// unknown size counts as 1080p at 60.
-    pub fn chosen(self, height: u32, fps: u32) -> Self {
+    /// screen shows. The width is a multiple of 8 and at most what encoders
+    /// of `codec` take: 4096 for H.264, 8192 for HEVC. The height is even,
+    /// as video encoders want. A screen of unknown size counts as 1080p at 60.
+    pub fn chosen(self, height: u32, fps: u32, codec: Codec) -> Self {
         let screen = Self {
             fps: if self.fps == 0 { 60 } else { self.fps },
             ..if self.height == 0 { Self { width: 1920, height: 1080, fps: 60 } } else { self }
         };
         let height = if [720, 1080, 1440].contains(&height) { height } else { screen.height };
-        let widest = (4096 * screen.height as u64 / screen.width as u64) as u32;
+        let widest = if codec == Codec::H264 { 4096 } else { 8192 };
+        let widest = (widest * screen.height as u64 / screen.width as u64) as u32;
         let height = height.min(widest) & !1;
         let fps = if [60, 120].contains(&fps) { fps.min(screen.fps) } else { screen.fps };
         Self { width: screen.width_at(height), height, fps }
@@ -199,6 +202,11 @@ impl Game {
         Self { end_other: None, ..self }
     }
 
+    /// The stream for `options` from the game's PC, see `mode`.
+    pub fn mode(&self, options: &Options) -> Mode {
+        mode(options, self.hevc, self.hdr)
+    }
+
     /// What a player needs to start this stream; with HDR if the user wants
     /// it and the PC can encode it.
     pub fn start(&self, panel: Panel, hdr: bool) -> StreamRequest {
@@ -206,7 +214,7 @@ impl Game {
         StreamRequest {
             address: self.pc.address.clone(), certificate: self.pc.certificate.clone(),
             client_key: saved.key, client_certificate: saved.certificate,
-            app: self.app, fps: panel.fps, end_other: self.end_other, hdr: hdr && self.hdr,
+            app: self.app, fps: panel.fps, end_other: self.end_other, hdr: hdr && self.hdr, hevc: self.hevc,
             // Only a smaller stream is left to SteamOS to scale up.
             scaled: panel.height < Panel::of(crate::device::current()).height,
         }
@@ -230,21 +238,124 @@ pub struct StreamRequest {
     /// The user wants HDR and the PC can encode it.
     #[serde(default)]
     pub hdr: bool,
+    /// The PC can encode HEVC.
+    #[serde(default)]
+    pub hevc: bool,
     /// The stream is smaller than the screen and SteamOS scales it up.
     #[serde(default)]
     pub scaled: bool,
 }
 
-/// The codec of a PC stream and whether it asks for HDR. HDR needs 10-bit
-/// HEVC; an SDR stream is H.264. `forced` names the codec of an SDR stream
-/// instead. `hdr`: the request wants HDR and the player can show it.
-pub fn video_format(forced: Option<&str>, hdr: bool) -> (Codec, bool) {
+/// The codec of a PC stream and whether it asks for HDR. HEVC where the
+/// player decodes it in hardware and the PC encodes it (`hevc`), H.264
+/// otherwise; HDR needs 10-bit HEVC. `forced` names the codec of an SDR
+/// stream instead. `hdr`: the request wants HDR and the player can show it.
+pub fn video_format(forced: Option<&str>, hevc: bool, hdr: bool) -> (Codec, bool) {
     match forced {
         Some("hevc") => (Codec::Hevc, false),
         Some("h264") => (Codec::H264, false),
-        _ if hdr => (Codec::Hevc, true),
+        _ if hevc => (Codec::Hevc, hdr),
         _ => (Codec::H264, false),
     }
+}
+
+impl StreamRequest {
+    /// The codec and HDR mode for a player that decodes HEVC in hardware if
+    /// `hevc` and shows HDR if `hdr`; see `video_format`.
+    pub fn video_format(&self, forced: Option<&str>, hevc: bool, hdr: bool) -> (Codec, bool) {
+        video_format(forced, hevc && self.hevc, hdr && self.hdr)
+    }
+}
+
+/// What a player shows and what its user set for PC streams.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Options {
+    /// The screen, see `Panel::screen`.
+    pub screen: Panel,
+    /// The player decodes HEVC, 10-bit too, in hardware.
+    pub hevc: bool,
+    /// The screen shows HDR.
+    pub hdr_screen: bool,
+    /// The height and rate, see `Panel::chosen`, and the bitrate in Mbit/s,
+    /// see `bitrate_kbps`; 0 is Auto.
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    /// The user turned HDR off.
+    pub hdr_off: bool,
+}
+
+/// The stream to ask a PC for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mode {
+    pub panel: Panel,
+    pub bitrate_kbps: u32,
+    pub codec: Codec,
+    pub hdr: bool,
+}
+
+/// The stream for `options` from a PC that encodes HEVC if `pc_hevc` and
+/// HDR if `pc_hdr`: the codec first, as it limits the size, then the size,
+/// then the bitrate for that size.
+pub fn mode(options: &Options, pc_hevc: bool, pc_hdr: bool) -> Mode {
+    let hdr = options.hdr_screen && !options.hdr_off && pc_hdr;
+    let (codec, hdr) = video_format(None, options.hevc && pc_hevc, hdr);
+    let panel = options.screen.chosen(options.height, options.fps, codec);
+    Mode { panel, bitrate_kbps: bitrate_kbps(panel, options.bitrate_mbps), codec, hdr }
+}
+
+/// The bitrate the user set, in Mbit/s, within 5 to 150; Auto for 0.
+pub fn bitrate_kbps(panel: Panel, mbps: u32) -> u32 {
+    if mbps == 0 { auto_bitrate_kbps(panel) } else { session_store::next_pc_bitrate(mbps, 0) * 1000 }
+}
+
+/// The most Auto asks for. One low-latency stream with its error correction
+/// keeps to about this on 5 GHz Wi-Fi 5 or 6 without late frames; a faster
+/// network takes a set bitrate.
+const AUTO_MOST_KBPS: u32 = 100_000;
+
+/// Moonlight's default bitrate for a stream (moonlight-qt,
+/// `StreamingPreferences::getDefaultBitrate`): by the pixels, interpolated
+/// between 360p at 1 and 2160p at 40 Mbit/s for 30 fps; by the rate, linear
+/// up to 60 fps and by its square root beyond. At most `AUTO_MOST_KBPS`.
+pub fn auto_bitrate_kbps(panel: Panel) -> u32 {
+    const SIZES: [(f64, f64); 6] = [(640.0 * 360.0, 1.0), (854.0 * 480.0, 2.0), (1280.0 * 720.0, 5.0),
+        (1920.0 * 1080.0, 10.0), (2560.0 * 1440.0, 20.0), (3840.0 * 2160.0, 40.0)];
+    let pixels = panel.width as f64 * panel.height as f64;
+    let size = match SIZES.iter().position(|&(at, _)| pixels <= at) {
+        Some(0) => SIZES[0].1,
+        Some(next) => {
+            let ((below, low), (above, high)) = (SIZES[next - 1], SIZES[next]);
+            low + (pixels - below) / (above - below) * (high - low)
+        }
+        None => SIZES[SIZES.len() - 1].1,
+    };
+    let fps = panel.fps as f64;
+    let rate = if fps <= 60.0 { fps } else { (fps / 60.0).sqrt() * 60.0 } / 30.0;
+    ((size * rate).round() as u32 * 1000).min(AUTO_MOST_KBPS)
+}
+
+/// The host's HDR display as Apple's decoders take it: the mastering display
+/// (24 bytes: green, blue, red, white, each x then y; brightest and darkest
+/// in 1/10000 nit) and the content light (4 bytes: brightest pixel, then
+/// frame average, in nits), all big-endian. None for a part the host left
+/// empty. As moonlight-qt's `VTBaseRenderer::setHdrMode`.
+pub fn hdr_metadata(display: &gamestream::HdrDisplay) -> (Option<[u8; 24]>, Option<[u8; 4]>) {
+    let mastering = (display.primaries[0][0] != 0 && display.max_luminance != 0).then(|| {
+        let [red, green, blue] = display.primaries;
+        let mut bytes = [0u8; 24];
+        let values = [green, blue, red, display.white].concat();
+        for (at, value) in values.iter().enumerate() { bytes[at * 2..at * 2 + 2].copy_from_slice(&value.to_be_bytes()); }
+        bytes[16..20].copy_from_slice(&(display.max_luminance as u32 * 10_000).to_be_bytes());
+        bytes[20..24].copy_from_slice(&(display.min_luminance as u32).to_be_bytes());
+        bytes
+    });
+    let light = (display.max_content_light != 0 && display.max_frame_average_light != 0).then(|| {
+        let [high, low] = display.max_content_light.to_be_bytes();
+        let [average_high, average_low] = display.max_frame_average_light.to_be_bytes();
+        [high, low, average_high, average_low]
+    });
+    (mastering, light)
 }
 
 /// Starts the request's app on its PC and the stream from it, in the codec
@@ -333,7 +444,7 @@ impl Catalog {
     pub fn one_pc(name: &str, apps: &[&str]) -> Self {
         let pc = Pc { id: name.into(), name: name.into(), address: String::new(), certificate: String::new() };
         let games = apps.iter().zip(1..).map(|(title, app)| Game { name: (*title).into(), pc: pc.clone(), app,
-            running: false, hdr: false, end_other: None }).collect();
+            running: false, hdr: false, hevc: false, end_other: None }).collect();
         Self { games, pcs: vec![Computer::Paired(pc)] }
     }
 }
@@ -387,7 +498,7 @@ fn ask(address: &str, paired: &[Pc], identity: &Identity) -> Option<std::result:
     let pc = Pc { name: info.name, address: address.to_owned(), ..known.clone() };
     let games = host.apps(identity).ok()?.into_iter()
         .map(|app| Game { name: app.title, pc: pc.clone(), running: app.id == state.current_app, app: app.id,
-            hdr: state.encodes_hdr(), end_other: None })
+            hdr: state.encodes_hdr(), hevc: state.encodes_hevc(), end_other: None })
         .collect();
     Some(Ok((pc, games)))
 }
@@ -547,11 +658,135 @@ mod tests {
 
     #[test]
     fn hdr_is_asked_for_only_with_ten_bit_hevc() {
-        assert_eq!(video_format(None, false), (Codec::H264, false));
-        assert_eq!(video_format(None, true), (Codec::Hevc, true));
+        // SteamOS asks for HEVC only for HDR.
+        assert_eq!(video_format(None, false, false), (Codec::H264, false));
+        assert_eq!(video_format(None, true, true), (Codec::Hevc, true));
         // A forced codec means an SDR stream, also where HDR is possible.
-        assert_eq!(video_format(Some("hevc"), true), (Codec::Hevc, false));
-        assert_eq!(video_format(Some("h264"), true), (Codec::H264, false));
+        assert_eq!(video_format(Some("hevc"), true, true), (Codec::Hevc, false));
+        assert_eq!(video_format(Some("h264"), true, true), (Codec::H264, false));
+        assert_eq!(video_format(Some("hevc"), false, false), (Codec::Hevc, false));
+    }
+
+    #[test]
+    fn hevc_where_the_player_and_the_pc_take_it_and_hdr_only_with_it() {
+        assert_eq!(video_format(None, true, false), (Codec::Hevc, false));
+        // HDR needs HEVC: without it the stream is SDR H.264.
+        assert_eq!(video_format(None, false, true), (Codec::H264, false));
+    }
+
+    /// iPhone 15 Pro: 1179×2556 in portrait, 120 Hz, HEVC in hardware, HDR screen; all set to Auto.
+    fn iphone() -> Options {
+        Options { screen: Panel::screen(1179, 2556, 120), hevc: true, hdr_screen: true, height: 0, fps: 0,
+            bitrate_mbps: 0, hdr_off: false }
+    }
+
+    #[test]
+    fn auto_asks_a_capable_pc_for_the_screen_in_hdr_hevc() {
+        assert_eq!(mode(&iphone(), true, true), Mode { panel: Panel { width: 2552, height: 1178, fps: 120 },
+            bitrate_kbps: 45_000, codec: Codec::Hevc, hdr: true });
+        // A MacBook Pro's window screen.
+        let mac = Options { screen: Panel::screen(3024, 1964, 120), ..iphone() };
+        assert_eq!(mode(&mac, true, true), Mode { panel: Panel { width: 3024, height: 1964, fps: 120 },
+            bitrate_kbps: 84_000, codec: Codec::Hevc, hdr: true });
+    }
+
+    #[test]
+    fn hdr_only_when_on_the_screen_shows_it_and_the_pc_encodes_it() {
+        let sdr = |options: Options, pc_hevc, pc_hdr| { let mode = mode(&options, pc_hevc, pc_hdr); (mode.codec, mode.hdr) };
+        assert_eq!(sdr(Options { hdr_off: true, ..iphone() }, true, true), (Codec::Hevc, false));
+        assert_eq!(sdr(Options { hdr_screen: false, ..iphone() }, true, true), (Codec::Hevc, false));
+        assert_eq!(sdr(iphone(), true, false), (Codec::Hevc, false));
+        // H.264 where the player or the PC has no HEVC; then no HDR either.
+        assert_eq!(sdr(Options { hevc: false, ..iphone() }, true, true), (Codec::H264, false));
+        assert_eq!(sdr(iphone(), false, false), (Codec::H264, false));
+    }
+
+    #[test]
+    fn a_game_streams_in_what_its_pc_encodes() {
+        let codec = |game: Game| { let mode = game.mode(&iphone()); (mode.codec, mode.hdr) };
+        assert_eq!(codec(Game { hevc: true, hdr: true, ..game("Desktop", "den") }), (Codec::Hevc, true));
+        assert_eq!(codec(Game { hevc: true, ..game("Desktop", "den") }), (Codec::Hevc, false));
+        assert_eq!(codec(game("Desktop", "den")), (Codec::H264, false));
+    }
+
+    #[test]
+    fn a_request_takes_hevc_and_hdr_where_the_player_and_the_pc_both_do() {
+        let panel = Panel { width: 1280, height: 800, fps: 90 };
+        let capable = Game { hevc: true, hdr: true, ..game("Desktop", "den") }.start(panel, true);
+        assert_eq!(capable.video_format(None, true, true), (Codec::Hevc, true));
+        assert_eq!(capable.video_format(None, true, false), (Codec::Hevc, false));
+        assert_eq!(capable.video_format(None, false, true), (Codec::H264, false));
+        // The user turned HDR off, or the PC encodes neither.
+        let off = Game { hevc: true, hdr: true, ..game("Desktop", "den") }.start(panel, false);
+        assert_eq!(off.video_format(None, true, true), (Codec::Hevc, false));
+        assert_eq!(game("Desktop", "den").start(panel, true).video_format(None, true, true), (Codec::H264, false));
+        // ALLY_PC_CODEC still forces an SDR codec.
+        assert_eq!(capable.video_format(Some("h264"), true, true), (Codec::H264, false));
+        // A request saved before HEVC was asked for stays H.264.
+        let old: StreamRequest = serde_json::from_value(json!({"address": "", "certificate": "", "client_key": "",
+            "client_certificate": "", "app": 1, "fps": 60, "hdr": true})).unwrap();
+        assert_eq!(old.video_format(None, true, true), (Codec::H264, false));
+    }
+
+    #[test]
+    fn a_5k_screen_streams_whole_in_hevc_and_at_most_4096_wide_in_h264() {
+        let studio = Options { screen: Panel::screen(5120, 2880, 60), ..iphone() };
+        let hevc = mode(&studio, true, true);
+        assert_eq!((hevc.panel, hevc.bitrate_kbps), (Panel { width: 5120, height: 2880, fps: 60 }, 80_000));
+        // The bitrate follows the smaller H.264 stream.
+        let h264 = mode(&studio, false, false);
+        assert_eq!((h264.panel, h264.bitrate_kbps), (Panel { width: 4096, height: 2304, fps: 60 }, 80_000));
+        let small = mode(&Options { height: 1440, ..studio }, false, false);
+        assert_eq!((small.panel, small.bitrate_kbps), (Panel { width: 2560, height: 1440, fps: 60 }, 40_000));
+    }
+
+    #[test]
+    fn a_set_bitrate_replaces_auto_within_5_to_150_mbps() {
+        assert_eq!(mode(&Options { bitrate_mbps: 30, ..iphone() }, true, true).bitrate_kbps, 30_000);
+        assert_eq!(mode(&Options { bitrate_mbps: 4000, ..iphone() }, true, true).bitrate_kbps, 150_000);
+        assert_eq!(mode(&Options { bitrate_mbps: 1, ..iphone() }, true, true).bitrate_kbps, 5_000);
+    }
+
+    #[test]
+    fn auto_bitrate_follows_moonlight_by_size_and_rate() {
+        let at = |width, height, fps| auto_bitrate_kbps(Panel { width, height, fps });
+        assert_eq!(at(1280, 720, 60), 10_000);
+        assert_eq!(at(1920, 1080, 60), 20_000);
+        assert_eq!(at(2560, 1440, 60), 40_000);
+        assert_eq!(at(3840, 2160, 60), 80_000);
+        // Past 60 fps the rate counts by its square root.
+        assert_eq!(at(2560, 1440, 120), 57_000);
+        assert_eq!(at(1280, 800, 90), 13_000);
+        // Below the table's smallest size it counts as the smallest.
+        assert_eq!(at(640, 360, 30), 1_000);
+        assert_eq!(at(320, 240, 30), 1_000);
+    }
+
+    #[test]
+    fn auto_bitrate_stops_at_what_wifi_carries() {
+        assert_eq!(auto_bitrate_kbps(Panel { width: 3840, height: 2160, fps: 120 }), 100_000);
+        assert_eq!(auto_bitrate_kbps(Panel { width: 7680, height: 4320, fps: 60 }), 80_000);
+    }
+
+    #[test]
+    fn hdr_metadata_comes_in_the_byte_order_and_units_apple_takes() {
+        // Rec. 2020 primaries, D65 white, 1000 nit display with 0.005 nit black, 1000/400 nit content.
+        let display = gamestream::HdrDisplay { primaries: [[35400, 14600], [8500, 39850], [6550, 2300]],
+            white: [15635, 16450], max_luminance: 1000, min_luminance: 50, max_content_light: 1000,
+            max_frame_average_light: 400 };
+        let (mastering, light) = hdr_metadata(&display);
+        // Green, blue, red, white, each x then y; luminances in 1/10000 nit; all big-endian.
+        let mut expected = Vec::new();
+        for value in [8500u16, 39850, 6550, 2300, 35400, 14600, 15635, 16450] { expected.extend(value.to_be_bytes()); }
+        expected.extend(10_000_000u32.to_be_bytes());
+        expected.extend(50u32.to_be_bytes());
+        assert_eq!(mastering.map(Vec::from), Some(expected));
+        assert_eq!(light, Some([0x03, 0xE8, 0x01, 0x90]));
+        // A host that sends no display or no content light sends nothing to apply.
+        let empty = hdr_metadata(&gamestream::HdrDisplay::default());
+        assert_eq!(empty, (None, None));
+        assert_eq!(hdr_metadata(&gamestream::HdrDisplay { max_frame_average_light: 0, ..display }).1, None);
+        assert_eq!(hdr_metadata(&gamestream::HdrDisplay { max_luminance: 0, ..display }).0, None);
     }
 
     #[test]
@@ -570,7 +805,8 @@ mod tests {
 
 
     fn game(name: &str, pc: &str) -> Game {
-        Game { name: name.into(), pc: paired(pc, "10.0.0.1"), app: 1, running: false, hdr: false, end_other: None }
+        Game { name: name.into(), pc: paired(pc, "10.0.0.1"), app: 1, running: false, hdr: false, hevc: false,
+            end_other: None }
     }
 
     #[test]
@@ -736,40 +972,43 @@ mod tests {
     fn auto_streams_at_the_screens_own_size_and_rate() {
         // iPhone 15 Pro: 1179×2556 pixels in portrait, 120 Hz.
         let iphone = Panel::screen(1179, 2556, 120);
-        assert_eq!(iphone.chosen(0, 0), Panel { width: 2552, height: 1178, fps: 120 });
+        assert_eq!(iphone.chosen(0, 0, Codec::Hevc), Panel { width: 2552, height: 1178, fps: 120 });
         // A Mac's window screen comes in landscape.
-        assert_eq!(Panel::screen(3024, 1964, 120).chosen(0, 0), Panel { width: 3024, height: 1964, fps: 120 });
-        assert_eq!(Panel::screen(3960, 2640, 60).chosen(0, 0), Panel { width: 3960, height: 2640, fps: 60 });
+        assert_eq!(Panel::screen(3024, 1964, 120).chosen(0, 0, Codec::Hevc), Panel { width: 3024, height: 1964, fps: 120 });
+        assert_eq!(Panel::screen(3960, 2640, 60).chosen(0, 0, Codec::Hevc), Panel { width: 3960, height: 2640, fps: 60 });
     }
 
     #[test]
     fn a_set_height_and_rate_keep_the_screens_shape_and_limit() {
         let iphone = Panel::screen(1179, 2556, 120);
-        assert_eq!(iphone.chosen(720, 60), Panel { width: 1560, height: 720, fps: 60 });
-        assert_eq!(iphone.chosen(1080, 120), Panel { width: 2344, height: 1080, fps: 120 });
-        assert_eq!(iphone.chosen(1440, 0), Panel { width: 3120, height: 1440, fps: 120 });
+        assert_eq!(iphone.chosen(720, 60, Codec::Hevc), Panel { width: 1560, height: 720, fps: 60 });
+        assert_eq!(iphone.chosen(1080, 120, Codec::Hevc), Panel { width: 2344, height: 1080, fps: 120 });
+        assert_eq!(iphone.chosen(1440, 0, Codec::Hevc), Panel { width: 3120, height: 1440, fps: 120 });
         // A 60 Hz screen cannot show 120.
-        assert_eq!(Panel::screen(2360, 1640, 60).chosen(1080, 120), Panel { width: 1552, height: 1080, fps: 60 });
+        assert_eq!(Panel::screen(2360, 1640, 60).chosen(1080, 120, Codec::Hevc), Panel { width: 1552, height: 1080, fps: 60 });
     }
 
     #[test]
     fn a_height_or_rate_not_offered_counts_as_auto() {
         let iphone = Panel::screen(1179, 2556, 120);
-        assert_eq!(iphone.chosen(1, 7), iphone.chosen(0, 0));
-        assert_eq!(iphone.chosen(u32::MAX, u32::MAX), iphone.chosen(0, 0));
+        assert_eq!(iphone.chosen(1, 7, Codec::Hevc), iphone.chosen(0, 0, Codec::Hevc));
+        assert_eq!(iphone.chosen(u32::MAX, u32::MAX, Codec::Hevc), iphone.chosen(0, 0, Codec::Hevc));
     }
 
     #[test]
-    fn the_stream_is_at_most_4096_wide_for_h264() {
+    fn the_stream_is_at_most_4096_wide_for_h264_and_8192_for_hevc() {
         // A 5K display.
-        assert_eq!(Panel::screen(5120, 2880, 60).chosen(0, 0), Panel { width: 4096, height: 2304, fps: 60 });
-        assert_eq!(Panel::screen(5120, 2880, 60).chosen(1440, 0), Panel { width: 2560, height: 1440, fps: 60 });
+        let studio = Panel::screen(5120, 2880, 60);
+        assert_eq!(studio.chosen(0, 0, Codec::H264), Panel { width: 4096, height: 2304, fps: 60 });
+        assert_eq!(studio.chosen(1440, 0, Codec::H264), Panel { width: 2560, height: 1440, fps: 60 });
+        assert_eq!(studio.chosen(0, 0, Codec::Hevc), Panel { width: 5120, height: 2880, fps: 60 });
+        assert_eq!(Panel::screen(10240, 4320, 60).chosen(0, 0, Codec::Hevc), Panel { width: 8192, height: 3456, fps: 60 });
     }
 
     #[test]
     fn an_unknown_screen_streams_1080p_at_60() {
-        assert_eq!(Panel::screen(0, 0, 0).chosen(0, 0), Panel { width: 1920, height: 1080, fps: 60 });
-        assert_eq!(Panel::screen(0, 0, 0).chosen(720, 120), Panel { width: 1280, height: 720, fps: 60 });
+        assert_eq!(Panel::screen(0, 0, 0).chosen(0, 0, Codec::Hevc), Panel { width: 1920, height: 1080, fps: 60 });
+        assert_eq!(Panel::screen(0, 0, 0).chosen(720, 120, Codec::Hevc), Panel { width: 1280, height: 720, fps: 60 });
     }
 
     #[test]

@@ -255,7 +255,8 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
     let vulkan = enable_lsfg || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
     // A smaller stream than the screen is scaled up by SteamOS.
     let panel = crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(enable_lsfg);
-    journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": prefs.pc_bitrate_mbps * 1000,
+    let bitrate = crate::pc::bitrate_kbps(panel, prefs.pc_bitrate_mbps);
+    journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": bitrate,
         "jitter_ms": prefs.jitter_ms,
         "width": panel.width, "height": panel.height, "fps": panel.fps}));
     let mut player = launch(window, lsfg.as_ref(), prefs, true)?;
@@ -268,7 +269,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
             }
         }
     });
-    command(&mut player, json!({"action":"start","bitrate":prefs.pc_bitrate_mbps * 1000,"jitter_ms":prefs.jitter_ms,"width":panel.width,
+    command(&mut player, json!({"action":"start","bitrate":bitrate,"jitter_ms":prefs.jitter_ms,"width":panel.width,
         "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":enable_lsfg,"interactive":true,
         "lanczos_upscale":window.is_some() && prefs.lanczos_upscale,
         "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,

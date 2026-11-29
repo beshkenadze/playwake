@@ -252,10 +252,10 @@ final class SessionController: ObservableObject {
         player.onFirstFrame = { [weak self] in self?.firstFrame = true }
         player.onMenu = { [weak self] events in self?.handleMenu(events) }
         pcPlayer = player
-        let panel = PcStream.panel(screen: PcStream.screen)
+        let screen = PcStream.screen
+        LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, width: panel.width, height: panel.height, fps: panel.fps,
-                         bitrateKbps: 20_000, endOther: endOther) { stop() }
+        if !player.start(game: game.id, options: PcStream.options(screen: screen), endOther: endOther) { stop() }
     }
 
     /// The PC ends the other app and starts the game the user asked for.
@@ -529,6 +529,10 @@ final class SessionController: ObservableObject {
             guard session == pcPlayer?.session else { break }
             status = "Streaming \(hevc ? "HEVC" : "H.264")\(hdr ? " HDR" : "")"
             LabLog.write("pc: \(status), host touch \(pw_input_host_supports_touch())")
+        case .pcHdr(let session, let hdr, let mastering, let light):
+            guard session == pcPlayer?.session else { break }
+            pcPlayer?.setHostRange(hdr ? .hdr(mastering: mastering, light: light) : .sdr)
+            LabLog.write("pc: host sends \(hdr ? "HDR" : "SDR")\(mastering == nil ? "" : " with its display's metadata")")
         case .pcEnded(let session, let error, let other):
             LabLog.write("pc: stream ended \(error ?? "")\(other.map { " (runs app \($0.app) \($0.name))" } ?? "")")
             // A stream that was replaced or stopped already is not this one.

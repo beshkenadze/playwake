@@ -3,7 +3,7 @@
 
 use crate::{Slot, pipeline, protocol};
 use gamestream::{Codec, Event, LaunchError};
-use playwake_core::pc::{StreamRequest, connect, video_format};
+use playwake_core::pc::{StreamRequest, connect};
 use gstreamer as gst;
 use gstreamer::glib;
 use gstreamer::prelude::*;
@@ -36,10 +36,10 @@ const MOST_BUFFERED: Duration = Duration::from_millis(200);
 pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u32, height: u32,
     bitrate_kbps: u32, jitter: Duration, quit: glib::MainLoop) -> Result<(), String>
 {
-    // HDR when it was asked for, the display shows it and the GPU decodes it.
-    let hdr = pc.hdr && crate::x11::hdr_output() && gst::ElementFactory::find("vah265dec").is_some();
-    // ALLY_PC_CODEC names the codec of an SDR stream instead.
-    let (codec, hdr) = video_format(std::env::var("ALLY_PC_CODEC").ok().as_deref(), hdr);
+    // The core picks the codec and HDR from what the GPU decodes and the
+    // display shows; ALLY_PC_CODEC forces an SDR codec for debugging.
+    let (codec, hdr) = pc.video_format(std::env::var("ALLY_PC_CODEC").ok().as_deref(),
+        pipeline::decodes_in_hardware(Codec::Hevc), crate::x11::hdr_output());
     let format = if codec == Codec::Hevc { "h265" } else { "h264" };
     // Video is shown as it arrives; sound waits out the network's jitter.
     let video = source(&format!("video/x-{format},stream-format=byte-stream,alignment=au"), Duration::ZERO)?;

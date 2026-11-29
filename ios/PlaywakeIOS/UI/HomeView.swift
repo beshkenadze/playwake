@@ -378,6 +378,8 @@ struct SettingsView: View {
     @AppStorage(VirtualPad.Style.key) private var virtualPadStyle = VirtualPad.Style.custom
     @AppStorage(PcStream.heightKey) private var pcHeight = 0
     @AppStorage(PcStream.fpsKey) private var pcFps = 0
+    @AppStorage(PcStream.bitrateKey) private var pcBitrate = 0
+    @AppStorage(PcStream.hdrOffKey) private var pcHdrOff = false
     @State private var editingPad = false
 
     private var version: String {
@@ -492,12 +494,27 @@ struct SettingsView: View {
                     .fixedSize()
                     .accessibilityIdentifier("pcFrameRate")
                 }
+                Picker("Bitrate", selection: $pcBitrate) {
+                    Text("Auto").tag(0)
+                    ForEach(PcStream.bitrates, id: \.self) { Text("\($0) Mbps").tag($0) }
+                }
+                .accessibilityIdentifier("pcBitrate")
+                LabeledContent("HDR") {
+                    Picker("HDR", selection: $pcHdrOff) {
+                        Text("Auto").tag(false)
+                        Text("Off").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .accessibilityIdentifier("pcHdr")
+                }
                 LabeledContent("Paired PCs", value: "\(controller.pcs.filter { $0.state == .paired }.count)")
             } header: {
                 Text("PC")
             } footer: {
                 let panel = PcStream.panel(screen: PcStream.screen)
-                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, 20 Mbps. Add or pair a PC on the PC tab.")
+                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : ""). Add or pair a PC on the PC tab.")
                     .accessibilityIdentifier("pcStreamMode")
             }
             Section {

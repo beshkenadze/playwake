@@ -28,6 +28,12 @@ fn elements(codec: Codec) -> Result<(&'static str, [&'static str; 2]), String> {
     }
 }
 
+/// Whether the GPU decodes `codec`: its hardware decoder, the first one
+/// tried, is there.
+pub fn decodes_in_hardware(codec: Codec) -> bool {
+    elements(codec).is_ok_and(|(_, [hardware, _])| gst::ElementFactory::find(hardware).is_some())
+}
+
 /// The decoders to try for a codec, best first. `preferred` (ALLY_DECODER)
 /// goes first when it decodes this codec; the launcher names an H.264 one.
 fn decoders(codec: Codec, preferred: Option<&str>) -> Result<Vec<String>, String> {
