@@ -106,6 +106,8 @@ struct ConsolesView: View {
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(controller.consoles) { console in
                         ConsoleCard(console: console) { controller.startHome(console) }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("console:\(console.id)")
                             .padFocus("console:\(console.id)", cornerRadius: 22)
                     }
                 }
@@ -255,7 +257,7 @@ private struct XboxSignIn: View {
                     Button("Sign in with Microsoft") { controller.signIn() }
                         .buttonStyle(.playwake)
                         .accessibilityIdentifier("xboxSignIn")
-                        .padFocus("xboxSignIn")
+                        .padFocus("xboxSignIn", color: Theme.onMint)
                         .padding(.top, 8)
                 }
                 Text("Streams from a PC need no account.")
@@ -354,7 +356,7 @@ struct PcView: View {
                                     .buttonStyle(.borderedProminent)
                                     .tint(Theme.mint)
                                     .foregroundStyle(Theme.onMint)
-                                    .padFocus("pair:\(computer.id)", cornerRadius: 10)
+                                    .padFocus("pair:\(computer.id)", cornerRadius: 10, color: Theme.onMint)
                             } else {
                                 Chip(text: "\(computer.name) · offline")
                             }

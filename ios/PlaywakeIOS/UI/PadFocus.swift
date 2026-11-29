@@ -24,13 +24,14 @@ extension View {
     /// `padScroll`. The frame is drawn inside the item's edge, which should be
     /// visible: a frame over empty space would change the item's visible size.
     /// `ring: false` leaves the frame to the item itself.
-    func padFocus(_ id: String, cornerRadius: CGFloat = 14, ring: Bool = true) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false, ring: ring))
+    /// `color` contrasts with the item: dark on a mint button.
+    func padFocus(_ id: String, cornerRadius: CGFloat = 14, ring: Bool = true, color: Color = Theme.mint) -> some View {
+        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false, ring: ring, color: color))
     }
 
     /// `padFocus` for a Form row: the row lights up instead of a frame.
     func padRow(_ id: String) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: 0, row: true, ring: false))
+        modifier(PadFocus(id: id, cornerRadius: 0, row: true, ring: false, color: Theme.mint))
     }
 
     /// Keeps the selected item of the scroll view inside whole on screen.
@@ -81,6 +82,7 @@ private struct PadFocus: ViewModifier {
     let cornerRadius: CGFloat
     let row: Bool
     let ring: Bool
+    let color: Color
 
     func body(content: Content) -> some View {
         let focused = navigator.focused == id
@@ -94,7 +96,7 @@ private struct PadFocus: ViewModifier {
                 // only colours it, so nothing changes size when it moves.
                 content.overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(focused ? Theme.mint : Color.clear, lineWidth: PadReveal.ring)
+                        .strokeBorder(focused ? color : Color.clear, lineWidth: PadReveal.ring)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                         .animation(.easeOut(duration: 0.12), value: focused)

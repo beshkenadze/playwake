@@ -171,9 +171,17 @@ final class PadNavigationUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20), file: file, line: line)
         let cards = app.scrollViews.descendants(matching: .button)
+        let consoles = app.scrollViews.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'console:'"))
         let selected = app.scrollViews.descendants(matching: .any).matching(NSPredicate(format: "isSelected == true"))
         func frames() -> [String: CGRect] {
-            Dictionary(cards.allElementsBoundByIndex.map { ($0.label, $0.frame) }, uniquingKeysWith: { first, _ in first })
+            let pairs = cards.allElementsBoundByIndex.map { ($0.label, $0.frame) }
+                + consoles.allElementsBoundByIndex.map { ($0.identifier, $0.frame) }
+            return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+        }
+        func selectedKey() -> String {
+            guard selected.count > 0 else { return "" }
+            let element = selected.element(boundBy: 0)
+            return element.identifier.isEmpty ? element.label : element.identifier
         }
         func settle() { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.8) }
         for _ in 0..<3 where selected.count == 0 {
@@ -194,15 +202,28 @@ final class PadNavigationUITests: XCTestCase {
             let y = selectedCard.frame.midY
             return stride(from: 2.0, through: 6.0, by: 1.0).map { CGPoint(x: name.frame.minX - $0, y: y) }
         }
+        // A point on the selected cover's own edge, where its frame is drawn.
+        func onCover() -> CGPoint? {
+            guard selectedCard.exists, selectedCard.staticTexts.count > 0 else { return nil }
+            let name = selectedCard.staticTexts.element(boundBy: selectedCard.staticTexts.count - 1)
+            return CGPoint(x: name.frame.minX + 1.5, y: selectedCard.frame.midY)
+        }
+        var moved = 0
         var before = frames()
         var beforeShot = XCUIScreen.main.screenshot()
         for (step, key) in keys.enumerated() {
             let left = besideCover()
+            let was = selectedKey()
             app.typeKey(key, modifierFlags: [.control, .option])
             settle()
             let after = frames()
             let afterShot = XCUIScreen.main.screenshot()
             let entered = besideCover()
+            if selectedKey() != was { moved += 1 }
+            if let edge = onCover(), let colour = try? Self.pixels(afterShot.image, [edge]).first {
+                XCTAssertTrue(Self.close(colour, 0x8DDCB3, by: 40), "step \(step): the selected cover has no mint frame at \(edge)",
+                              file: file, line: line)
+            }
             for (name, screenshot) in [("before", beforeShot), ("after", afterShot)] {
                 let shot = XCTAttachment(screenshot: screenshot)
                 shot.name = "\(shots)-\(step)-\(name)"
@@ -214,6 +235,7 @@ final class PadNavigationUITests: XCTestCase {
             // A scroll moves every card by the same amount; a resize does not.
             let moves = shared.compactMap { label in after[label].map { ($0.minX - before[label]!.minX, $0.minY - before[label]!.minY) } }
             let first = moves.first ?? (0, 0)
+            XCTAssertEqual(first.0, 0, accuracy: 0.5, "step \(step): the cards moved sideways", file: file, line: line)
             for label in shared {
                 guard let old = before[label], let new = after[label] else { continue }
                 XCTAssertEqual(new.width, old.width, accuracy: 0.5, "step \(step): \(label) changed width \(old) -> \(new)", file: file, line: line)
@@ -232,8 +254,8 @@ final class PadNavigationUITests: XCTestCase {
                     [CGPoint(x: frame.midX, y: frame.minY - 3), CGPoint(x: frame.midX, y: frame.maxY + 3),
                      CGPoint(x: frame.minX - 3, y: frame.midY), CGPoint(x: frame.maxX + 3, y: frame.midY)]
                 } + left + entered
-                checkedBeside += left.count + entered.count
                 let checked = points.filter { room.insetBy(dx: 1, dy: 1).contains($0) }
+                checkedBeside += (left + entered).filter { checked.contains($0) }.count
                 if let old = try? Self.pixels(beforeShot.image, checked), let new = try? Self.pixels(afterShot.image, checked) {
                     let changed = zip(checked, zip(old, new)).filter { !Self.close($1.0, $1.1) }.map(\.0)
                     XCTAssertTrue(changed.isEmpty, "step \(step): the selection drew outside its card at \(changed)", file: file, line: line)
@@ -245,12 +267,39 @@ final class PadNavigationUITests: XCTestCase {
         if fixture != "consoles" {
             XCTAssertGreaterThan(checkedBeside, 0, "never looked beside a selected cover", file: file, line: line)
         }
+        XCTAssertGreaterThanOrEqual(moved, 3, "the selection hardly moved", file: file, line: line)
     }
 
-    /// Two packed RGB colours within a few levels of each other.
-    private static func close(_ a: UInt32, _ b: UInt32) -> Bool {
+    /// Two packed RGB colours within `by` levels of each other.
+    private static func close(_ a: UInt32, _ b: UInt32, by: Int = 10) -> Bool {
         (0..<3).allSatisfy { shift in
-            abs(Int((a >> (shift * 8)) & 0xFF) - Int((b >> (shift * 8)) & 0xFF)) <= 10
+            abs(Int((a >> (shift * 8)) & 0xFF) - Int((b >> (shift * 8)) & 0xFF)) <= by
+        }
+    }
+
+    /// On a mint button the selection frame is dark, not lost in the mint.
+    @MainActor
+    func testTheFrameShowsOnAMintButton() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "welcome", "-padKeys"]
+        app.launch()
+        let button = app.buttons["Sign in with Microsoft"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        for _ in 0..<3 where !button.isSelected {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.8)
+        }
+        XCTAssertTrue(button.isSelected)
+        let frame = button.frame
+        let screenshot = XCUIScreen.main.screenshot()
+        let shot = XCTAttachment(screenshot: screenshot)
+        shot.name = "mint-button-frame"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let colours = try Self.pixels(screenshot.image, [CGPoint(x: frame.minX + 1.5, y: frame.midY),
+                                                         CGPoint(x: frame.midX, y: frame.minY + 1.5)])
+        for colour in colours {
+            XCTAssertFalse(Self.close(colour, 0x8DDCB3, by: 40), "the frame is lost in the mint: \(String(colour, radix: 16))")
         }
     }
 
@@ -297,14 +346,19 @@ final class PadNavigationUITests: XCTestCase {
 
     /// The RGB of `image` at `points` (in points), packed.
     private static func pixels(_ image: UIImage, _ points: [CGPoint]) throws -> [UInt32] {
-        let cgImage = try XCTUnwrap(image.cgImage)
+        // A sideways screenshot keeps its pixels upright and says how to turn
+        // them; draw it turned so points map to pixels.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
+        let cgImage = try XCTUnwrap(upright.cgImage)
         let width = cgImage.width, height = cgImage.height
         var data = [UInt8](repeating: 0, count: width * height * 4)
         let context = try XCTUnwrap(CGContext(data: &data, width: width, height: height, bitsPerComponent: 8,
                                               bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let scale = CGFloat(width) / image.size.width
+        let scale = CGFloat(width) / upright.size.width
         return points.map { point in
             let x = min(Int(point.x * scale), width - 1), y = min(Int(point.y * scale), height - 1)
             let at = (y * width + x) * 4
