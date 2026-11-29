@@ -26,8 +26,15 @@ pub struct StreamStats {
     pub rtt_ms: f32,
     /// Host time from capture to send, ms.
     pub host_ms: f32,
-    /// Client time from arrival to the screen, ms.
-    pub client_ms: f32,
+    /// The client's time from arrival to the screen, in its parts, ms: the
+    /// video jitter buffer, the decoder, the hand-off to the renderer, the
+    /// renderer's submit to the screen's layer, and the wait for the screen.
+    /// `client_ms` adds them up.
+    pub jitter_buffer_ms: f32,
+    pub decode_ms: f32,
+    pub hold_ms: f32,
+    pub submit_ms: f32,
+    pub present_ms: f32,
     /// Sound waiting to play, ms.
     pub audio_buffer_ms: f32,
     /// 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular.
@@ -52,6 +59,14 @@ fn ms(value: f32) -> String {
 }
 
 impl StreamStats {
+    /// The client's time from arrival to the screen: the parts measured,
+    /// added up; below zero when none was.
+    pub fn client_ms(&self) -> f32 {
+        let parts = [self.jitter_buffer_ms, self.decode_ms, self.hold_ms, self.submit_ms, self.present_ms];
+        let known: Vec<f32> = parts.into_iter().filter(|part| *part >= 0.0).collect();
+        if known.is_empty() { -1.0 } else { known.iter().sum() }
+    }
+
     /// The overlay's pills, in order.
     pub fn pills(&self) -> Vec<String> {
         let network = match self.network { 1 => "Wi-Fi · ", 2 => "Ethernet · ", 3 => "Cellular · ", _ => "" };
@@ -59,7 +74,7 @@ impl StreamStats {
             format!("{}p · {:.0} fps", self.height, self.shown_fps),
             format!("{network}RTT {}", ms(self.rtt_ms)),
             format!("{:.1} Mb/s · loss {:.1}%", self.bitrate_mbps, self.loss_percent),
-            format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms)),
+            format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms())),
             format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed),
         ]
     }
@@ -73,7 +88,7 @@ impl StreamStats {
             self.width, self.height, self.received_fps, self.decoded_fps, self.shown_fps, self.bitrate_mbps,
             more(self.packets, before.packets), more(self.packets_lost, before.packets_lost), self.loss_percent,
             more(self.packets_recovered, before.packets_recovered), more(self.frames_lost, before.frames_lost),
-            self.jitter_ms, ms(self.rtt_ms), ms(self.host_ms), ms(self.client_ms), ms(self.audio_buffer_ms),
+            self.jitter_ms, ms(self.rtt_ms), ms(self.host_ms), ms(self.client_ms()), ms(self.audio_buffer_ms),
             more(self.audio_late, before.audio_late), more(self.audio_concealed, before.audio_concealed),
             more(self.audio_skipped, before.audio_skipped))
     }
@@ -251,7 +266,12 @@ impl Tally {
             jitter_ms: self.jitter.ms(),
             rtt_ms: round_trip.map_or(-1.0, |round_trip| round_trip.as_secs_f32() * 1000.0),
             host_ms: self.host_ms.unwrap_or(-1.0),
-            client_ms: -1.0,
+            // The player measures the client's parts.
+            jitter_buffer_ms: -1.0,
+            decode_ms: -1.0,
+            hold_ms: -1.0,
+            submit_ms: -1.0,
+            present_ms: -1.0,
             audio_buffer_ms: audio.depth as f32 * 5.0,
             network: 0,
             packets: received,
@@ -364,7 +384,7 @@ mod tests {
             received_fps: 60.0, decoded_fps: 58.0, shown_fps: 57.0,
             bitrate_mbps: 598.0 * 1250.0 * 8.0 / 1e6,
             loss_percent: 3.0 / 800.0 * 100.0,
-            jitter_ms: 0.0, rtt_ms: 4.0, host_ms: 4.0, client_ms: -1.0,
+            jitter_ms: 0.0, rtt_ms: 4.0, host_ms: 4.0, jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0,
             audio_buffer_ms: 20.0, network: 0,
             packets: 598 + 199, packets_lost: 3, packets_recovered: 3 + 2, frames_lost: 1,
             audio_late: 3, audio_concealed: 5, audio_skipped: 5,
@@ -375,7 +395,8 @@ mod tests {
     fn the_overlay_shows_every_field_and_a_dash_for_what_is_not_known() {
         let stats = StreamStats {
             height: 1080, shown_fps: 59.7, network: 1, rtt_ms: 3.2, bitrate_mbps: 18.46, loss_percent: 0.25,
-            jitter_ms: 1.6, host_ms: -1.0, client_ms: 12.0, audio_buffer_ms: 20.0, audio_concealed: 3,
+            jitter_ms: 1.6, host_ms: -1.0, jitter_buffer_ms: -1.0, decode_ms: 4.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: 8.0,
+            audio_buffer_ms: 20.0, audio_concealed: 3,
             ..StreamStats::default()
         };
         assert_eq!(stats.pills(), [
@@ -385,10 +406,21 @@ mod tests {
     }
 
     #[test]
+    fn the_client_time_adds_up_the_parts_that_were_measured() {
+        let unknown = StreamStats { jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0, ..StreamStats::default() };
+        assert_eq!(unknown.client_ms(), -1.0);
+        let all = StreamStats { jitter_buffer_ms: 1.0, decode_ms: 3.5, hold_ms: 0.25, submit_ms: 1.25, present_ms: 8.0,
+            ..unknown };
+        assert_eq!(all.client_ms(), 14.0);
+        assert_eq!(StreamStats { decode_ms: 4.0, present_ms: 2.0, ..unknown }.client_ms(), 6.0);
+    }
+
+    #[test]
     fn the_log_line_says_what_changed() {
         let before = StreamStats { packets: 100, packets_lost: 1, audio_concealed: 2, ..StreamStats::default() };
         let now = StreamStats { width: 1920, height: 1080, packets: 1300, packets_lost: 4, audio_concealed: 5,
-            rtt_ms: 4.0, host_ms: -1.0, client_ms: -1.0, audio_buffer_ms: 20.0, ..StreamStats::default() };
+            rtt_ms: 4.0, host_ms: -1.0, jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0,
+            audio_buffer_ms: 20.0, ..StreamStats::default() };
         let line = now.log_line(&before);
         assert!(line.starts_with("1920x1080 "), "{line}");
         assert!(line.contains("net +1200 pkts lost +3 "), "{line}");

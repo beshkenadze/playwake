@@ -154,7 +154,14 @@ typedef struct {
     float jitter_ms;
     float rtt_ms;
     float host_ms;           /* host: capture to send */
-    float client_ms;         /* client: arrival to the screen */
+    /* The client's time from arrival to the screen, in parts that the core
+     * adds up: jitter buffer, decoder, hand-off to the renderer, submit to
+     * the screen's layer, wait for the screen. */
+    float jitter_buffer_ms;
+    float decode_ms;
+    float hold_ms;
+    float submit_ms;
+    float present_ms;
     float audio_buffer_ms;   /* sound waiting to play */
     uint32_t network;        /* 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular */
     uint64_t packets;

@@ -79,11 +79,12 @@ struct StreamStatsTests {
         let integers: [UInt64] = [UInt64(probe.width), UInt64(probe.height), UInt64(probe.network), probe.packets,
                                   probe.packets_lost, probe.packets_recovered, probe.frames_lost, probe.audio_late,
                                   probe.audio_concealed, probe.audio_skipped]
-        #expect(integers == [1, 2, 13, 14, 15, 16, 17, 18, 19, 20])
+        #expect(integers == [1, 2, 17, 18, 19, 20, 21, 22, 23, 24])
         let floats: [Float] = [probe.received_fps, probe.decoded_fps, probe.shown_fps, probe.bitrate_mbps,
-                               probe.loss_percent, probe.jitter_ms, probe.rtt_ms, probe.host_ms, probe.client_ms,
-                               probe.audio_buffer_ms]
-        #expect(floats == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12])
+                               probe.loss_percent, probe.jitter_ms, probe.rtt_ms, probe.host_ms,
+                               probe.jitter_buffer_ms, probe.decode_ms, probe.hold_ms, probe.submit_ms,
+                               probe.present_ms, probe.audio_buffer_ms]
+        #expect(floats == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
     }
 
     /// An Xbox stream's WebRTC numbers go into the same model and pills.
@@ -116,6 +117,19 @@ struct StreamStatsTests {
         lab.renderFps = 60
         lab.decodeFps = 0
         #expect(lab.streamStats.shown_fps == 0)
+    }
+
+    /// A PC stream's client time comes from the same parts as an Xbox one.
+    @Test func aPcStreamShowsItsClientTime() {
+        // Leaving any part out changes the sum.
+        let stats = PcPlayer.withClientTimes(pw_stream_stats(), decodeMs: 3, holdMs: 2, submitMs: 1, presentMs: 7)
+        #expect(PlaywakeCore.shared.statsPills(stats)[3].hasSuffix("client 13 ms"))
+    }
+
+    /// No frame decoded in the last second: the client time is not known.
+    @Test func aPcStreamWithoutFramesShowsNoClientTime() {
+        let stats = PcPlayer.withClientTimes(pw_stream_stats(), decodeMs: nil, holdMs: 0, submitMs: 0, presentMs: 0)
+        #expect(PlaywakeCore.shared.statsPills(stats)[3].hasSuffix("client —"))
     }
 
     @Test func anUnmeasuredRoundTripShowsAsUnknown() {

@@ -22,6 +22,12 @@ final class PcPlayer {
     private var decodedFrames: UInt64 = 0
     /// Frames the renderer had shown when this stream started.
     private var shownBefore: UInt64 = 0
+    /// Decode times, submit to image, since the last `stats()`.
+    private var decodeSum = 0.0
+    private var decodeCount = 0
+    /// Decode-finish times, so the renderer measures the hand-off as for an Xbox stream.
+    private let clock = DecodeClock()
+    private var nextStamp: Int32 = 0
     private let sound = OpusPlayer()
     private let route = pw_route_new()
     private let inputQueue = DispatchQueue(label: "io.playwake.pc.input", qos: .userInteractive)
@@ -41,6 +47,7 @@ final class PcPlayer {
                endOther: UInt32) -> Bool {
         Self.playing = self
         shownBefore = renderer.snapshotShown()
+        renderer.setDecodeClock(clock)
         sound.start()
         Gamepad.shared.start()
         startInput()
@@ -63,6 +70,7 @@ final class PcPlayer {
             inputTimer = nil
         }
         sound.stop()
+        renderer.setDecodeClock(nil)
         if let decoder {
             VTDecompressionSessionWaitForAsynchronousFrames(decoder)
             VTDecompressionSessionInvalidate(decoder)
@@ -118,12 +126,21 @@ final class PcPlayer {
                                         sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size,
                                         sampleBufferOut: &sample) == noErr, let sample else { return }
+        let stamp = nextStamp
+        nextStamp &+= 1
+        let submitted = CACurrentMediaTime()
         // Asynchronous, so a slow decode does not hold up the sound behind it.
         VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
                                           infoFlagsOut: nil) {
             [weak self] status, _, image, _, _ in
-            guard status == noErr, let image else { return }
-            self?.show(image)
+            guard status == noErr, let image, let self else { return }
+            let finished = CACurrentMediaTime()
+            self.counter.lock()
+            self.decodeSum += finished - submitted
+            self.decodeCount += 1
+            self.counter.unlock()
+            self.clock.finished(stamp)
+            self.show(image, stamp: stamp)
         }
     }
 
@@ -187,17 +204,41 @@ final class PcPlayer {
     func stats() -> pw_stream_stats? {
         counter.lock()
         let decoded = decodedFrames
+        let decodeMs = decodeCount > 0 ? decodeSum / Double(decodeCount) * 1000 : nil
+        (decodeSum, decodeCount) = (0, 0)
         counter.unlock()
         var stats = pw_stream_stats()
-        return pw_pc_stats(decoded, renderer.snapshotShown() - shownBefore, &stats) ? stats : nil
+        guard pw_pc_stats(decoded, renderer.snapshotShown() - shownBefore, &stats) else { return nil }
+        return Self.withClientTimes(stats, decodeMs: decodeMs, holdMs: renderer.snapshotHold(),
+                                    submitMs: renderer.snapshotSubmit(), presentMs: renderer.snapshotPresent())
     }
 
-    private func show(_ image: CVPixelBuffer) {
+    /// The client's parts of a PC stream, as an Xbox stream has them: the
+    /// core adds them up. A PC's frames go to the decoder as they arrive, with
+    /// no jitter buffer.
+    static func withClientTimes(_ stats: pw_stream_stats, decodeMs: Double?, holdMs: Double, submitMs: Double,
+                                presentMs: Double) -> pw_stream_stats {
+        var stats = stats
+        // No frame decoded since the last call: nothing to measure.
+        guard let decodeMs else {
+            (stats.jitter_buffer_ms, stats.decode_ms, stats.hold_ms, stats.submit_ms, stats.present_ms) = (-1, -1, -1, -1, -1)
+            return stats
+        }
+        stats.jitter_buffer_ms = 0
+        stats.decode_ms = Float(decodeMs)
+        stats.hold_ms = Float(holdMs)
+        stats.submit_ms = Float(submitMs)
+        stats.present_ms = Float(presentMs)
+        return stats
+    }
+
+    private func show(_ image: CVPixelBuffer, stamp: Int32) {
         counter.lock()
         decodedFrames += 1
         counter.unlock()
         let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: image), rotation: ._0,
                                   timeStampNs: Int64(CACurrentMediaTime() * 1_000_000_000))
+        frame.timeStamp = stamp
         renderer.renderFrame(frame)
         if !decoded {
             decoded = true

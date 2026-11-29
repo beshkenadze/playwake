@@ -18,9 +18,10 @@ pub unsafe extern "C" fn pw_stream_stats_probe(out: *mut StreamStats) {
     let Some(out) = (unsafe { out.as_mut() }) else { return };
     *out = StreamStats {
         width: 1, height: 2, received_fps: 3.0, decoded_fps: 4.0, shown_fps: 5.0, bitrate_mbps: 6.0,
-        loss_percent: 7.0, jitter_ms: 8.0, rtt_ms: 9.0, host_ms: 10.0, client_ms: 11.0, audio_buffer_ms: 12.0,
-        network: 13, packets: 14, packets_lost: 15, packets_recovered: 16, frames_lost: 17, audio_late: 18,
-        audio_concealed: 19, audio_skipped: 20,
+        loss_percent: 7.0, jitter_ms: 8.0, rtt_ms: 9.0, host_ms: 10.0, jitter_buffer_ms: 11.0, decode_ms: 12.0,
+        hold_ms: 13.0, submit_ms: 14.0, present_ms: 15.0, audio_buffer_ms: 16.0, network: 17, packets: 18,
+        packets_lost: 19, packets_recovered: 20, frames_lost: 21, audio_late: 22, audio_concealed: 23,
+        audio_skipped: 24,
     };
 }
 
@@ -56,7 +57,7 @@ mod tests {
 
     #[test]
     fn hands_the_overlay_its_pills_and_the_log_its_line() {
-        let stats = StreamStats { height: 720, shown_fps: 30.0, rtt_ms: -1.0, host_ms: -1.0, client_ms: -1.0,
+        let stats = StreamStats { height: 720, shown_fps: 30.0, rtt_ms: -1.0, host_ms: -1.0, decode_ms: -1.0,
             jitter_ms: -1.0, audio_buffer_ms: -1.0, ..StreamStats::default() };
         let pills: Vec<String> = serde_json::from_str(&taken(unsafe { pw_stats_pills(&stats) })).unwrap();
         assert_eq!(pills, stats.pills());

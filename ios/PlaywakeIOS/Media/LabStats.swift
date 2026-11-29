@@ -61,7 +61,11 @@ struct LabStats: Equatable {
         stats.jitter_ms = Float(jitterMs)
         stats.rtt_ms = rttMs > 0 ? Float(rttMs) : -1
         stats.host_ms = -1
-        stats.client_ms = Float(clientMs)
+        stats.jitter_buffer_ms = Float(jitterBufferMs)
+        stats.decode_ms = Float(decodeMs)
+        stats.hold_ms = Float(holdMs)
+        stats.submit_ms = Float(submitMs)
+        stats.present_ms = Float(presentMs)
         stats.audio_buffer_ms = Float(audioBufferMs)
         stats.network = switch network { case "wifi": 1; case "ethernet": 2; case "cellular": 3; default: 0 }
         stats.packets = UInt64(max(packets, 0))
