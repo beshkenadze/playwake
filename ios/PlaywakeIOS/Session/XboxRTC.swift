@@ -315,15 +315,16 @@ final class XboxRTC: NSObject {
             if ProcessInfo.processInfo.arguments.contains("-latencyTrials") {
                 self.trials?.run(height: Int(self.options.height))
             }
-            let requested = UserDefaults.standard.integer(forKey: "inputMs")
-            self.inputIntervalMs = (1...16).contains(requested) ? requested : 8
+            // `-inputMs <n>` is a lab run's.
+            let requested = UInt32(clamping: UserDefaults.standard.integer(forKey: "inputMs"))
+            self.inputIntervalMs = Int(pw_input_interval_ms(requested))
             self.inputLogAt = CFAbsoluteTimeGetCurrent()
             let timer = DispatchSource.makeTimerSource(queue: self.inputQueue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(self.inputIntervalMs),
                            leeway: .milliseconds(0))
             timer.setEventHandler { [weak self] in
                 // A tick already queued when sendNow() sent must not repeat it.
-                guard let self, CACurrentMediaTime() - self.lastSendAt >= 0.001 else { return }
+                guard let self, CACurrentMediaTime() - self.lastSendAt >= pw_input_min_gap_ms() / 1000 else { return }
                 self.tick()
             }
             timer.resume()
@@ -369,14 +370,14 @@ final class XboxRTC: NSObject {
     }
 
     /// Sends the pad state now instead of at the next tick, then restarts the
-    /// tick from this packet. Sends stay at least 1 ms apart.
+    /// tick from this packet. Sends stay the core's least gap apart.
     func sendNow() {
         inputQueue.async { [weak self] in
             guard let self, let timer = self.inputTimer else { return }
             let interval = DispatchTimeInterval.milliseconds(self.inputIntervalMs)
-            let wait = 0.001 - (CACurrentMediaTime() - self.lastSendAt)
+            let wait = pw_input_min_gap_ms() / 1000 - (CACurrentMediaTime() - self.lastSendAt)
             if wait > 0 {
-                // Too close to the last packet: send when the 1 ms is over.
+                // Too close to the last packet: send when the core's gap is over.
                 timer.schedule(deadline: .now() + wait, repeating: interval, leeway: .milliseconds(0))
                 return
             }

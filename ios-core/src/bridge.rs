@@ -625,6 +625,19 @@ pub unsafe extern "C" fn pw_is_handshake_ack(text: *const c_char) -> i32 {
     }
 }
 
+/// How often an Xbox stream sends the pad state, in ms: `requested` (a lab
+/// run's) from 1 to 16, else the core's interval.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_input_interval_ms(requested: u32) -> u32 {
+    wire::input_interval_ms(requested)
+}
+
+/// The least gap between two input packets, in ms.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_input_min_gap_ms() -> f64 {
+    wire::INPUT_MIN_GAP_MS
+}
+
 /// Write the 38-byte input packet into `out`. Returns the required length.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_input_packet(

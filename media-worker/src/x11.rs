@@ -724,36 +724,8 @@ pub fn own_key(key: &Key) -> Option<u16> {
     playwake_core::input::Usage::Evdev(code).vk()?;
     (key.shortcut || matches!(key.keysym, 0..=0xff | 0xfd00..=0xffff)).then_some(code)
 }
-/// The Windows virtual-key code of a key that types no text, by its X keysym.
-pub fn virtual_key(keysym: u64) -> Option<u8> {
-    Some(match keysym {
-        0xff08 => 0x08,
-        0xff09 => 0x09,
-        0xff0d | 0xff8d => 0x0d,
-        0xff1b => 0x1b,
-        0xff55 => 0x21,
-        0xff56 => 0x22,
-        0xff57 => 0x23,
-        0xff50 => 0x24,
-        0xff51 => 0x25,
-        0xff52 => 0x26,
-        0xff53 => 0x27,
-        0xff54 => 0x28,
-        0xffff => 0x2e,
-        _ => return None,
-    })
-}
-
 #[cfg(test)]
 mod key_tests {
-    #[test]
-    fn named_keys_get_the_codes_the_app_sends() {
-        assert_eq!(super::virtual_key(0xff0d), Some(0x0d));
-        assert_eq!(super::virtual_key(0xff08), Some(0x08));
-        assert_eq!(super::virtual_key(0xff54), Some(0x28));
-        assert_eq!(super::virtual_key(0x61), None);
-    }
-
     fn own(keycode: u32, keysym: u64) -> Option<u16> {
         super::own_key(&super::Key { keycode, keysym, text: String::new(), shortcut: false, down: true })
     }

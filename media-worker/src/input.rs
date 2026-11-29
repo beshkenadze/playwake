@@ -14,8 +14,7 @@ use std::sync::{Arc, Weak};
 type ChannelState = gst_webrtc::WebRTCDataChannelState;
 
 const AXES: [u16; 4] = [0, 1, 3, 4];
-/// Packets stay at least this far apart, so a fast pad cannot flood the channel.
-const MIN_GAP_MS: f64 = 1.0;
+use playwake_core::wire::INPUT_MIN_GAP_MS as MIN_GAP_MS;
 
 pub struct Input {
     pub sequence: u32,
@@ -407,7 +406,7 @@ impl Keys {
             } else if let Some(code) = x11::own_key(key).filter(|_| self.active) {
                 // The host repeats a held key itself, as it does for Moonlight.
                 if self.held.insert(key.keycode) { self.pc.send(sink, Device::Keyboard, usage(code)); }
-            } else if let Some(code) = x11::virtual_key(key.keysym) {
+            } else if let Some(code) = playwake_core::input::keysym_vk(key.keysym) {
                 sink.key(code, true, 0);
                 sink.key(code, false, 0);
             } else if !key.text.is_empty() {

@@ -771,13 +771,13 @@ fn on_ack(slot: &Slot, channels: &handshake::Channels, data: &str, width: u32, h
     arm_input(slot, w);
 }
 
-/// Starts sending input: on every gamepad change and on an 8 ms tick.
+/// Starts sending input: on every gamepad change and on the core's tick.
 #[cfg(target_os = "linux")]
 fn arm_input(slot: &Slot, w: &mut Worker) {
     if !w.input.armed {
         w.input.armed = true;
         let timer_slot = slot.clone();
-        glib::timeout_add(std::time::Duration::from_millis(8), move || {
+        glib::timeout_add(std::time::Duration::from_millis(playwake_core::wire::INPUT_INTERVAL_MS.into()), move || {
             let mut guard = timer_slot.lock().unwrap();
             let Some(w) = guard.as_mut() else { return glib::ControlFlow::Break };
             if w.send_input(&timer_slot) { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }

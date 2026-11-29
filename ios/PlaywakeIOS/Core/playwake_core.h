@@ -92,6 +92,10 @@ int32_t pw_is_handshake_ack(const char *json);
 
 /// Writes the packet into `out` and returns its length. If `out` is too
 /// small, nothing is written and the required capacity is returned.
+/* How often an Xbox stream sends the pad state, in ms (`requested`, a lab
+ * run's, from 1 to 16, else the core's), and the least gap between packets. */
+uint32_t pw_input_interval_ms(uint32_t requested);
+double pw_input_min_gap_ms(void);
 size_t pw_input_packet(uint32_t sequence, double time, uint16_t buttons,
                        int16_t lx, int16_t ly, int16_t rx, int16_t ry,
                        uint16_t lt, uint16_t rt,

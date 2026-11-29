@@ -155,6 +155,26 @@ pub fn modifier(vk: u8) -> u8 {
     }
 }
 
+/// The Windows virtual-key code of a key that types no text, by its X keysym.
+pub fn keysym_vk(keysym: u64) -> Option<u8> {
+    Some(match keysym {
+        0xff08 => 0x08,
+        0xff09 => 0x09,
+        0xff0d | 0xff8d => 0x0d,
+        0xff1b => 0x1b,
+        0xff55 => 0x21,
+        0xff56 => 0x22,
+        0xff57 => 0x23,
+        0xff50 => 0x24,
+        0xff51 => 0x25,
+        0xff52 => 0x26,
+        0xff53 => 0x27,
+        0xff54 => 0x28,
+        0xffff => 0x2e,
+        _ => return None,
+    })
+}
+
 /// The HID usage that types `c` on a US keyboard, and whether it takes Shift.
 pub fn char_usage(c: char) -> Option<(u16, bool)> {
     /// Usages with their plain and shifted characters.
@@ -209,6 +229,14 @@ mod tests {
 
     fn both(hid: u16, evdev: u16) -> (Option<u8>, Option<u8>) {
         (Usage::Hid(hid).vk(), Usage::Evdev(evdev).vk())
+    }
+
+    #[test]
+    fn named_x_keys_get_the_codes_the_app_sends() {
+        assert_eq!(keysym_vk(0xff0d), Some(0x0d));
+        assert_eq!(keysym_vk(0xff08), Some(0x08));
+        assert_eq!(keysym_vk(0xff54), Some(0x28));
+        assert_eq!(keysym_vk(0x61), None);
     }
 
     #[test]

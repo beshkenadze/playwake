@@ -10,7 +10,7 @@ mod pad;
 mod trackpad;
 
 pub use button::{Button, chord_label};
-pub use keys::{char_usage, modifier};
+pub use keys::{char_usage, keysym_vk, modifier};
 pub use pad::{Binding, PadFromKeys, PadLayout, Source, Target};
 pub use trackpad::{Gesture, Trackpad};
 
