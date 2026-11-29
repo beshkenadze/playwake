@@ -57,7 +57,7 @@ type Slot = Arc<Mutex<Option<Worker>>>;
 /// What a worker shows.
 #[cfg(target_os = "linux")]
 enum Source {
-    Xbox { stun: Option<String> },
+    Xbox { stun: Option<String>, av_sync: bool },
     Pc(protocol::Pc),
     /// The LSFG preview's scene at this rate, with the HUD's title.
     Scene { fps: u32, title: String },
@@ -81,6 +81,8 @@ struct Worker {
     window: Option<u64>,
     lsfg: bool,
     volume: u32,
+    /// Xbox audio plays by the clock, in step with the video.
+    audio_sync: bool,
     tracked: std::collections::HashSet<String>,
     quit: glib::MainLoop,
     start_time: f64,
@@ -365,8 +367,8 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
     use protocol::Command;
     match command {
         Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
-                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, pc } => {
-            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun } };
+                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, av_sync, pc } => {
+            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun, av_sync } };
             start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
                 interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, source);
         }
@@ -395,6 +397,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
             if let Some(w) = slot.lock().unwrap().as_ref() {
                 let queue = w.video.as_ref().and_then(|v| v.queue.clone());
                 let element = w.rtc.as_ref().map(|rtc| rtc.lock().unwrap().element.clone());
+                if let Some(element) = element.as_ref() { pipeline::emit_av_sync(element, w.audio_sync); }
                 let mut st = w.state.lock().unwrap();
                 hud::emit_stats(&mut st, queue.as_ref(), element.as_ref());
             }
@@ -577,7 +580,7 @@ fn start(
     let start_time = clock::now_ms();
     let transport = Arc::new(Mutex::new(transport::Transport::default()));
     let pipeline = gst::Pipeline::builder().name("greenlight-native").build();
-    let rtc = if let Source::Xbox { stun } = &source {
+    let rtc = if let Source::Xbox { stun, .. } = &source {
         match webrtc::build(&pipeline, jitter, stun.as_deref(), transport.clone(), capture_diagnostics) {
             Ok(rtc) => Some(Arc::new(Mutex::new(rtc))),
             Err(error) => { protocol::error(error); return; }
@@ -647,6 +650,7 @@ fn start(
         pipeline: pipeline.clone(), rtc: rtc.clone(), pc: None, state: state.clone(), video: None,
         x11: x11_window, overlay, focus, target_app,
         input, renderer: renderer.clone(), window, lsfg, volume,
+        audio_sync: matches!(source, Source::Xbox { av_sync: true, .. }),
         tracked: std::collections::HashSet::new(), quit: quit.clone(), start_time, input_retry: false,
         hud_active: false, preview, bus_watch: None, pointer, mouse: input::Mouse::default(), keys: input::Keys::new(std::env::var_os("ALLY_MOUSE_DEBUG").is_some()),
         focused: true,
@@ -675,7 +679,7 @@ fn start(
                     Err(error) => { protocol::error(error); w.quit.quit(); }
                 }
             } else if media == "audio" {
-                if let Err(error) = pipeline::attach_audio(&w.pipeline, pad, w.volume, true) {
+                if let Err(error) = pipeline::attach_audio(&w.pipeline, pad, w.volume, true, w.audio_sync) {
                     protocol::error(error);
                     w.quit.quit();
                 }
