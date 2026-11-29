@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import QuartzCore
 import WebRTC
 
@@ -513,7 +514,7 @@ final class XboxRTC: NSObject {
             if self.statsTicks % 5 == 0 {
                 self.logNetwork(report)
                 self.logAudio(report)
-                self.logSync(report)
+                self.logSync(report, video: updated)
             }
             self.stats = updated
             DispatchQueue.main.async { [weak self] in self?.onStats?(updated) }
@@ -587,11 +588,16 @@ final class XboxRTC: NSObject {
         LabLog.write("audio \(Int(packets)) pkt/s rx:\(Int(number(inbound["totalSamplesReceived"]))) concealed:\(Int(number(inbound["concealedSamples"]))) level:\(level) jb:\(jitterBuffer)ms target:\(target)ms minimum:\(minimum)ms")
     }
 
-    /// Audio-video sync over the last 5 s. The lead compares the capture
-    /// times (sender NTP, ms) audio and video play now; positive, the audio
-    /// is ahead. Sync's own delay is target minus minimum: the minimum leaves
-    /// out what sync and other constraints add.
-    private func logSync(_ report: RTCStatisticsReport) {
+    /// Audio-video sync over the last 5 s; positive leads mean the audio is
+    /// ahead of the picture.
+    /// - `measured`: the capture times (sender NTP, ms) audio and video play
+    ///   now. libwebrtc estimates the video's only while it syncs the two.
+    /// - `estimated`: the video's path (jitter buffer, decode, submit, vsync
+    ///   wait) less the audio's (jitter buffer, output latency), if both
+    ///   leave the console together.
+    /// - `extra`: jitter buffer target less minimum, what sync and other
+    ///   playout constraints add to each stream.
+    private func logSync(_ report: RTCStatisticsReport, video stats: LabStats) {
         let all = report.statistics.values
         func inbound(_ kind: String) -> [String: NSObject]? {
             all.first { $0.type == "inbound-rtp" && $0.values["kind"] as? String == kind }?.values
@@ -599,14 +605,20 @@ final class XboxRTC: NSObject {
         guard let audio = inbound("audio"), let video = inbound("video") else { return }
         let audioAt = number(audio["estimatedPlayoutTimestamp"])
         let videoAt = number(video["estimatedPlayoutTimestamp"])
-        let lead = audioAt > 0 && videoAt > 0 ? String(format: "%.0f", audioAt - videoAt) : "n/a"
-        func added(_ kind: String, _ values: [String: NSObject]) -> String {
-            let emitted = delta("\(kind)SyncEmitted", values["jitterBufferEmittedCount"])
-            let extra = delta("\(kind)SyncTarget", values["jitterBufferTargetDelay"])
-                - delta("\(kind)SyncMinimum", values["jitterBufferMinimumDelay"])
-            return String(format: "%.1f", emitted > 0 ? extra / emitted * 1000 : 0)
+        let measured = audioAt > 0 && videoAt > 0 ? String(format: "%.0f", audioAt - videoAt) : "n/a"
+        func perSample(_ kind: String, _ values: [String: NSObject], _ stat: String) -> Double {
+            let emitted = delta("\(kind)Sync\(stat)Emitted", values["jitterBufferEmittedCount"])
+            let value = delta("\(kind)Sync\(stat)", values[stat])
+            return emitted > 0 ? value / emitted * 1000 : 0
         }
-        LabLog.write("av sync: audio leads video by \(lead) ms | sync adds audio \(added("audio", audio)) ms video \(added("video", video)) ms")
+        func extra(_ kind: String, _ values: [String: NSObject]) -> Double {
+            perSample(kind, values, "jitterBufferTargetDelay") - perSample(kind, values, "jitterBufferMinimumDelay")
+        }
+        let session = AVAudioSession.sharedInstance()
+        let audioPath = perSample("audio", audio, "jitterBufferDelay") + (session.outputLatency + session.ioBufferDuration) * 1000
+        let videoPath = stats.jitterBufferMs + stats.decodeMs + stats.submitMs + stats.presentMs
+        LabLog.write(String(format: "av sync: audio leads video measured %@ ms estimated %.0f ms (video %.0f, audio %.0f) | extra delay audio %.1f video %.1f ms",
+                            measured, videoPath - audioPath, videoPath, audioPath, extra("audio", audio), extra("video", video)))
     }
 
     private func number(_ value: NSObject?) -> Double {
