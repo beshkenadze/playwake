@@ -79,10 +79,17 @@ fn window_output(decoder: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// What the hardware path can do. A VA frame reaches the screen through
+/// vapostproc, which a driver without video processing does not have.
+fn hardware_path(postproc: bool, probe: impl FnOnce() -> Hardware) -> Hardware {
+    if postproc { probe() } else { Hardware::Missing }
+}
+
 /// The decoder for a codec, its options and what the hardware decoder does.
 pub fn choose_decoder(codec: Codec) -> Result<(String, String, Hardware), String> {
     let (parser, hardware_decoder, _) = elements(codec)?;
-    let hardware = probe::hardware(codec, parser, hardware_decoder);
+    let hardware = hardware_path(gst::ElementFactory::find("vapostproc").is_some(),
+        || probe::hardware(codec, parser, hardware_decoder));
     let choices = decoders(codec, hardware, std::env::var("ALLY_DECODER").ok().as_deref())?;
     let name = choices.iter()
         .find(|c| gst::ElementFactory::find(c).is_some())
@@ -629,6 +636,12 @@ mod tests {
         assert_eq!(decoders(Codec::H264, Hardware::Immediate, None).unwrap(), ["vah264dec", "avdec_h264"]);
         assert_eq!(decoders(Codec::H264, Hardware::HoldsFrame, None).unwrap(), ["avdec_h264", "vah264dec"]);
         assert_eq!(decoders(Codec::Hevc, Hardware::Missing, None).unwrap(), ["avdec_h265", "vah265dec"]);
+    }
+
+    #[test]
+    fn va_decode_without_vapostproc_counts_as_no_hardware() {
+        assert_eq!(hardware_path(false, || Hardware::Immediate), Hardware::Missing);
+        assert_eq!(hardware_path(true, || Hardware::Immediate), Hardware::Immediate);
     }
 
     #[test]
