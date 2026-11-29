@@ -88,8 +88,10 @@ fn hardware_path(postproc: bool, probe: impl FnOnce() -> Hardware) -> Hardware {
 /// The decoder for a codec, its options and what the hardware decoder does.
 pub fn choose_decoder(codec: Codec) -> Result<(String, String, Hardware), String> {
     let (parser, hardware_decoder, _) = elements(codec)?;
+    let started = std::time::Instant::now();
     let hardware = hardware_path(gst::ElementFactory::find("vapostproc").is_some(),
         || probe::hardware(codec, parser, hardware_decoder));
+    eprintln!("decoder probe: {hardware_decoder} {hardware:?} in {} ms", started.elapsed().as_millis());
     let choices = decoders(codec, hardware, std::env::var("ALLY_DECODER").ok().as_deref())?;
     let name = choices.iter()
         .find(|c| gst::ElementFactory::find(c).is_some())
