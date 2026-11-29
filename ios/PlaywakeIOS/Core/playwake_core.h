@@ -67,6 +67,17 @@ void pw_keepalive(void);
 
 char *pw_xbox_channels(void);
 int32_t pw_is_h264_baseline(const char *profile_level_id);
+/// The shared preferences as JSON (free with pw_free_string), and changes to them: 0 on success.
+char *pw_preferences(void);
+int32_t pw_update_preferences(const char *patch);
+/// Takes in settings the app kept itself (session_store::OldSettings as JSON); 0 once saved.
+int32_t pw_adopt_old_settings(const char *old);
+/// What the settings offer, as JSON; free with pw_free_string.
+char *pw_settings_choices(void);
+/// The width and height of the Xbox stream `height` pixels high.
+void pw_xbox_dimensions(uint32_t height, uint32_t *width, uint32_t *height_out);
+uint32_t pw_next_xbox_bitrate(uint32_t current, int32_t steps);
+uint32_t pw_next_pc_bitrate(uint32_t current, int32_t steps);
 uint32_t pw_xbox_fps(void);
 uint32_t pw_pacing_queue_limit(void);
 int32_t pw_frame_pacing(void);

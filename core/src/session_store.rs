@@ -180,12 +180,6 @@ impl Preferences {
         (!cloud).then_some(self.bitrate_mbps * 1000)
     }
 
-    /// The PC stream options for a player with this screen, as set here.
-    pub fn pc_options(self, screen: crate::pc::Panel, hevc: bool, hdr_screen: bool) -> crate::pc::Options {
-        crate::pc::Options { screen, hevc, hdr_screen, height: self.pc_stream_height, fps: self.pc_fps,
-            bitrate_mbps: self.pc_bitrate_mbps, hdr_off: !self.pc_hdr }
-    }
-
     pub fn lsfg_flow_scale(self) -> &'static str {
         if self.lsfg_flow_percent == 75 { "0.75" } else { "1.0" }
     }
@@ -301,6 +295,26 @@ impl OldSettings {
         if let Some(off) = self.pc_hdr_off { prefs.pc_hdr = !off; }
         normalized(prefs)
     }
+}
+
+/// `prefs` with the fields `patch` names set to its values, brought within
+/// what the settings offer; `None` when `patch` is no object or a value does
+/// not fit its field.
+pub fn patched(prefs: Preferences, patch: &serde_json::Value) -> Option<Preferences> {
+    let mut value = serde_json::to_value(prefs).ok()?;
+    let (Some(fields), Some(changes)) = (value.as_object_mut(), patch.as_object()) else { return None };
+    for (key, change) in changes {
+        fields.insert(key.clone(), change.clone());
+    }
+    serde_json::from_value(value).ok().map(normalized)
+}
+
+/// Saves the saved preferences with `patch` (see [`patched`]) applied.
+pub fn update(patch: &serde_json::Value) -> io::Result<Preferences> {
+    let prefs = patched(load_preferences(), patch)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "preferences patch"))?;
+    save_preferences(prefs)?;
+    Ok(prefs)
 }
 
 /// Saves the saved preferences with `old` taken in. The client forgets its
@@ -507,6 +521,15 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn a_patch_sets_the_fields_it_names_within_the_settings() {
+        let saved = Preferences { jitter_ms: 30, ..Preferences::default() };
+        let prefs = patched(saved, &serde_json::json!({"bitrate_mbps": 90, "stats": "compact"})).unwrap();
+        assert_eq!((prefs.bitrate_mbps, prefs.stats, prefs.jitter_ms), (40, StatsMode::Compact, 30));
+        assert!(patched(saved, &serde_json::json!({"stats": "loud"})).is_none());
+        assert!(patched(saved, &serde_json::json!([1])).is_none());
+    }
 
     #[test]
     fn old_settings_take_the_place_of_the_saved_ones_they_name() {
