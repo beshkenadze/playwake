@@ -23,9 +23,16 @@ struct LibraryGrid<Item: LibraryItem>: View {
     @Binding var columns: Int
     let play: (Item) -> Void
 
-    /// The adaptive grid's count: 140-point tiles 16 apart inside 20 on each side.
-    static func columns(width: CGFloat) -> Int {
-        max(1, Int((width - 40 + 16) / (140 + 16)))
+    /// Tiles across a grid `width` wide whose rows have `height` between the
+    /// bars: at least 140 points wide, 16 apart inside 20 on each side, and
+    /// narrow enough that a row (a 2:3 cover, its name and the selection
+    /// frame) fits that height whole.
+    static func columns(width: CGFloat, height: CGFloat) -> Int {
+        let byWidth = max(1, Int((width - 40 + 16) / (140 + 16)))
+        let cover = height - 2 * PadReveal.margin - coverNameHeight
+        guard cover > 0 else { return byWidth }
+        let byHeight = Int(((width - 40 + 16) / (cover * 2 / 3 + 16)).rounded(.up))
+        return max(byWidth, byHeight)
     }
 
     /// Each letter with the first game filed under it, in grid order.
@@ -43,7 +50,7 @@ struct LibraryGrid<Item: LibraryItem>: View {
                             .foregroundStyle(Theme.muted)
                             .padding(.top, 80)
                     }
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 140), spacing: 16)],
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: max(columns, 1)),
                               alignment: .leading, spacing: 20) {
                         ForEach(games) { game in
                             Button { play(game) } label: { CoverTile(game: game) }
@@ -55,7 +62,10 @@ struct LibraryGrid<Item: LibraryItem>: View {
                     .padding(.vertical, 12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .onGeometryChange(for: Int.self) { Self.columns(width: $0.size.width) } action: { columns = $0 }
+                // The size is what the bars and the screen's edges leave.
+                .onGeometryChange(for: Int.self) { Self.columns(width: $0.size.width, height: $0.size.height) } action: {
+                    columns = $0
+                }
                 .padScroll()
                 let letters = letters
                 if query.isEmpty, letters.count > 1 {
@@ -67,6 +77,10 @@ struct LibraryGrid<Item: LibraryItem>: View {
         }
     }
 }
+
+/// The space a tile's name takes below its cover: the gap and one line of
+/// the 13-point name.
+let coverNameHeight: CGFloat = 7 + 16
 
 /// A 2:3 cover with the game's name below it.
 struct CoverTile<Item: LibraryItem>: View {

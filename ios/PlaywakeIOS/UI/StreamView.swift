@@ -65,14 +65,6 @@ struct StreamView: View {
         }, including: tapsTaken ? .subviews : .all)
         .background { shortcuts }
         .onAppear {
-            #if DEBUG && !targetEnvironment(macCatalyst)
-            // `-uiLandscape`: UI tests turn the stream sideways; the simulator
-            // does not follow `XCUIDevice.orientation` here.
-            if ProcessInfo.processInfo.arguments.contains("-uiLandscape") {
-                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
-            }
-            #endif
             TouchPad.shared.load(game: controller.padGame)
             VirtualPad.shared.setActive(padActive)
             keyboardMouse.setStreamActive(padActive)

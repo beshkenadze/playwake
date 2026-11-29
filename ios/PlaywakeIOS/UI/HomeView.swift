@@ -56,12 +56,10 @@ struct HomeView: View {
 }
 
 private extension View {
-    /// The controller mark, and a bar that hides what scrolls under it up to
-    /// the top of the screen.
+    /// The controller mark in the bar. The bar stays the system's, which
+    /// lets what scrolls under it show through.
     func controllerBadge() -> some View {
         toolbar { ToolbarItem(placement: .topBarLeading) { ControllerBadge() } }
-            .toolbarBackground(Theme.canvas, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 
@@ -308,7 +306,10 @@ struct CloudView: View {
         }
         .background(Theme.canvas)
         .navigationTitle("Xbox Cloud")
-        .searchable(text: $query, isPresented: $searching, prompt: "Search \(controller.cloud.count) games")
+        .searchable(text: $query, isPresented: $searching,
+                    // Always shown: a field that hid while scrolling would change the room
+                    // for the rows, and with it the grid, under the selection.
+                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(controller.cloud.count) games")
         .padPage(.section(.cloud), libraryPage(
             groups: [PadNavigator.Group(items: games.map { game in .init(id: game.id) { controller.startCloud(game) } },
                                         columns: columns)],
@@ -358,7 +359,7 @@ struct PcView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
                 }
-                .padScroll()
+                .padScroll(.horizontal)
             }
             if !controller.pcStatus.isEmpty {
                 Text(controller.pcStatus)
@@ -385,7 +386,10 @@ struct PcView: View {
         }
         .background(Theme.canvas)
         .navigationTitle("PC")
-        .searchable(text: $query, isPresented: $searching, prompt: "Search \(controller.pcGames.count) apps")
+        .searchable(text: $query, isPresented: $searching,
+                    // Always shown: a field that hid while scrolling would change the room
+                    // for the rows, and with it the grid, under the selection.
+                    placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(controller.pcGames.count) apps")
         .padPage(.section(.pcs), libraryPage(
             groups: [
                 PadNavigator.Group(items: unpaired.map { computer in

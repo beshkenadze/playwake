@@ -346,3 +346,53 @@ struct PadHelperTests {
         #expect(letterJump(games, from: "gone", 1) == nil)
     }
 }
+
+struct PadRevealTests {
+    private let visible: ClosedRange<CGFloat> = 100...400
+
+    @Test func anItemSeenWholeDoesNotScroll() {
+        #expect(PadReveal.anchor(item: 150...300, visible: visible) == nil)
+    }
+
+    /// The selection frame counts: an item touching a bar is not seen whole.
+    @Test func anItemAgainstABarScrolls() {
+        #expect(PadReveal.anchor(item: 102...250, visible: visible) != nil)
+        #expect(PadReveal.anchor(item: 250...398, visible: visible) != nil)
+    }
+
+    /// The anchor lines the item up with the same point of the visible part:
+    /// it starts `anchor * room` into it, `room` the space left beside it.
+    @Test func anItemAboveGoesJustBelowTheTopBar() throws {
+        let anchor = try #require(PadReveal.anchor(item: 40...240, visible: visible))
+        #expect(abs(anchor * 100 - PadReveal.margin) < 0.001)
+    }
+
+    @Test func anItemBelowGoesJustAboveTheBottomBar() throws {
+        let anchor = try #require(PadReveal.anchor(item: 380...580, visible: visible))
+        #expect(abs(anchor * 100 - (100 - PadReveal.margin)) < 0.001)
+    }
+
+    /// No room for a margin at both ends, or none at all: the middle, so the
+    /// selection frame is not pushed past one bar.
+    @Test func anItemThatBarelyFitsGoesToTheMiddle() {
+        #expect(PadReveal.anchor(item: 0...290, visible: visible) == 0.5)
+        #expect(PadReveal.anchor(item: 0...320, visible: visible) == 0.5)
+    }
+}
+
+struct LibraryColumnsTests {
+    /// Upright, the width decides: 140-point tiles. The sizes are an iPhone
+    /// 17 Pro's grid between the bars.
+    @Test func anUprightPhoneKeepsTwoColumns() {
+        #expect(LibraryGrid<CloudGame>.columns(width: 368, height: 563) == 2)
+    }
+
+    /// Sideways the rows are short: more, narrower tiles so a row fits.
+    @Test func aRowFitsTheHeightBetweenTheBars() {
+        let width: CGFloat = 716, height: CGFloat = 200
+        let columns = LibraryGrid<CloudGame>.columns(width: width, height: height)
+        let tile = (width - 40 - 16 * CGFloat(columns - 1)) / CGFloat(columns)
+        #expect(tile * 3 / 2 + coverNameHeight + 2 * PadReveal.margin <= height)
+        #expect(columns > LibraryGrid<CloudGame>.columns(width: width, height: 2000))
+    }
+}

@@ -13,6 +13,14 @@ struct AppView: View {
         }
         .tint(Theme.mint)
         .onAppear {
+            #if DEBUG && !targetEnvironment(macCatalyst)
+            // `-uiLandscape`: UI tests turn Playwake sideways; the simulator
+            // does not follow `XCUIDevice.orientation`.
+            if ProcessInfo.processInfo.arguments.contains("-uiLandscape") {
+                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
+            }
+            #endif
             controller.restore()
             // At launch rather than with the first stream: a pad paired
             // before Playwake opened shows and works the menus.
@@ -23,6 +31,9 @@ struct AppView: View {
             PadNavigator.shared.runScript()
             #endif
         }
+        #if DEBUG
+        .background { if ProcessInfo.processInfo.arguments.contains("-padKeys") { PadKeyShortcuts() } }
+        #endif
         .onChange(of: scenePhase) { _, phase in
             // A try waiting to start a broken PC stream again goes too.
             if phase == .background && (controller.streaming || controller.retryWaits) {

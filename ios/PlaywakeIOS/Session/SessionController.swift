@@ -850,6 +850,22 @@ final class SessionController: ObservableObject {
             device = DeviceCode(url: URL(string: "https://www.microsoft.com/link?otc=K7PMQ2XD"),
                                 code: "K7PM-Q2XD", prefilled: true)
         case "cloud": section = .cloud
+        case "library":
+            // Thirty games: several rows even sideways.
+            section = .cloud
+            let names: [String] = [
+                "Amber Coast", "Ash Garden", "Basalt Run", "Brass Hollow", "Cinder Vale", "Copper Sky",
+                "Delta Drift", "Dune Sparrow", "Echo Harbor", "Ember Reach", "Fern Station", "Frost Lantern",
+                "Glass Tide", "Granite Song", "Harbor Lights", "Hollow Pines", "Iron Meadow", "Ivory Gate",
+                "Juniper Line", "Kite Valley", "Lumen Fields", "Maple Signal", "Nickel Bay", "Onyx Trail",
+                "Paper Comet", "Quartz Isle", "Rust Orchard", "Slate Canyon", "Tidal Forge", "Velvet Peak",
+            ]
+            cloud = names.indices.map { (index: Int) -> CloudGame in
+                let name = names[index]
+                let monogram = name.split(separator: " ").compactMap(\.first).map(String.init).joined()
+                return CloudGame(id: "l\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)),
+                                 monogram: monogram, hue: Double(index * 37 % 360))
+            }
         case "settings":
             section = .settings
             statsMode = .off
