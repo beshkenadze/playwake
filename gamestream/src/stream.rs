@@ -610,7 +610,8 @@ mod tests {
                 let number = [datagram[6], datagram[7]];
                 if length > 10 && datagram[4] & 0x0f == 6 && datagram[5] == CHANNEL_URGENT && !seen.contains(&number) {
                     seen.push(number);
-                    let _ = asked.send(opened(&datagram[10..length]));
+                    // Timed where the host gets it, not where the test reads it.
+                    let _ = asked.send((opened(&datagram[10..length]), Instant::now()));
                 }
             }
         });
@@ -648,8 +649,9 @@ mod tests {
         let sent = Instant::now();
         let mut asked_at = Vec::new();
         for _ in 0..2 {
-            assert_eq!(requests.recv_timeout(Duration::from_secs(2)), Ok((control::REQUEST_IDR, vec![0, 0])));
-            asked_at.push(sent.elapsed());
+            let (request, at) = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(request, (control::REQUEST_IDR, vec![0, 0]));
+            asked_at.push(at.duration_since(sent));
         }
         assert!(asked_at[0] >= RECEIVE_WAIT * 9 / 10, "{asked_at:?}");
         assert!(asked_at[1] - asked_at[0] >= KEY_FRAME_REQUEST_GAP / 2, "{asked_at:?}");
