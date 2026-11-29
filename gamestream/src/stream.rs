@@ -636,16 +636,15 @@ mod tests {
             sender.send_to(&packet, to).unwrap();
         }
         assert!(matches!(frames.recv_timeout(Duration::from_secs(2)), Ok(Event::Video(Frame { index: 1, key: true, .. }))));
-        // The statistics count what came.
-        let counted = tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None);
-        assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64, 0));
         // A whole frame and silence ask for nothing. Requests for the first
         // key frame, if the machine was slow to deliver it, end here too.
         while requests.recv_timeout(KEY_FRAME_REQUEST_GAP + RECEIVE_WAIT).is_ok() {}
         // The end of the next frame never comes, and the host sends nothing
         // more on a still picture: the client asks once the host has been
         // quiet, and asks again while no key frame comes.
-        sender.send_to(&crate::video::tests::packets(2, false, &[2; 40], 1)[0], to).unwrap();
+        let mut cut_off = crate::video::tests::packets(2, false, &[2; 40], 1).remove(0);
+        cut_off[2..4].copy_from_slice(&(first.len() as u16).to_be_bytes());
+        sender.send_to(&cut_off, to).unwrap();
         let sent = Instant::now();
         let mut asked_at = Vec::new();
         for _ in 0..2 {
@@ -657,6 +656,11 @@ mod tests {
 
         stop.store(true, Ordering::Relaxed);
         player.join().unwrap();
+        // The statistics count every packet that came. Read once the thread
+        // is done: the frame goes out before its parity packet is counted,
+        // and the client only asked for a key frame after the last packet.
+        let counted = tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None);
+        assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64 + 1, 0));
         drop(control);
         host.join().unwrap();
     }
