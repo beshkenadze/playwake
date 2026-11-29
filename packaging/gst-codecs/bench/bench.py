@@ -5,7 +5,7 @@ Runs on the device under test with the system's python3, PyGObject and ffprobe.
 
   bench.py run --decoder vah264dec --streams DIR --patched DIR --out DIR [--runs 2]
       every stream in DIR (*.h264), with each libgstcodecs, in three modes:
-        live             live source paced at 60 fps: decoder latency, MD5 of every frame (NV12 in memory)
+        live             live source paced at the stream's rate: decoder latency, MD5 of every frame
         live-max         live source, no pacing, frames stay in GPU memory: throughput, low-latency path on
         live-max-sysmem  the same with every frame copied to memory as NV12
         normal           non-live source, no pacing, GPU memory: throughput without the low-latency path
@@ -30,7 +30,6 @@ import sys
 import threading
 import time
 
-FPS = 60
 WARMUP = 5
 MODES = ("live", "live-max", "live-max-sysmem", "normal")
 
@@ -62,6 +61,21 @@ def access_units(Gst, path):
         buffer.unmap(info)
     pipeline.set_state(Gst.State.NULL)
     return units
+
+
+def frame_rate(units):
+    """The stream's frame rate from its SPS: time_scale / (2 * num_units_in_tick), 60 without timing."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import sps
+    data = units[0][0]
+    for start in (m + 3 for m in range(len(data) - 3) if data[m:m + 3] == b"\x00\x00\x01"):
+        if data[start] & 0x1F == 7:
+            end = data.find(b"\x00\x00\x01", start)
+            fields = {name: value for name, _kind, value in
+                      sps.parse(sps.unescape(data[start + 1:end if end > 0 else len(data)]))}
+            if fields.get("timing_info_present_flag"):
+                return fields["time_scale"] / (2 * fields["num_units_in_tick"])
+    return 60.0
 
 
 def presentation_ranks(path, count):
@@ -168,13 +182,14 @@ def measure(args):
     puller = threading.Thread(target=pull, daemon=True)
     pipeline.set_state(Gst.State.PLAYING)
     puller.start()
-    duration = Gst.SECOND // FPS
+    fps = frame_rate(units)
+    duration = int(Gst.SECOND / fps)
     usage = resource.getrusage(resource.RUSAGE_SELF)
     with GpuBusy(args.decoder) as gpu:
         start = time.monotonic()
         for index, (data, _key) in enumerate(units):
             if paced:
-                delay = start + index / FPS - time.monotonic()
+                delay = start + index / fps - time.monotonic()
                 if delay > 0:
                     time.sleep(delay)
             buffer = Gst.Buffer.new_wrapped(data)

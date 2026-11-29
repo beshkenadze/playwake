@@ -78,13 +78,20 @@ def parse(rbsp):
     f("level_idc", 8)
     f("seq_parameter_set_id", "ue")
     if profile in HIGH_PROFILES:
-        if f("chroma_format_idc", "ue") == 3:
+        chroma = f("chroma_format_idc", "ue")
+        if chroma == 3:
             f("separate_colour_plane_flag", 1)
         f("bit_depth_luma_minus8", "ue")
         f("bit_depth_chroma_minus8", "ue")
         f("qpprime_y_zero_transform_bypass_flag", 1)
         if f("seq_scaling_matrix_present_flag", 1):
-            raise SystemExit("scaling matrices are not supported")
+            for i in range(8 if chroma != 3 else 12):
+                if f(f"seq_scaling_list_present_flag_{i}", 1):
+                    last = following = 8
+                    for j in range(16 if i < 6 else 64):
+                        if following:
+                            following = (last + f(f"delta_scale_{i}_{j}", "se") + 256) % 256
+                        last = following or last
     f("log2_max_frame_num_minus4", "ue")
     poc_type = f("pic_order_cnt_type", "ue")
     if poc_type == 0:

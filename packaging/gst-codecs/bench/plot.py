@@ -59,21 +59,22 @@ def main():
         ax.scatter(xs, top, marker="x", color="black", zorder=3, label="max" if variant == "patched" else None)
     ax.set_xticks(range(len(streams)), streams, rotation=15)
     ax.set_ylabel("decoder in → out, ms")
-    ax.set_title(f"{title}: decoder latency, live source at 60 fps")
+    ax.set_title(f"{title}: decoder latency, live source at the stream's rate")
     ax.axhline(1000 / 60, color="grey", linestyle=":", linewidth=1)
-    ax.text(len(streams) - 0.5, 1000 / 60, "one frame", va="bottom", ha="right", color="grey")
+    ax.text(len(streams) - 0.5, 1000 / 60, "one frame at 60 fps", va="bottom", ha="right", color="grey")
     ax.legend()
     fig.tight_layout()
     fig.savefig(results / "latency.png", dpi=120)
 
     # Latency of every frame of the stream most like Xbox.
+    xbox = next((s for s in streams if s.startswith(("xbox-poc0", "4k120"))), streams[0])
     fig, ax = plt.subplots(figsize=(10, 3.5))
     for variant in VARIANTS:
-        values = latencies.get(("xbox-poc0.h264", variant, runs[0]), [])
+        values = latencies.get((xbox, variant, runs[0]), [])
         ax.plot(values, color=COLORS[variant], label=variant, linewidth=1)
     ax.set_xlabel("frame")
     ax.set_ylabel("ms")
-    ax.set_title(f"{title}: xbox-poc0, latency of each frame")
+    ax.set_title(f"{title}: {xbox}, latency of each frame")
     ax.legend()
     fig.tight_layout()
     fig.savefig(results / "latency-frames.png", dpi=120)
@@ -103,7 +104,7 @@ def main():
 
     lines = [f"# {title}", "",
              "Decoder latency: time from a frame entering the decoder to the decoded frame leaving it",
-             "(pad probes), live source paced at 60 fps, first 5 frames left out. Throughput: no pacing.",
+             "(pad probes), live source paced at the stream's frame rate, first 5 frames left out. Throughput: no pacing.",
              "Same frames: every output frame's MD5, in output order, equal between the two libraries",
              f"(and between runs {', '.join(runs)}), every frame out and no error. Throughput, CPU and GPU:",
              "first frame into the decoder to last frame out of it, no hashing; frames stay in GPU memory,",

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Makes the bench's H.264 streams: 1080p60, 360 frames each. Runs inside the
-# bench image (ffmpeg with x264, PyGObject). usage: streams.sh <bench dir> <out dir>
+# bench image (ffmpeg with x264, PyGObject). usage: streams.sh <bench dir> <out dir> [4k]
+#   with 4k: only xbox-poc0 at 3840x2160, 60 and 120 fps (4k60-poc0, 4k120-poc0)
 #   xbox-poc2      High, no B-frames, one reference frame, POC type 2, DPB of one frame
 #   xbox-poc0      the same with POC type 0, as hardware encoders write it
 #   baseline-novui constrained Baseline with POC type 0 and no VUI
@@ -8,8 +9,24 @@
 #   interlaced     High, MBAFF interlaced
 #   loss-poc0      xbox-poc0 without five P-frames, as after packet loss
 set -euo pipefail
-bench=$1; out=$2
+bench=$1; out=$2; set=${3:-}
 mkdir -p "$out"; cd "$out"
+if [[ $set == 4k ]]; then
+    for rate in 60 120; do
+        ffmpeg -loglevel error -y -f lavfi -i "testsrc2=size=3840x2160:rate=$rate" -frames:v 360 -pix_fmt yuv420p \
+            -c:v libx264 -preset veryfast -profile:v high -bf 16 -refs 1 \
+            -x264-params keyint=600:scenecut=0:b-bias=-100:weightb=0:b-pyramid=none -f h264 raw.h264
+        python3 "$bench/sps.py" raw.h264 "4k$rate-poc0.h264" max_num_ref_frames=1 max_num_reorder_frames=0 \
+            max_dec_frame_buffering=1
+        a=$(ffmpeg -loglevel error -i raw.h264 -f framemd5 - | grep -v '^#' | md5sum)
+        b=$(ffmpeg -loglevel error -i "4k$rate-poc0.h264" -f framemd5 - | grep -v '^#' | md5sum)
+        [[ $a == "$b" ]] || { echo "SPS rewrite changed the pictures of 4k$rate" >&2; exit 1; }
+        rm raw.h264
+    done
+    sha256sum *.h264 | tee SHA256SUMS
+    cat "$bench/streams.sh" "$bench/sps.py" "$bench/bench.py" | sha256sum | cut -d' ' -f1 > RECIPE
+    exit 0
+fi
 src="-f lavfi -i testsrc2=size=1920x1080:rate=60 -frames:v 360 -pix_fmt yuv420p"
 x264() { local name=$1; shift; ffmpeg -loglevel error -y $src -c:v libx264 -preset veryfast -threads 1 "$@" -f h264 "$name"; }
 # A B-frame bias of -100 never picks a B-frame; bframes > 0 makes x264 write POC type 0.
