@@ -1,6 +1,7 @@
 //! Video/audio branch construction and pad probes.
 
-use crate::{clock, protocol, state::{State, Timing}};
+use crate::{clock, probe, protocol, state::{State, Timing}};
+use playwake_core::decoder::{self, Decoder, Hardware};
 use gamestream::Codec;
 use gstreamer as gst;
 use gstreamer::glib;
@@ -18,25 +19,37 @@ pub struct VideoBranch {
     pub conversion: Option<String>,
 }
 
-/// The parser of a codec and its decoders, best first.
-fn elements(codec: Codec) -> Result<(&'static str, [&'static str; 2]), String> {
+/// The parser of a codec, its hardware decoder and its software one.
+fn elements(codec: Codec) -> Result<(&'static str, &'static str, &'static str), String> {
     match codec {
-        Codec::H264 => Ok(("h264parse", ["vah264dec", "avdec_h264"])),
-        Codec::Hevc => Ok(("h265parse", ["vah265dec", "avdec_h265"])),
+        Codec::H264 => Ok(("h264parse", "vah264dec", "avdec_h264")),
+        Codec::Hevc => Ok(("h265parse", "vah265dec", "avdec_h265")),
         Codec::Av1 => Err("AV1 streams are not supported".into()),
     }
 }
 
-/// The decoders to try for a codec, best first. `preferred` (ALLY_DECODER)
-/// goes first when it decodes this codec; the launcher names an H.264 one.
-fn decoders(codec: Codec, preferred: Option<&str>) -> Result<Vec<String>, String> {
-    let mut choices: Vec<String> = elements(codec)?.1.map(String::from).to_vec();
+/// The decoders to try for a codec, best first, as the core's rule orders
+/// them for what the hardware decoder does. `preferred` (ALLY_DECODER, set by
+/// hand for debugging) goes first when it decodes this codec.
+fn decoders(codec: Codec, hardware: Hardware, preferred: Option<&str>) -> Result<Vec<String>, String> {
+    let (_, hardware_decoder, software_decoder) = elements(codec)?;
+    let mut choices: Vec<String> = decoder::order(hardware).iter().map(|kind| match kind {
+        Decoder::Hardware => hardware_decoder.to_owned(),
+        Decoder::Software => software_decoder.to_owned(),
+    }).collect();
     let family = if codec == Codec::Hevc { "h265" } else { "h264" };
     if let Some(preferred) = preferred.filter(|name| name.contains(family)) {
         choices.retain(|choice| choice != preferred);
         choices.insert(0, preferred.to_owned());
     }
     Ok(choices)
+}
+
+/// A decoder's options unless ALLY_DECODER_OPTS names others (an empty value
+/// counts). libav on one thread hands each frame on as soon as it is decoded;
+/// its frame threads would hold frames back.
+fn default_options(decoder: &str) -> &'static str {
+    if decoder.starts_with("avdec_") { "max-threads=1" } else { "" }
 }
 
 /// The audio branch's depayloader and sink options. Only PulseAudio's sink
@@ -66,13 +79,16 @@ fn window_output(decoder: &str) -> (&'static str, &'static str) {
     }
 }
 
-pub fn choose_decoder(codec: Codec) -> Result<(String, String), String> {
-    let choices = decoders(codec, std::env::var("ALLY_DECODER").ok().as_deref())?;
+/// The decoder for a codec, its options and what the hardware decoder does.
+pub fn choose_decoder(codec: Codec) -> Result<(String, String, Hardware), String> {
+    let (parser, hardware_decoder, _) = elements(codec)?;
+    let hardware = probe::hardware(codec, parser, hardware_decoder);
+    let choices = decoders(codec, hardware, std::env::var("ALLY_DECODER").ok().as_deref())?;
     let name = choices.iter()
         .find(|c| gst::ElementFactory::find(c).is_some())
         .ok_or(format!("GStreamer {codec:?} decoder unavailable"))?
         .clone();
-    let mut opts = std::env::var("ALLY_DECODER_OPTS").unwrap_or_default();
+    let mut opts = std::env::var("ALLY_DECODER_OPTS").unwrap_or_else(|_| default_options(&name).to_owned());
     if !opts.is_empty() {
         let factory = gst::ElementFactory::find(&name);
         opts = opts.split_whitespace()
@@ -80,7 +96,7 @@ pub fn choose_decoder(codec: Codec) -> Result<(String, String), String> {
             .collect::<Vec<_>>()
             .join(" ");
     }
-    Ok((name, opts))
+    Ok((name, opts, hardware))
 }
 
 pub fn attach_video(
@@ -96,7 +112,7 @@ pub fn attach_video(
     // A 10-bit stream, which only the worker's own presenter can show.
     deep: bool,
 ) -> Result<VideoBranch, String> {
-    let (decoder, decoder_opts) = choose_decoder(codec)?;
+    let (decoder, decoder_opts, hardware) = choose_decoder(codec)?;
     let parser = elements(codec)?.0;
     // A VA decoder leaves the frame on the GPU; these sinks take it from memory.
     let va = decoder.starts_with("va");
@@ -202,6 +218,11 @@ pub fn attach_video(
     let decoder_el = bin.by_name("decoder").ok_or("decoder missing")?;
     let st = state.clone();
     let decoder_name = decoder.clone();
+    let hardware_label = match hardware {
+        Hardware::Immediate => "immediate",
+        Hardware::HoldsFrame => "holds_frame",
+        Hardware::Missing => "missing",
+    };
     let renderer_label = renderer_name.clone();
     let conversion_label = conversion.clone();
     decoder_el.static_pad("src").unwrap().add_probe(gst::PadProbeType::BUFFER, move |pad, info| {
@@ -225,6 +246,7 @@ pub fn attach_video(
                     protocol::event("video", json!({
                         "width": w, "height": h,
                         "decoder": decoder_name,
+                        "hardwareDecoder": hardware_label,
                         "renderer": renderer_label,
                         "conversion": conversion_label,
                         "motionProbe": null,
@@ -594,12 +616,26 @@ mod tests {
 
     #[test]
     fn a_preferred_decoder_goes_first_only_for_its_own_codec() {
-        assert_eq!(decoders(Codec::H264, Some("avdec_h264")).unwrap(), ["avdec_h264", "vah264dec"]);
-        assert_eq!(decoders(Codec::H264, Some("vulkanh264dec")).unwrap(), ["vulkanh264dec", "vah264dec", "avdec_h264"]);
-        // The launcher's H.264 decoder cannot take an HEVC stream.
-        assert_eq!(decoders(Codec::Hevc, Some("avdec_h264")).unwrap(), ["vah265dec", "avdec_h265"]);
-        assert_eq!(decoders(Codec::Hevc, None).unwrap(), ["vah265dec", "avdec_h265"]);
-        assert!(decoders(Codec::Av1, None).is_err());
+        let held = Hardware::HoldsFrame;
+        assert_eq!(decoders(Codec::H264, held, Some("vah264dec")).unwrap(), ["vah264dec", "avdec_h264"]);
+        assert_eq!(decoders(Codec::H264, held, Some("vulkanh264dec")).unwrap(), ["vulkanh264dec", "avdec_h264", "vah264dec"]);
+        // An H.264 decoder cannot take an HEVC stream.
+        assert_eq!(decoders(Codec::Hevc, Hardware::Immediate, Some("avdec_h264")).unwrap(), ["vah265dec", "avdec_h265"]);
+        assert!(decoders(Codec::Av1, held, None).is_err());
+    }
+
+    #[test]
+    fn the_core_rule_names_the_worker_decoders() {
+        assert_eq!(decoders(Codec::H264, Hardware::Immediate, None).unwrap(), ["vah264dec", "avdec_h264"]);
+        assert_eq!(decoders(Codec::H264, Hardware::HoldsFrame, None).unwrap(), ["avdec_h264", "vah264dec"]);
+        assert_eq!(decoders(Codec::Hevc, Hardware::Missing, None).unwrap(), ["avdec_h265", "vah265dec"]);
+    }
+
+    #[test]
+    fn libav_decodes_on_one_thread_unless_told_otherwise() {
+        assert_eq!(default_options("avdec_h264"), "max-threads=1");
+        assert_eq!(default_options("avdec_h265"), "max-threads=1");
+        assert_eq!(default_options("vah264dec"), "");
     }
 
     /// Posts a pipeline error and runs the loop until it quits or `limit` ends.

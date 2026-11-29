@@ -583,7 +583,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             .then(Instant::now);
                         let decoder = event.get("decoder").and_then(Value::as_str).unwrap_or("GStreamer");
                         let decoder = match decoder {
-                            "vah264dec" | "avdec_h264" | "vtdec" | "vtdec_hw" | "d3d11h264dec" | "d3d12h264dec" => decoder,
+                            "vah264dec" | "avdec_h264" | "vah265dec" | "avdec_h265" | "vtdec" | "vtdec_hw" | "d3d11h264dec"
+                            | "d3d12h264dec" => decoder,
                             _ => "unknown",
                         };
                         let sink = match event.get("renderer").and_then(Value::as_str) {
@@ -597,6 +598,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                         journal::record("video_active", json!({"provider":provider,"width": width, "height": height, "decoder": decoder,
                             "requested_width": requested_width, "requested_height": requested_height, "renderer":sink,
                             "conversion":conversion,
+                            "hardware_decoder": event.get("hardwareDecoder").and_then(Value::as_str)
+                                .filter(|value| matches!(*value, "immediate" | "holds_frame" | "missing")),
                             "motion_probe": event.get("motionProbe").and_then(Value::as_str).filter(|value| matches!(*value, "inline" | "parallel"))}));
                         status(format!("{width}×{height} · {decoder}"));
                     }
