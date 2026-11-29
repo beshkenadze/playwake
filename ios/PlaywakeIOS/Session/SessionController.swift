@@ -154,8 +154,8 @@ final class SessionController: ObservableObject {
     /// A fixture's PCs stay: the network's do not replace them.
     private var fixturePcs = false
     private var pairedPc = false
-    /// `pcStatus` says a PC added by its address is looked for.
-    private var addingPc = false
+    /// `pcStatus` says what is asked of the PCs until the next `pcs` answers.
+    private var changingPcs = false
     private var opensSection = false
     private var streamStartedAt: CFAbsoluteTime = 0
     /// A PC stream that broke off starts again by the core's rule: the tries
@@ -279,9 +279,25 @@ final class SessionController: ObservableObject {
         let address = address.trimmingCharacters(in: .whitespaces)
         guard !address.isEmpty else { return }
         pcLoading = true
-        addingPc = true
+        changingPcs = true
         pcStatus = "Looking for Sunshine at \(address)…"
         core.addPc(address: address)
+    }
+
+    /// Ends `game` on its PC; the library follows once the PC answers.
+    func quitPc(_ game: PcGame) {
+        changingPcs = true
+        pcStatus = "Quitting \(game.name)…"
+        #if DEBUG
+        if fixturePcs {
+            // The PC ended it at once.
+            pcGames = pcGames.map { var ended = $0; if ended.id == game.id { ended.shelf = .all }; return ended }
+            changingPcs = false
+            pcStatus = ""
+            return
+        }
+        #endif
+        core.quitPc(game: game.id)
     }
 
     /// Pairs with an unpaired PC; `pairing` shows the PIN meanwhile.
@@ -690,8 +706,8 @@ final class SessionController: ObservableObject {
             pcs = computers
             pcGames = games
             pcLoading = false
-            if addingPc {
-                addingPc = false
+            if changingPcs {
+                changingPcs = false
                 pcStatus = ""
             }
             #if DEBUG
@@ -745,7 +761,7 @@ final class SessionController: ObservableObject {
         case .pcError(let message):
             pairing = nil
             pcLoading = false
-            addingPc = false
+            changingPcs = false
             pcStatus = message
             LabLog.write("pc: \(message)")
         }
@@ -853,18 +869,24 @@ final class SessionController: ObservableObject {
         case "library":
             // Thirty games: several rows even sideways.
             section = .cloud
-            let names: [String] = [
-                "Amber Coast", "Ash Garden", "Basalt Run", "Brass Hollow", "Cinder Vale", "Copper Sky",
-                "Delta Drift", "Dune Sparrow", "Echo Harbor", "Ember Reach", "Fern Station", "Frost Lantern",
-                "Glass Tide", "Granite Song", "Harbor Lights", "Hollow Pines", "Iron Meadow", "Ivory Gate",
-                "Juniper Line", "Kite Valley", "Lumen Fields", "Maple Signal", "Nickel Bay", "Onyx Trail",
-                "Paper Comet", "Quartz Isle", "Rust Orchard", "Slate Canyon", "Tidal Forge", "Velvet Peak",
-            ]
-            cloud = names.indices.map { (index: Int) -> CloudGame in
-                let name = names[index]
-                let monogram = name.split(separator: " ").compactMap(\.first).map(String.init).joined()
+            cloud = Self.fixtureNames.indices.map { (index: Int) -> CloudGame in
+                let name = Self.fixtureNames[index]
                 return CloudGame(id: "l\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)),
-                                 monogram: monogram, hue: Double(index * 37 % 360))
+                                 monogram: Self.fixtureMonogram(name), hue: Double(index * 37 % 360))
+            }
+        case "pclibrary":
+            // A paired PC that runs Amber Coast, first by name, and another PC to pair above its library.
+            account = .signedOut
+            section = .pcs
+            fixturePcs = true
+            pcLoading = false
+            pcs = [PcComputer(id: "den", name: "Gaming PC", address: "192.0.2.1", state: .paired),
+                   PcComputer(id: "attic", name: "Living Room PC", address: "192.0.2.2", state: .unpaired)]
+            pcGames = Self.fixtureNames.indices.map { (index: Int) -> PcGame in
+                let name = Self.fixtureNames[index]
+                return PcGame(id: "p\(index)", name: name, pc: "den", running: name == "Amber Coast", cover: nil,
+                              letter: String(name.prefix(1)), monogram: Self.fixtureMonogram(name),
+                              hue: Double(index * 37 % 360), shelf: name == "Amber Coast" ? .running : .all)
             }
         case "settings":
             section = .settings
@@ -907,6 +929,19 @@ final class SessionController: ObservableObject {
             overlay = StatsOverlay(shown, core: core)
         default: break
         }
+    }
+
+    /// Thirty game names, several rows even sideways.
+    private static let fixtureNames = [
+        "Amber Coast", "Ash Garden", "Basalt Run", "Brass Hollow", "Cinder Vale", "Copper Sky",
+        "Delta Drift", "Dune Sparrow", "Echo Harbor", "Ember Reach", "Fern Station", "Frost Lantern",
+        "Glass Tide", "Granite Song", "Harbor Lights", "Hollow Pines", "Iron Meadow", "Ivory Gate",
+        "Juniper Line", "Kite Valley", "Lumen Fields", "Maple Signal", "Nickel Bay", "Onyx Trail",
+        "Paper Comet", "Quartz Isle", "Rust Orchard", "Slate Canyon", "Tidal Forge", "Velvet Peak",
+    ]
+
+    private static func fixtureMonogram(_ name: String) -> String {
+        name.split(separator: " ").compactMap(\.first).map(String.init).joined()
     }
     #endif
 }

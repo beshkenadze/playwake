@@ -86,6 +86,73 @@ final class PadNavigationUITests: XCTestCase {
                       "the controller did not work the screen after the alert")
     }
 
+    /// A PC library with a game running: the game is on a shelf of its own
+    /// above all the games and not among them. Up from the first row goes to
+    /// the shelf, Up from the shelf to the PCs to pair above it.
+    @MainActor
+    func testTheRunningGameHasAShelfAboveAllTheGames() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "pclibrary", "-padKeys"]
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Running on PC"].waitForExistence(timeout: 20), "no shelf for the running game")
+        XCTAssertTrue(app.staticTexts["All games"].exists)
+        XCTAssertTrue(app.staticTexts["● Running"].exists)
+        // The first two by name; the running one would come first.
+        XCTAssertTrue(tile("Ash Garden", in: app).exists)
+        XCTAssertFalse(tile("Amber Coast", in: app).exists, "the running game is also among all the games")
+        let pair = app.buttons["Pair Living Room PC"], resume = app.buttons["Resume"], quit = app.buttons["Quit"]
+        // The first press that arrives shows the selection on the first item.
+        for _ in 0..<3 where !pair.isSelected {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            _ = waitFor("isSelected == true", pair, timeout: 2)
+        }
+        XCTAssertTrue(pair.isSelected, "the selection did not start on the PC to pair")
+        let steps: [(XCUIKeyboardKey, XCUIElement, String)] = [
+            (.downArrow, resume, "Down from the PCs did not reach the shelf"),
+            (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games"),
+            (.upArrow, resume, "Up from the first row did not reach the shelf"),
+            (.rightArrow, quit, "Right on the shelf did not reach Quit"),
+            (.upArrow, pair, "Up from the shelf did not reach the PCs above it"),
+        ]
+        for (key, element, failure) in steps {
+            app.typeKey(key, modifierFlags: [.control, .option])
+            XCTAssertTrue(waitFor("isSelected == true", element, timeout: 5), failure)
+        }
+    }
+
+    /// Quit asks first; A there ends the game, and it goes back among all
+    /// the games.
+    @MainActor
+    func testQuitEndsTheRunningGameOnceAsked() {
+        let app = launch("pclibrary", script: "down,down,right,accept,pause,accept")
+        let asked = app.alerts["Quit Amber Coast?"]
+        XCTAssertTrue(asked.waitForExistence(timeout: 20), "Quit did not ask first")
+        XCTAssertTrue(waitFor("exists == false", asked, timeout: 15), "A did not answer the question")
+        XCTAssertTrue(waitFor("exists == false", app.staticTexts["Running on PC"], timeout: 10), "the game still runs")
+        XCTAssertTrue(tile("Amber Coast", in: app).waitForExistence(timeout: 5), "the ended game is not among all the games")
+    }
+
+    /// A search lists every match together, the running game too.
+    @MainActor
+    func testASearchListsTheRunningGameWithTheOthers() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "pclibrary"]
+        app.launch()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Amb")
+        XCTAssertTrue(tile("Amber Coast", in: app).waitForExistence(timeout: 10), "the search does not find the running game")
+        XCTAssertFalse(app.staticTexts["Running on PC"].exists, "a search still shows the shelf")
+        XCTAssertFalse(app.staticTexts["All games"].exists, "a search still shows the shelves")
+    }
+
+    /// A library tile: its label is the cover's monogram, if shown, and the name.
+    @MainActor
+    private func tile(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label ENDSWITH %@", name, ", \(name)")).firstMatch
+    }
+
     /// Down to the last row of the cloud library and back up, a step at a
     /// time: after each step the selected game, its name and its frame lie
     /// whole between the navigation bar and the tab bar.

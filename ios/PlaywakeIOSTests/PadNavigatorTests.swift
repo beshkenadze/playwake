@@ -1,4 +1,5 @@
 import GameController
+import SwiftUI
 import Testing
 @testable import Playwake
 
@@ -384,15 +385,15 @@ struct LibraryColumnsTests {
     /// Upright, the width decides: 140-point tiles. The sizes are an iPhone
     /// 17 Pro's grid between the bars.
     @Test func anUprightPhoneKeepsTwoColumns() {
-        #expect(LibraryGrid<CloudGame>.columns(width: 368, height: 563) == 2)
+        #expect(LibraryGrid<CloudGame, EmptyView>.columns(width: 368, height: 563) == 2)
     }
 
     /// Sideways the rows are short: more, narrower tiles so a row fits.
     @Test func aRowFitsTheHeightBetweenTheBars() {
         let width: CGFloat = 716, height: CGFloat = 200
-        let columns = LibraryGrid<CloudGame>.columns(width: width, height: height)
+        let columns = LibraryGrid<CloudGame, EmptyView>.columns(width: width, height: height)
         let tile = (width - 40 - 16 * CGFloat(columns - 1)) / CGFloat(columns)
         #expect(tile * 3 / 2 + coverNameHeight + 2 * PadReveal.margin <= height)
-        #expect(columns > LibraryGrid<CloudGame>.columns(width: width, height: 2000))
+        #expect(columns > LibraryGrid<CloudGame, EmptyView>.columns(width: width, height: 2000))
     }
 }

@@ -56,6 +56,26 @@ struct SessionFlowTests {
 
     private struct Unexpected: Error {}
 
+    /// The game the core files as running has a shelf of its own, and all
+    /// the games are the others, by name; the letters jump over those only.
+    /// A search lists every match together.
+    @Test func theRunningGameHasAShelfOfItsOwnUntilASearch() throws {
+        func game(_ id: String, _ name: String, _ shelf: String) -> String {
+            #"{"id":"\#(id)","name":"\#(name)","pc":"den","running":\#(shelf == "running"),"shelf":"\#(shelf)","#
+                + #""cover":null,"letter":"\#(name.prefix(1))","monogram":"\#(name.prefix(1))","hue":0}"#
+        }
+        let event = #"{"event":"pcs","pcs":[],"games":["# + game("a", "Ash", "all") + "," + game("b", "Ball", "running")
+            + "," + game("c", "Cove", "all") + "]}"
+        guard case .pcs(_, let games)? = PlaywakeCore.event(event) else { throw Unexpected() }
+        let shelves = PcShelves(games, query: "")
+        #expect(shelves.running.map(\.id) == ["b"])
+        #expect(shelves.all.map(\.id) == ["a", "c"])
+        #expect(letterJump(shelves.all, from: "a", 1) == "c")
+        let found = PcShelves(games, query: "Ball")
+        #expect(found.running.isEmpty)
+        #expect(found.all.map(\.id) == ["b"])
+    }
+
     /// A PC stream that broke off after it played starts again by the core's
     /// rule, three times; one the PC wants another app ended for, an Xbox
     /// stream and a stream that ended without an error do not.

@@ -336,6 +336,8 @@ struct PcView: View {
     @State private var address = ""
     /// The pairing whose PIN alert was closed; the PC still waits for the PIN.
     @State private var pinClosed: SessionController.Pairing?
+    /// The running game Quit asks about.
+    @State private var quitting: PcGame?
 
     private var pinShown: Binding<Bool> {
         Binding(get: { controller.pairing != nil && controller.pairing != pinClosed },
@@ -343,7 +345,7 @@ struct PcView: View {
     }
 
     var body: some View {
-        let games = searched(controller.pcGames, query)
+        let shelves = PcShelves(controller.pcGames, query: query)
         let others = controller.pcs.filter { $0.state != .paired }
         let unpaired = others.filter { $0.state == .unpaired }
         VStack(alignment: .leading, spacing: 0) {
@@ -387,7 +389,11 @@ struct PcView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LibraryGrid(games: games, query: query, columns: $columns) { controller.startPc($0) }
+                LibraryGrid(games: shelves.all, query: query, columns: $columns) { controller.startPc($0) } header: {
+                    if !shelves.running.isEmpty {
+                        RunningShelf(games: shelves.running, resume: { controller.startPc($0) }, quit: { quitting = $0 })
+                    }
+                }
             }
         }
         .background(Theme.canvas)
@@ -403,10 +409,14 @@ struct PcView: View {
                         if let now = controller.pcs.first(where: { $0.id == computer.id }) { controller.pair(now) }
                     }
                 }, columns: max(unpaired.count, 1)),
-                PadNavigator.Group(items: games.map { game in .init(id: game.id) { controller.startPc(game) } },
+                PadNavigator.Group(items: shelves.running.flatMap { game -> [PadNavigator.Item] in [
+                    .init(id: "resume:\(game.id)") { controller.startPc(game) },
+                    .init(id: "quit:\(game.id)") { quitting = game },
+                ] }, columns: 2),
+                PadNavigator.Group(items: shelves.all.map { game in .init(id: game.id) { controller.startPc(game) } },
                                    columns: columns),
             ],
-            games: games, query: $query, searching: $searching, refresh: { controller.refreshPcs() }))
+            games: shelves.all, query: $query, searching: $searching, refresh: { controller.refreshPcs() }))
         .toolbar {
             Button { adding = true } label: { Image(systemName: "plus") }
                 .help("Add a PC by its address")
@@ -441,6 +451,19 @@ struct PcView: View {
         .padDialog("pcReplace", isPresented: replaceShown, accept: { [controller] in
             if let replace = controller.pcReplace { controller.confirmReplace(replace) }
         }, guarded: true)
+        .alert(quitting.map { "Quit \($0.name)?" } ?? "", isPresented: quitShown, presenting: quitting) { game in
+            Button("Quit", role: .destructive) { controller.quitPc(game) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Unsaved progress in the game will be lost.")
+        }
+        .padDialog("pcQuit", isPresented: quitShown, accept: { [controller, quitting] in
+            if let quitting { controller.quitPc(quitting) }
+        }, guarded: true)
+    }
+
+    private var quitShown: Binding<Bool> {
+        Binding(get: { quitting != nil }, set: { if !$0 { quitting = nil } })
     }
 
     private var replaceShown: Binding<Bool> {
@@ -449,6 +472,57 @@ struct PcView: View {
 
     private static func replaceTitle(_ replace: SessionController.PcReplace) -> String {
         replace.other.name.isEmpty ? "The PC is running another app" : "The PC is running \(replace.other.name)"
+    }
+}
+
+/// A PC's library as it shows: the game the PC runs on a shelf of its own
+/// above all the others, as the core files them; a search lists every match
+/// together.
+struct PcShelves {
+    let running: [PcGame]
+    let all: [PcGame]
+
+    init(_ games: [PcGame], query: String) {
+        running = query.isEmpty ? games.filter { $0.shelf == .running } : []
+        all = query.isEmpty ? games.filter { $0.shelf == .all } : searched(games, query)
+    }
+}
+
+/// The games the PC runs, each with its cover, its name and what to do with
+/// it, above the heading of all the games.
+private struct RunningShelf: View {
+    let games: [PcGame]
+    let resume: (PcGame) -> Void
+    let quit: (PcGame) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Running on PC").font(.headline).foregroundStyle(Theme.muted)
+            ForEach(games) { game in
+                HStack(spacing: 16) {
+                    CoverArt(game: game).frame(width: 96)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(game.name).font(.title3.weight(.semibold)).lineLimit(2)
+                        Text("● Running").font(.subheadline.weight(.medium)).foregroundStyle(Theme.mint)
+                        HStack(spacing: 10) {
+                            Button("Resume") { resume(game) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.mint)
+                                .foregroundStyle(Theme.onMint)
+                                .padFocus("resume:\(game.id)", cornerRadius: 10, color: Theme.onMint)
+                            Button("Quit") { quit(game) }
+                                .buttonStyle(.bordered)
+                                .tint(Theme.mint)
+                                .padFocus("quit:\(game.id)", cornerRadius: 10)
+                        }
+                    }
+                }
+            }
+            Text("All games").font(.headline).foregroundStyle(Theme.muted).padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
     }
 }
 
