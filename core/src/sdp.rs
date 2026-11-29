@@ -54,21 +54,23 @@ pub const SEPARATE_AUDIO_STREAM: &str = "playwake-audio";
 /// plays as it arrives, as in Moonlight, instead of waiting for the video.
 pub fn separate_audio_stream(answer: &str) -> String {
     let mut audio = false;
-    let lines: Vec<String> = answer.split("\r\n").map(|line| {
+    answer.split_inclusive('\n').map(|raw| {
+        // Each line keeps its own ending, CRLF or LF.
+        let line = raw.trim_end_matches(['\r', '\n']);
+        let ending = &raw[line.len()..];
         if line.starts_with("m=") { audio = line.starts_with("m=audio "); }
-        if !audio { return line.to_string(); }
+        if !audio { return raw.to_string(); }
         if let Some(rest) = line.strip_prefix("a=msid:") {
-            return format!("a=msid:{SEPARATE_AUDIO_STREAM}{}", rest.find(' ').map_or("", |at| &rest[at..]));
+            return format!("a=msid:{SEPARATE_AUDIO_STREAM}{}{ending}", rest.find(' ').map_or("", |at| &rest[at..]));
         }
         match (line.starts_with("a=ssrc:"), line.find(" msid:")) {
             (true, Some(at)) => {
                 let rest = &line[at + " msid:".len()..];
-                format!("{} msid:{SEPARATE_AUDIO_STREAM}{}", &line[..at], rest.find(' ').map_or("", |space| &rest[space..]))
+                format!("{} msid:{SEPARATE_AUDIO_STREAM}{}{ending}", &line[..at], rest.find(' ').map_or("", |space| &rest[space..]))
             }
-            _ => line.to_string(),
+            _ => raw.to_string(),
         }
-    }).collect();
-    lines.join("\r\n")
+    }).collect()
 }
 
 /// The `msid` stream of each media section, for the journal: `audio:x video:x`.
@@ -157,6 +159,13 @@ mod tests {
         assert!(answer.contains("a=msid:playwake-audio a\r\na=ssrc:1 msid:playwake-audio a\r\na=ssrc:1 cname:c"));
         assert!(answer.contains("a=msid:s v\r\na=ssrc:2 msid:s v\r\n"));
         assert!(answer.contains("a=msid-semantic: WMS s\r\n"));
+    }
+
+    #[test]
+    fn an_answer_with_bare_line_feeds_is_rewritten_too() {
+        let answer = separate_audio_stream(&ANSWER.replace("\r\n", "\n"));
+        assert_eq!(media_streams(&answer), "audio:playwake-audio video:s");
+        assert!(!answer.contains('\r'));
     }
 
     #[test]
