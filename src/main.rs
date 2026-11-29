@@ -3,7 +3,7 @@ mod input;
 mod lsfg;
 mod media;
 
-use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, xbox};
+use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, stream_menu, xbox};
 
 use deck::{Action, Key, Menu, Tab};
 use session_store::{Language, Preferences};
@@ -275,15 +275,21 @@ impl RemotePlay {
         self.status = "Stopping stream…".into();
     }
 
-    fn use_overlay_action(&mut self, index: usize) {
-        match index {
-            0 => self.control_stream(media::StreamCommand::CloseOverlay),
-            1 => self.control_stream(media::StreamCommand::XboxGuide),
-            2 => self.control_stream(media::StreamCommand::ToggleDiagnostics),
-            3 => { self.reconnect = true; self.stop_stream(); }
-            4 => self.stop_stream(),
-            5 => self.control_stream(media::StreamCommand::ToggleMouseMode),
-            _ => {}
+    /// The stream menu's items: the worker's own (`native`) or the app's.
+    fn overlay_items(&self, native: bool) -> Vec<stream_menu::Item> {
+        stream_menu::items(stream_menu::Offers::steam_deck(native, matches!(self.active_target, Some(media::Target::Pc(_)))))
+    }
+
+    fn use_overlay_item(&mut self, item: stream_menu::Item) {
+        use stream_menu::Item;
+        match item {
+            Item::Resume => self.control_stream(media::StreamCommand::CloseOverlay),
+            Item::Guide => self.control_stream(media::StreamCommand::XboxGuide),
+            Item::Statistics => self.control_stream(media::StreamCommand::ToggleDiagnostics),
+            Item::Reconnect => { self.reconnect = true; self.stop_stream(); }
+            Item::End => self.stop_stream(),
+            Item::Mouse => self.control_stream(media::StreamCommand::ToggleMouseMode),
+            Item::Touch | Item::Keyboard | Item::Controls => {}
         }
     }
 
@@ -883,15 +889,19 @@ impl RemotePlay {
                 self.overlay_index = 0;
             }
             Event::Stream(media::StreamEvent::OverlayKey(key)) if self.overlay_open => {
-                let native = x11_window(window).is_some();
-                let count = overlay_count(native, matches!(self.active_target, Some(media::Target::Pc(_))));
+                let items = self.overlay_items(x11_window(window).is_some());
+                let count = items.len();
                 match key {
                     media::OverlayKey::Left => self.overlay_index = (self.overlay_index + count - 1) % count,
                     media::OverlayKey::Right => self.overlay_index = (self.overlay_index + 1) % count,
-                    media::OverlayKey::Activate => self.use_overlay_action(
-                        if !native && self.overlay_index >= 2 { self.overlay_index + 1 } else { self.overlay_index }),
+                    media::OverlayKey::Activate => if let Some(item) = items.get(self.overlay_index) {
+                        self.use_overlay_item(*item);
+                    },
                     media::OverlayKey::Back => self.control_stream(media::StreamCommand::CloseOverlay),
-                    media::OverlayKey::Select(index) => self.use_overlay_action(index),
+                    // The worker's menu, the same core list.
+                    media::OverlayKey::Select(index) => if let Some(item) = items.get(index) {
+                        self.use_overlay_item(*item);
+                    },
                 }
                 if matches!(key, media::OverlayKey::Left | media::OverlayKey::Right) {
                     journal::record("stream_overlay_focus", json!({"index":self.overlay_index}));
@@ -1060,26 +1070,6 @@ fn probe(run: media::Run) -> xbox::Result<()> {
         }));
     }
     Ok(())
-}
-
-/// How many items the stream menu shows: the worker's own menu has
-/// statistics, and a PC stream's a mouse mode switch after the others.
-fn overlay_count(native: bool, pc: bool) -> usize {
-    match (native, pc) {
-        (false, _) => 4,
-        (true, false) => 5,
-        (true, true) => 6,
-    }
-}
-
-#[cfg(test)]
-mod overlay_tests {
-    #[test]
-    fn only_the_worker_menu_of_a_pc_stream_has_the_mouse_item() {
-        assert_eq!(super::overlay_count(true, true), 6);
-        assert_eq!(super::overlay_count(true, false), 5);
-        assert_eq!(super::overlay_count(false, true), 4);
-    }
 }
 
 #[cfg(test)]

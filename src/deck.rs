@@ -939,12 +939,8 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
         }));
     let mut body = div().min_h_0().flex_1().relative().overflow_hidden();
     if v.stream.is_some() && v.video_ready {
-        let choices = [
-            (0, t.t("Продолжить", "Resume")),
-            (1, "Xbox Guide"),
-            (3, t.t("Переподключить", "Reconnect")),
-            (4, t.t("Завершить стрим", "End stream")),
-        ];
+        let pc = matches!(v.active_target, Some(crate::media::Target::Pc(_)));
+        let choices = v.overlay_items(false);
         body = body.child(
             div()
                 .p(s(36.))
@@ -953,15 +949,15 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                 .gap(s(12.))
                 .child(v.status.clone())
                 .when(v.overlay_open, |d| {
-                    d.children(choices.into_iter().enumerate().map(|(i, (index, label))| {
+                    d.children(choices.into_iter().enumerate().map(|(i, item)| {
                         div()
-                            .id(("fallback-overlay", index))
+                            .id(("fallback-overlay", item as usize))
                             .bg(rgb(if v.overlay_index == i { primary } else { CARD }))
                             .px(s(18.))
                             .py(s(12.))
-                            .child(label)
+                            .child(playwake_core::stream_menu::title(item, pc, t.0))
                             .on_click(cx.listener(move |v, _, _, cx| {
-                                v.use_overlay_action(index);
+                                v.use_overlay_item(item);
                                 cx.notify();
                             }))
                     }))
