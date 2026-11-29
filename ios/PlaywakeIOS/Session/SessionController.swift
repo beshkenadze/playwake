@@ -529,9 +529,9 @@ final class SessionController: ObservableObject {
             guard session == pcPlayer?.session else { break }
             status = "Streaming \(hevc ? "HEVC" : "H.264")\(hdr ? " HDR" : "")"
             LabLog.write("pc: \(status), host touch \(pw_input_host_supports_touch())")
-        case .pcHdr(let session, let hdr, let mastering, let light):
+        case .pcHdr(let session, let hdr, let mastering, _):
+            // The player took it on the stream's thread already (`PcPlayer.hostSaid`).
             guard session == pcPlayer?.session else { break }
-            pcPlayer?.setHostRange(hdr ? .hdr(mastering: mastering, light: light) : .sdr)
             LabLog.write("pc: host sends \(hdr ? "HDR" : "SDR")\(mastering == nil ? "" : " with its display's metadata")")
         case .pcEnded(let session, let error, let other):
             LabLog.write("pc: stream ended \(error ?? "")\(other.map { " (runs app \($0.app) \($0.name))" } ?? "")")

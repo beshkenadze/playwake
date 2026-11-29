@@ -514,7 +514,7 @@ struct SettingsView: View {
                 Text("PC")
             } footer: {
                 let panel = PcStream.panel(screen: PcStream.screen)
-                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : ""). Add or pair a PC on the PC tab.")
+                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : "") from a PC that encodes HEVC and HDR, as Vibeshine does; a PC with H.264 only gets H.264 in SDR, at most 4096 wide. Add or pair a PC on the PC tab.")
                     .accessibilityIdentifier("pcStreamMode")
             }
             Section {

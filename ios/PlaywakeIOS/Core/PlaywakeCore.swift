@@ -278,8 +278,11 @@ final class PlaywakeCore {
 
     // MARK: - Events
 
-    fileprivate func ingest(_ json: String) {
+    /// Called on the core's thread that emitted the event.
+    func ingest(_ json: String) {
         guard let event = Self.event(json) else { return }
+        // Before the stream's next frame, which comes on this thread too.
+        PcPlayer.hostSaid(event)
         let handler = events.sync { self.handler }
         DispatchQueue.main.async { handler?(event) }
     }

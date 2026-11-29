@@ -94,6 +94,21 @@ struct PcStreamTests {
         #expect(attachment(early, kCVImageBufferTransferFunctionKey) == nil)
     }
 
+    @Test func theHostsPictureReachesThePlayingStreamAtOnceAndOnlyThatOne() {
+        let player = PcPlayer(renderer: LowLatencyVideoRenderer())
+        player.session = 7
+        PcPlayer.playing = player
+        defer { PcPlayer.playing = nil }
+        // As the core's stream thread hands it over, before the frames after it.
+        let said = { (json: String) in PlaywakeCore.shared.ingest(json) }
+        said(#"{"event":"pcHdr","session":6,"hdr":true,"mastering":null,"light":null}"#)
+        #expect(player.hostRange == .unknown)
+        said(#"{"event":"pcHdr","session":7,"hdr":true,"mastering":[1],"light":null}"#)
+        #expect(player.hostRange == .hdr(mastering: Data([1]), light: nil))
+        said(#"{"event":"pcHdr","session":7,"hdr":false,"mastering":null,"light":null}"#)
+        #expect(player.hostRange == .sdr)
+    }
+
     @Test func theHdrEventBringsTheHostsMetadata() {
         let event = PlaywakeCore.event(#"{"event":"pcHdr","session":3,"hdr":true,"mastering":[1,2],"light":null}"#)
         guard case .pcHdr(let session, let hdr, let mastering, let light) = event else {

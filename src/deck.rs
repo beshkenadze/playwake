@@ -539,8 +539,8 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
                 t.t("Авто — по размеру и частоте потока, как в Moonlight. Выше — чётче картинка, но нужен быстрый Wi-Fi · со следующего подключения",
                     "Auto follows the stream's size and rate, as Moonlight does. Higher is sharper but needs fast Wi-Fi · applies on reconnect"),
                 if p.pc_bitrate_mbps == 0 {
-                    let panel = crate::pc::Panel::of(crate::device::current()).scaled_to(p.pc_stream_height);
-                    format!("‹  {} · {} {}  ›", t.t("Авто", "Auto"), crate::pc::bitrate_kbps(panel, 0) / 1000, t.t("Мбит/с", "Mbps"))
+                    let auto = crate::pc::bitrate_kbps(crate::media::pc_panel(&p, p.lsfg_enabled), 0) / 1000;
+                    format!("‹  {} · {} {}  ›", t.t("Авто", "Auto"), auto, t.t("Мбит/с", "Mbps"))
                 } else { format!("‹  {} {}  ›", p.pc_bitrate_mbps, t.t("Мбит/с", "Mbps")) },
                 Some(PcBitrate),
             ),
@@ -1920,6 +1920,20 @@ mod navigation_tests {
         assert!(actions(false).contains(&Action::Jitter));
         assert!(!actions(true).contains(&Action::Jitter));
         assert!(actions(true).contains(&Action::PcHdr));
+    }
+
+    #[test]
+    fn auto_pc_bitrate_shows_what_the_stream_asks_for_also_with_lsfg() {
+        let shown = |lsfg_enabled| {
+            let mut prefs = crate::session_store::Preferences::default();
+            prefs.lsfg_enabled = lsfg_enabled;
+            super::rows(prefs, &super::Text(false), false, 0, 1, None, true).into_iter()
+                .find(|row| row.action == Some(Action::PcBitrate)).unwrap().value
+        };
+        let asked = |lsfg| crate::pc::bitrate_kbps(crate::media::pc_panel(&Default::default(), lsfg), 0) / 1000;
+        assert_eq!(shown(true), format!("‹  Auto · {} Mbps  ›", asked(true)));
+        assert_eq!(shown(false), format!("‹  Auto · {} Mbps  ›", asked(false)));
+        assert_ne!(asked(true), asked(false));
     }
 
     #[test]

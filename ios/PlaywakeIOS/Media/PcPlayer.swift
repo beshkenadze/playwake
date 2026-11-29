@@ -13,7 +13,7 @@ final class PcPlayer {
     var onMenu: ((UInt32) -> Void)?
 
     /// The core's session of this stream; 0 until it starts.
-    private(set) var session: UInt64 = 0
+    var session: UInt64 = 0
     private var format: CMVideoFormatDescription?
     private var decoder: VTDecompressionSession?
     private var decoded = false
@@ -70,11 +70,18 @@ final class PcPlayer {
         if Self.playing === self { Self.playing = nil }
     }
 
-    /// What the host's `pcHdr` said; frames decoded from then on are tagged with it.
-    func setHostRange(_ range: HostRange) {
-        rangeLock.lock()
-        self.range = range
-        rangeLock.unlock()
+    /// What the host's last `pcHdr` said; frames sent to the decoder from then on are tagged with it.
+    var hostRange: HostRange {
+        get { rangeLock.lock(); defer { rangeLock.unlock() }; return range }
+        set { rangeLock.lock(); range = newValue; rangeLock.unlock() }
+    }
+
+    /// Takes the playing stream's `pcHdr` on the stream's thread, where it
+    /// comes between the frames it applies to; other events are left alone.
+    static func hostSaid(_ event: CoreEvent) {
+        guard case .pcHdr(let session, let hdr, let mastering, let light) = event,
+              let player = playing, player.session == session else { return }
+        player.hostRange = hdr ? .hdr(mastering: mastering, light: light) : .sdr
     }
 
     func openMenu() {
@@ -97,7 +104,7 @@ final class PcPlayer {
     /// The player the core's C callbacks reach: one PC stream at a time.
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: PcPlayer?
-    private static var playing: PcPlayer? {
+    static var playing: PcPlayer? {
         get { lock.lock(); defer { lock.unlock() }; return current }
         set { lock.lock(); current = newValue; lock.unlock() }
     }
@@ -123,12 +130,14 @@ final class PcPlayer {
                                         sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size,
                                         sampleBufferOut: &sample) == noErr, let sample else { return }
+        // The host's picture as this frame left it, also if the decode finishes after a change.
+        let range = hostRange
         // Asynchronous, so a slow decode does not hold up the sound behind it.
         VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
                                           infoFlagsOut: nil) {
             [weak self] status, _, image, _, _ in
             guard status == noErr, let image else { return }
-            self?.show(image)
+            self?.show(image, range)
         }
     }
 
@@ -186,10 +195,7 @@ final class PcPlayer {
         }
     }
 
-    private func show(_ image: CVPixelBuffer) {
-        rangeLock.lock()
-        let range = self.range
-        rangeLock.unlock()
+    private func show(_ image: CVPixelBuffer, _ range: HostRange) {
         Self.tag(image, range)
         let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: image), rotation: ._0,
                                   timeStampNs: Int64(CACurrentMediaTime() * 1_000_000_000))

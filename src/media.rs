@@ -246,6 +246,12 @@ impl OverlayKey {
 
 /// Streams a game from a PC until the stream ends or `cancel` is set. The
 /// media worker starts the game on the PC and plays what it sends.
+/// The PC stream for this device and `prefs`, at half the rate under LSFG.
+/// A smaller stream than the screen is scaled up by SteamOS.
+pub fn pc_panel(prefs: &Preferences, lsfg: bool) -> crate::pc::Panel {
+    crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(lsfg)
+}
+
 pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<AtomicBool>, prefs: Preferences,
                controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent)) -> Result<()> {
     // The Python worker knows only Xbox streams and would wait for one.
@@ -253,8 +259,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
     let enable_lsfg = prefs.lsfg_enabled && window.is_some();
     let lsfg = if enable_lsfg { Some(lsfg::Runtime::discover()?) } else { None };
     let vulkan = enable_lsfg || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
-    // A smaller stream than the screen is scaled up by SteamOS.
-    let panel = crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(enable_lsfg);
+    let panel = pc_panel(&prefs, enable_lsfg);
     let bitrate = crate::pc::bitrate_kbps(panel, prefs.pc_bitrate_mbps);
     journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": bitrate,
         "jitter_ms": prefs.jitter_ms,
