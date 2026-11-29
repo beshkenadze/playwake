@@ -23,10 +23,15 @@ struct StreamView: View {
             }
             if !controller.firstFrame {
                 ConnectingView(title: controller.streamTitle, status: controller.status) { controller.stop() }
-            } else if controller.showStats {
+            } else if controller.statsMode == .detailed {
                 StatsHUD(overlay: controller.overlay)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(20)
+                    .allowsHitTesting(false)
+            } else if controller.statsMode == .compact {
+                CompactStatsHUD(overlay: controller.overlay)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(8)
                     .allowsHitTesting(false)
             }
             VirtualPadButtons()
@@ -186,6 +191,24 @@ private struct StatsHUD: View {
     }
 }
 
+/// One small, see-through line in the corner, so it does not cover the game.
+/// The core writes it, so every platform shows the same.
+private struct CompactStatsHUD: View {
+    let overlay: StatsOverlay
+
+    var body: some View {
+        if !overlay.compact.isEmpty {
+            Text(overlay.compact)
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.85))
+                .fixedSize()
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.35), in: Capsule())
+        }
+    }
+}
+
 private struct StreamMenu: View {
     @ObservedObject var controller: SessionController
     @ObservedObject private var keyboardMouse = KeyboardMouse.shared
@@ -219,8 +242,7 @@ private struct StreamMenu: View {
             row(.resume, "Resume")
             row(.guide, "Xbox Guide")
             row(.statistics, "Statistics") {
-                Image(systemName: controller.showStats ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(controller.showStats ? Theme.mint : Theme.muted)
+                Text(controller.statsMode.title).foregroundStyle(Theme.muted)
             }
             row(.mouse, "Mouse") {
                 Text(keyboardMouse.mode == .game ? "Game" : "Desktop").foregroundStyle(Theme.muted)

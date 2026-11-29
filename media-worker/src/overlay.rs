@@ -167,6 +167,9 @@ impl Overlay {
             (440.0, height / self.scale)
         } else if hint {
             (570.0, 86.0)
+        } else if self.compact.is_empty() {
+            // The compact statistics: one line.
+            (490.0, 28.0)
         } else {
             (490.0, 49.0)
         };

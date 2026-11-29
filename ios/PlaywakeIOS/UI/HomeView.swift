@@ -154,7 +154,7 @@ struct ConsolesView: View {
             HStack(spacing: 8) {
                 Chip(text: "\(controller.height)p")
                 Chip(text: controller.playoutMs == 0 ? "Smoothing off" : "Smoothing \(controller.playoutMs) ms")
-                Chip(text: controller.showStats ? "Stats on" : "Stats off")
+                Chip(text: "Stats \(controller.statsMode.title.lowercased())")
             }
         }
     }
@@ -479,8 +479,11 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Statistics overlay", isOn: $controller.showStats)
-                    .padRow("stats")
+                Picker("Statistics", selection: $controller.statsMode) {
+                    ForEach(StatsMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
+                .accessibilityIdentifier("statsMode")
+                .padRow("stats")
             } header: {
                 Text("All streams")
             } footer: {
@@ -644,7 +647,8 @@ struct SettingsView: View {
     /// on to the next one with A, a switch flips with A.
     private var page: PadNavigator.Page {
         let controller = controller
-        var rows: [PadNavigator.Item] = [.init(id: "stats") { controller.showStats.toggle() }]
+        var rows: [PadNavigator.Item] = [.init(id: "stats", activate: { controller.statsMode = controller.statsMode.next },
+                                               adjust: { controller.statsMode = padCycle(StatsMode.allCases, controller.statsMode, $0) })]
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
             let styles: [VirtualPad.Style] = [.custom, .system]

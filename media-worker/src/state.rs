@@ -24,6 +24,7 @@ pub struct HudTransport {
     pub rtt_ms: Option<f64>,
     pub jitter_ms: Option<f64>,
     pub rtp_lost: Option<i64>,
+    pub rtp_received: Option<i64>,
     pub pending: bool,
 }
 
@@ -45,7 +46,12 @@ pub struct State {
     pub last_video_timing_emit: f64,
     pub diagnostics: bool,
     pub hud_transport: HudTransport,
-    pub hud_snapshot: Option<(f64, u64, u64)>,
+    /// WebRTC's lost and received counts at the last HUD sample.
+    pub hud_loss_base: Option<(i64, i64)>,
+    /// A PC stream's numbers from the core, for the HUD.
+    pub pc_stats: Option<gamestream::StreamStats>,
+    /// Time, frames decoded, bytes and frames rendered at the last HUD sample.
+    pub hud_snapshot: Option<(f64, u64, u64, u64)>,
     pub benchmark: bool,
     pub capture_diagnostics: bool,
     pub decoder_name: String,
@@ -108,8 +114,9 @@ impl State {
     /// measures rates from the moment statistics became visible.
     pub fn reset_hud(&mut self) {
         self.hud_snapshot = None;
-        self.hud_compact = "—".into();
+        self.hud_compact = String::new();
         self.hud_compact_rate = "—".into();
+        self.hud_loss_base = None;
         self.hud_video_latency.clear();
         self.present_stages.clear();
         self.hud_metrics.clear();
@@ -160,6 +167,8 @@ impl Default for State {
             last_video_timing_emit: 0.0,
             diagnostics: false,
             hud_transport: HudTransport::default(),
+            hud_loss_base: None,
+            pc_stats: None,
             hud_snapshot: None,
             benchmark: false,
             capture_diagnostics: false,

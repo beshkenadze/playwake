@@ -41,14 +41,15 @@ final class PadNavigationUITests: XCTestCase {
         XCTAssertTrue(app.navigationBars["PC"].waitForExistence(timeout: 10), "RB did not open the next tab")
     }
 
-    /// Down to the statistics switch and A flips it.
+    /// Down to the statistics mode and A steps it from Off to Compact.
     @MainActor
-    func testAFlipsTheSelectedSettingsSwitch() {
+    func testAStepsTheSelectedStatisticsMode() {
         let app = launch("settings", script: "down,accept")
-        let stats = app.switches["Statistics overlay"]
+        let stats = app.descendants(matching: .any)["statsMode"].firstMatch
         XCTAssertTrue(stats.waitForExistence(timeout: 20))
-        XCTAssertTrue(waitFor("isSelected == true", stats), "the switch was not selected")
-        XCTAssertTrue(waitFor("value == '1'", stats), "A did not turn the switch on (the fixture starts it off)")
+        XCTAssertTrue(waitFor("isSelected == true", stats), "the mode was not selected")
+        let compact = NSPredicate(format: "label CONTAINS 'Compact' OR value CONTAINS 'Compact'")
+        XCTAssertTrue(waitFor(compact, stats), "A did not step the mode to Compact (the fixture starts it off)")
         attachScreenshot("pad-settings")
     }
 
