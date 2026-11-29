@@ -76,21 +76,25 @@ struct StreamStatsTests {
         #expect(MemoryLayout<pw_stream_stats>.size == pw_stream_stats_size())
         var probe = pw_stream_stats()
         pw_stream_stats_probe(&probe)
-        let integers: [UInt64] = [UInt64(probe.width), UInt64(probe.height), UInt64(probe.network), probe.packets,
-                                  probe.packets_lost, probe.packets_recovered, probe.frames_lost, probe.audio_late,
-                                  probe.audio_concealed, probe.audio_skipped]
-        #expect(integers == [1, 2, 17, 18, 19, 20, 21, 22, 23, 24])
+        let integers: [UInt64] = [UInt64(probe.width), UInt64(probe.height), UInt64(probe.fps), UInt64(probe.codec),
+                                  UInt64(probe.hdr), UInt64(probe.network), probe.packets, probe.packets_lost,
+                                  probe.packets_recovered, probe.frames_lost, probe.audio_late, probe.audio_concealed,
+                                  probe.audio_skipped]
+        #expect(integers == [1, 2, 3, 4, 5, 21, 22, 23, 24, 25, 26, 27, 28])
         let floats: [Float] = [probe.received_fps, probe.decoded_fps, probe.shown_fps, probe.bitrate_mbps,
-                               probe.loss_percent, probe.jitter_ms, probe.rtt_ms, probe.host_ms,
+                               probe.requested_mbps, probe.loss_percent, probe.jitter_ms, probe.rtt_ms, probe.host_ms,
                                probe.jitter_buffer_ms, probe.decode_ms, probe.hold_ms, probe.submit_ms,
                                probe.present_ms, probe.audio_buffer_ms]
-        #expect(floats == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
+        #expect(floats == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20])
     }
 
     /// An Xbox stream's WebRTC numbers go into the same model and pills.
     @Test func xboxNumbersShowInTheSamePills() {
         var lab = LabStats()
+        lab.width = 1920
         lab.height = 1080
+        lab.codec = "video/H264"
+        lab.requestedMbps = 20
         lab.renderFps = 59.6
         lab.decodeFps = 60
         lab.network = "wifi"
@@ -106,8 +110,8 @@ struct StreamStatsTests {
         #expect(stats.network == 1)
         #expect(stats.host_ms < 0)
         #expect(PlaywakeCore.shared.statsPills(stats) == [
-            "1080p · 60 fps", "Wi-Fi · RTT 3 ms", "18.5 Mb/s · loss 0.2%", "Jitter 2 ms · host — · client 12 ms",
-            "Sound 40 ms · 3 gaps",
+            "H.264 · 1920×1080@60 · 60 fps", "Wi-Fi · RTT 3 ms", "18/20 Mb/s · loss 0.2%",
+            "Jitter 2 ms · host — · client 12 ms", "Sound 40 ms · 3 gaps",
         ])
     }
 
@@ -190,11 +194,15 @@ struct StatsModeTests {
     /// The compact overlay's line comes from the core, for an Xbox stream too.
     @Test func theCompactLineComesFromTheCore() {
         var lab = LabStats()
+        lab.width = 1280
+        lab.height = 720
+        lab.codec = "video/H264"
         lab.renderFps = 59.6
         lab.decodeFps = 60
         lab.rttMs = 3.2
         lab.lossPercent = 0.25
         lab.bitrateMbps = 18.46
-        #expect(StatsOverlay(lab.streamStats, core: .shared).compact == "60 fps · RTT 3 ms · loss 0.2% · 18.5 Mb/s")
+        #expect(StatsOverlay(lab.streamStats, core: .shared).compact
+            == "H.264 · 1280×720@60 · 60 fps · RTT 3 ms · loss 0.2% · 18 Mb/s")
     }
 }

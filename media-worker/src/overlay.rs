@@ -167,11 +167,8 @@ impl Overlay {
             (440.0, height / self.scale)
         } else if hint {
             (570.0, 86.0)
-        } else if self.compact.is_empty() {
-            // The compact statistics: one line.
-            (490.0, 28.0)
         } else {
-            (490.0, 49.0)
+            compact_size(&self.compact_rate, &self.compact)
         };
         let w = (logical_width * self.scale).round().max(1.0) as i32;
         let h = (logical_height * self.scale).round().max(1.0) as i32;
@@ -279,8 +276,14 @@ impl Overlay {
             ctx.arc(36.0, 79.0, 4.0, 0.0, 6.284);
             let _ = ctx.fill();
             text(ctx, 48.0, 85.0, &label("Стрим идёт", "Streaming"), 16.0, false, accent);
-            text(ctx, 32.0, 111.0, &self.compact_rate, 13.0, false, muted);
-            text(ctx, 32.0, 131.0, &self.compact, 13.0, false, muted);
+            // A statistics line wider than the menu goes on to the next line.
+            let (first, rest) = if self.compact.is_empty() {
+                split_to_fit(&self.compact_rate, |part| text_width(part, 13.0) <= width - 64.0)
+            } else {
+                (self.compact_rate.clone(), self.compact.clone())
+            };
+            text(ctx, 32.0, 111.0, &first, 13.0, false, muted);
+            text(ctx, 32.0, 131.0, &rest, 13.0, false, muted);
             let names = self.items();
             for (index, name) in names.iter().enumerate() {
                 let y = ITEMS_TOP + ITEM_STEP * index as f64;
@@ -331,6 +334,30 @@ const ITEM_STEP: f64 = 58.0;
 
 /// How much the overlay is enlarged in a window: up to twice, as long as
 /// it fits, the menu of `items` items with its footer below them.
+/// The compact statistics' box, as wide as their lines: one line, or two
+/// for a preview.
+fn compact_size(first: &str, second: &str) -> (f64, f64) {
+    // In steps of 40, so the window does not resize each time a number grows a digit.
+    let wide = ((text_width(first, 13.0).max(text_width(second, 13.0)) + 20.0) / 40.0).ceil() * 40.0;
+    (wide.max(490.0), if second.is_empty() { 28.0 } else { 49.0 })
+}
+
+/// `line` as it fits, and the rest: split after the last ` · ` that fits.
+fn split_to_fit(line: &str, fits: impl Fn(&str) -> bool) -> (String, String) {
+    if fits(line) { return (line.to_owned(), String::new()); }
+    line.rmatch_indices(" · ").map(|(at, _)| at).find(|&at| fits(&line[..at]))
+        .map_or((line.to_owned(), String::new()), |at| (line[..at].to_owned(), line[at + " · ".len()..].to_owned()))
+}
+
+/// How wide `value` draws in the overlay's font at `size`.
+fn text_width(value: &str, size: f64) -> f64 {
+    let Ok(surface) = cairo::ImageSurface::create(cairo::Format::ARgb32, 1, 1) else { return 0.0 };
+    let Ok(ctx) = cairo::Context::new(&surface) else { return 0.0 };
+    ctx.select_font_face("DejaVu Sans", cairo::FontSlant::Normal, cairo::FontWeight::Normal);
+    ctx.set_font_size(size);
+    ctx.text_extents(value).map_or(0.0, |extents| extents.x_advance())
+}
+
 fn scale(width: f64, height: f64, items: usize) -> f64 {
     let tall = 545.0 + ITEM_STEP * items.saturating_sub(5) as f64;
     2.0_f64.min(width / 1280.0).min(height / tall)
@@ -349,6 +376,27 @@ unsafe impl Send for Overlay {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The build image has no fonts, so these do not measure real text.
+    #[test]
+    fn the_compact_box_fits_its_line() {
+        let line = "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 100/150 Mb/s";
+        let (width, height) = compact_size(line, "");
+        assert!(width >= text_width(line, 13.0) + 20.0, "{width}");
+        assert!(width == 490.0 || width % 40.0 == 0.0, "{width}");
+        assert_eq!(height, 28.0);
+        assert_eq!(compact_size("60 fps", "").1, 28.0);
+        assert_eq!(compact_size(line, "A compare").1, 49.0);
+    }
+
+    #[test]
+    fn a_line_wider_than_the_menu_goes_on_to_the_next() {
+        let line = "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 29/45 Mb/s";
+        let fits = |part: &str| part.chars().count() <= 40;
+        assert_eq!(split_to_fit(line, fits),
+            ("HEVC HDR · 2552×1178@120 · 60 fps".to_owned(), "RTT 3 ms · loss 0.2% · 29/45 Mb/s".to_owned()));
+        assert_eq!(split_to_fit("60 fps · 9.5 Mb/s", fits), ("60 fps · 9.5 Mb/s".to_owned(), String::new()));
+    }
 
     #[test]
     fn the_footer_stays_below_the_last_item_in_a_wide_window() {

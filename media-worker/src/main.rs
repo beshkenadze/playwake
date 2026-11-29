@@ -673,6 +673,9 @@ fn start(
             if w.tracked.contains(&media) { return; }
             w.tracked.insert(media.clone());
             if media == "video" {
+                let codec = caps.structure(0).and_then(|s| s.get::<String>("encoding-name").ok())
+                    .and_then(|name| gamestream::Codec::from_webrtc(&name));
+                w.state.lock().unwrap().xbox_codec = codec.map_or(0, gamestream::Codec::code);
                 match pipeline::attach_video(&w.pipeline, pad, w.state.clone(), &w.renderer, w.window, w.lsfg, w.quit.clone(), true, gamestream::Codec::H264, false) {
                     Ok(branch) => {
                         w.video = Some(branch);

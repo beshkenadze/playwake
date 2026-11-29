@@ -50,6 +50,8 @@ pub struct State {
     pub hud_loss_base: Option<(i64, i64)>,
     /// A PC stream's numbers from the core, for the HUD.
     pub pc_stats: Option<gamestream::StreamStats>,
+    /// An Xbox stream's video codec as WebRTC negotiated it (`Codec::code`).
+    pub xbox_codec: u32,
     /// Time, frames decoded, bytes and frames rendered at the last HUD sample.
     pub hud_snapshot: Option<(f64, u64, u64, u64)>,
     pub benchmark: bool,
@@ -96,6 +98,12 @@ pub struct Stage {
 }
 
 impl State {
+    /// The decoder's picture once it has one; (0, 0) before, not the size
+    /// the worker started with.
+    pub fn decoded_size(&self) -> (u32, u32) {
+        self.last_video_dims.unwrap_or_default()
+    }
+
     pub fn new(requested_width: u32, requested_height: u32, benchmark: bool, capture_diagnostics: bool,
                transport: Arc<Mutex<Transport>>) -> Self {
         Self {
@@ -169,6 +177,7 @@ impl Default for State {
             hud_transport: HudTransport::default(),
             hud_loss_base: None,
             pc_stats: None,
+            xbox_codec: 0,
             hud_snapshot: None,
             benchmark: false,
             capture_diagnostics: false,
@@ -196,5 +205,17 @@ impl Default for State {
             stage_profile: Vec::new(),
             motion_profile: Vec::new(),
         }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picture_size_is_the_decoders_once_it_has_one() {
+        let mut state = State::new(1920, 1080, false, false, Default::default());
+        assert_eq!(state.decoded_size(), (0, 0));
+        state.last_video_dims = Some((1280, 720));
+        assert_eq!(state.decoded_size(), (1280, 720));
     }
 }

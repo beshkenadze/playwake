@@ -17,12 +17,21 @@ pub extern "C" fn pw_stream_stats_size() -> usize {
 pub unsafe extern "C" fn pw_stream_stats_probe(out: *mut StreamStats) {
     let Some(out) = (unsafe { out.as_mut() }) else { return };
     *out = StreamStats {
-        width: 1, height: 2, received_fps: 3.0, decoded_fps: 4.0, shown_fps: 5.0, bitrate_mbps: 6.0,
-        loss_percent: 7.0, jitter_ms: 8.0, rtt_ms: 9.0, host_ms: 10.0, jitter_buffer_ms: 11.0, decode_ms: 12.0,
-        hold_ms: 13.0, submit_ms: 14.0, present_ms: 15.0, audio_buffer_ms: 16.0, network: 17, packets: 18,
-        packets_lost: 19, packets_recovered: 20, frames_lost: 21, audio_late: 22, audio_concealed: 23,
-        audio_skipped: 24,
+        width: 1, height: 2, fps: 3, codec: 4, hdr: 5, received_fps: 6.0, decoded_fps: 7.0, shown_fps: 8.0,
+        bitrate_mbps: 9.0, requested_mbps: 10.0, loss_percent: 11.0, jitter_ms: 12.0, rtt_ms: 13.0, host_ms: 14.0,
+        jitter_buffer_ms: 15.0, decode_ms: 16.0, hold_ms: 17.0, submit_ms: 18.0, present_ms: 19.0,
+        audio_buffer_ms: 20.0, network: 21, packets: 22, packets_lost: 23, packets_recovered: 24, frames_lost: 25,
+        audio_late: 26, audio_concealed: 27, audio_skipped: 28,
     };
+}
+
+/// `StreamStats::codec` for the codec WebRTC names (`Codec::from_webrtc`);
+/// 0 for one the core does not know.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_video_codec(webrtc_name: *const c_char) -> u32 {
+    if webrtc_name.is_null() { return 0; }
+    let name = unsafe { std::ffi::CStr::from_ptr(webrtc_name) }.to_string_lossy();
+    playwake_core::gamestream::Codec::from_webrtc(&name).map_or(0, playwake_core::gamestream::Codec::code)
 }
 
 /// The overlay's pills for `stats`, as a JSON array of strings. Free the
@@ -77,5 +86,12 @@ mod tests {
         assert_eq!(pills, stats.pills());
         assert_eq!(taken(unsafe { pw_stats_compact(&stats) }), stats.compact());
         assert_eq!(taken(unsafe { pw_stats_log(&stats, &StreamStats::default()) }), stats.log_line(&StreamStats::default()));
+    }
+
+    #[test]
+    fn names_the_codec_webrtc_names() {
+        assert_eq!(unsafe { pw_video_codec(c"video/H264".as_ptr()) }, 1);
+        assert_eq!(unsafe { pw_video_codec(c"video/VP8".as_ptr()) }, 0);
+        assert_eq!(unsafe { pw_video_codec(std::ptr::null()) }, 0);
     }
 }

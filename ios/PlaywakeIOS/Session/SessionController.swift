@@ -747,7 +747,14 @@ final class SessionController: ObservableObject {
             stats.submitMs = 1.5
             stats.presentMs = 13.4
             stats.jitterBufferMs = 0.6
-            overlay = StatsOverlay(stats.streamStats, core: core)
+            stats.codec = "video/H264"
+            var shown = stats.streamStats
+            if pcStream {
+                // A PC stream as the core counts it, with what it asked the host for.
+                (shown.width, shown.height, shown.fps, shown.codec, shown.hdr) = (2552, 1178, 120, 2, 1)
+                (shown.bitrate_mbps, shown.requested_mbps) = (29.4, 45)
+            }
+            overlay = StatsOverlay(shown, core: core)
         default: break
         }
     }

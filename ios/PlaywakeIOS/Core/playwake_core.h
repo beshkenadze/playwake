@@ -210,12 +210,16 @@ int32_t pw_pc_sound(uint8_t *buffer, size_t capacity);
 /// (`gamestream::StreamStats`). Counts run from the start of the stream; a
 /// time below zero is not known for the stream.
 typedef struct {
-    uint32_t width;
+    uint32_t width;          /* the stream's picture; 0 not known */
     uint32_t height;
+    uint32_t fps;            /* the frame rate the host was asked for; 0 not known */
+    uint32_t codec;          /* 0 not known, 1 H.264, 2 HEVC, 3 AV1 */
+    uint32_t hdr;            /* 1 when the host sends HDR now */
     float received_fps;      /* frames that arrived whole */
     float decoded_fps;
     float shown_fps;
     float bitrate_mbps;
+    float requested_mbps;    /* the bitrate the host was asked for; 0 not known */
     float loss_percent;      /* packets lost over the last second */
     float jitter_ms;
     float rtt_ms;
@@ -243,6 +247,9 @@ size_t pw_stream_stats_size(void);
 /// Fills `out` with each field's number, counting from 1 in order: for the
 /// app's tests, to check this header against the core field by field.
 void pw_stream_stats_probe(pw_stream_stats *out);
+/// The `codec` of `pw_stream_stats` for the codec WebRTC names, as
+/// `video/H264`; 0 for one the core does not know.
+uint32_t pw_video_codec(const char *webrtc_name);
 /// The statistics overlay's pills for `stats`, as a JSON array of strings.
 /// Free with `pw_free_string`.
 char *pw_stats_pills(const pw_stream_stats *stats);
