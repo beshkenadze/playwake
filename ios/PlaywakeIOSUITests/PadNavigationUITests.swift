@@ -145,8 +145,117 @@ final class PadNavigationUITests: XCTestCase {
                                     file: file, line: line)
     }
 
-    /// The element and the selection frame around it (5 points outside it)
-    /// lie whole below the navigation bar and above the tab bar.
+    /// Moving the selection only recolours frames: every card keeps its
+    /// size, and all of them keep their places (or move together when the
+    /// grid scrolls).
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyCard() {
+        keepSizes("cloud", sideways: false, shots: "sizes-portrait")
+    }
+
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyCardSideways() {
+        keepSizes("library", sideways: true, shots: "sizes-landscape")
+    }
+
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyConsole() {
+        keepSizes("consoles", sideways: true, shots: "sizes-consoles")
+    }
+
+    @MainActor
+    private func keepSizes(_ fixture: String, sideways: Bool, shots: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", fixture, "-padKeys"] + (sideways ? ["-uiLandscape"] : [])
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20), file: file, line: line)
+        let cards = app.scrollViews.descendants(matching: .button)
+        let selected = app.scrollViews.descendants(matching: .any).matching(NSPredicate(format: "isSelected == true"))
+        func frames() -> [String: CGRect] {
+            Dictionary(cards.allElementsBoundByIndex.map { ($0.label, $0.frame) }, uniquingKeysWith: { first, _ in first })
+        }
+        func settle() { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.8) }
+        for _ in 0..<3 where selected.count == 0 {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            settle()
+        }
+        let keys: [XCUIKeyboardKey] = [.rightArrow, .rightArrow, .downArrow, .leftArrow, .upArrow, .downArrow, .downArrow, .upArrow]
+        // A point just left of the selected cover: its name starts at the
+        // cover's left edge, 40 points under the cover's middle.
+        let selectedCard = app.scrollViews.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch
+        var checkedBeside = 0
+        func besideCover() -> [CGPoint] {
+            guard selectedCard.exists else { return [] }
+            // The name is the last text: the first is the cover's monogram.
+            let texts = selectedCard.staticTexts
+            guard texts.count > 0 else { return [] }
+            let name = texts.element(boundBy: texts.count - 1)
+            let y = selectedCard.frame.midY
+            return stride(from: 2.0, through: 6.0, by: 1.0).map { CGPoint(x: name.frame.minX - $0, y: y) }
+        }
+        var before = frames()
+        var beforeShot = XCUIScreen.main.screenshot()
+        for (step, key) in keys.enumerated() {
+            let left = besideCover()
+            app.typeKey(key, modifierFlags: [.control, .option])
+            settle()
+            let after = frames()
+            let afterShot = XCUIScreen.main.screenshot()
+            let entered = besideCover()
+            for (name, screenshot) in [("before", beforeShot), ("after", afterShot)] {
+                let shot = XCTAttachment(screenshot: screenshot)
+                shot.name = "\(shots)-\(step)-\(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            let shared = before.keys.filter { after[$0] != nil }
+            XCTAssertFalse(shared.isEmpty, "no card on screen at step \(step)", file: file, line: line)
+            // A scroll moves every card by the same amount; a resize does not.
+            let moves = shared.compactMap { label in after[label].map { ($0.minX - before[label]!.minX, $0.minY - before[label]!.minY) } }
+            let first = moves.first ?? (0, 0)
+            for label in shared {
+                guard let old = before[label], let new = after[label] else { continue }
+                XCTAssertEqual(new.width, old.width, accuracy: 0.5, "step \(step): \(label) changed width \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.height, old.height, accuracy: 0.5, "step \(step): \(label) changed height \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.minX - old.minX, first.0, accuracy: 0.5, "step \(step): \(label) moved alone \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.minY - old.minY, first.1, accuracy: 0.5, "step \(step): \(label) moved alone \(old) -> \(new)", file: file, line: line)
+            }
+            // Without a scroll, nothing outside any card may change: the
+            // selection frame is drawn inside the card.
+            if abs(first.0) < 0.5, abs(first.1) < 0.5 {
+                // Between the bars: their glass changes with what is under it.
+                let window = app.windows.firstMatch.frame
+                let room = CGRect(x: window.minX, y: app.navigationBars.firstMatch.frame.maxY, width: window.width,
+                                  height: app.tabBars.firstMatch.frame.minY - app.navigationBars.firstMatch.frame.maxY)
+                let points = shared.compactMap { after[$0] }.flatMap { frame in
+                    [CGPoint(x: frame.midX, y: frame.minY - 3), CGPoint(x: frame.midX, y: frame.maxY + 3),
+                     CGPoint(x: frame.minX - 3, y: frame.midY), CGPoint(x: frame.maxX + 3, y: frame.midY)]
+                } + left + entered
+                checkedBeside += left.count + entered.count
+                let checked = points.filter { room.insetBy(dx: 1, dy: 1).contains($0) }
+                if let old = try? Self.pixels(beforeShot.image, checked), let new = try? Self.pixels(afterShot.image, checked) {
+                    let changed = zip(checked, zip(old, new)).filter { !Self.close($1.0, $1.1) }.map(\.0)
+                    XCTAssertTrue(changed.isEmpty, "step \(step): the selection drew outside its card at \(changed)", file: file, line: line)
+                }
+            }
+            before = after
+            beforeShot = afterShot
+        }
+        if fixture != "consoles" {
+            XCTAssertGreaterThan(checkedBeside, 0, "never looked beside a selected cover", file: file, line: line)
+        }
+    }
+
+    /// Two packed RGB colours within a few levels of each other.
+    private static func close(_ a: UInt32, _ b: UInt32) -> Bool {
+        (0..<3).allSatisfy { shift in
+            abs(Int((a >> (shift * 8)) & 0xFF) - Int((b >> (shift * 8)) & 0xFF)) <= 10
+        }
+    }
+
+    /// The element, with its selection frame drawn inside it, and 5 points
+    /// of air lie whole below the navigation bar and above the tab bar.
     @MainActor
     private func assertBetweenTheBars(_ element: XCUIElement, _ app: XCUIApplication, step: Int,
                                       file: StaticString = #filePath, line: UInt = #line) {

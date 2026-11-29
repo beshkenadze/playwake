@@ -146,7 +146,11 @@ struct ConsolesView: View {
                 Text("Stream").foregroundStyle(Theme.muted)
                 Spacer()
                 Button("Edit") { controller.section = .settings }
-                    .padFocus("editStream", cornerRadius: 8)
+                    // A plate for the selection frame drawn on its edge.
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padFocus("editStream", cornerRadius: 10)
             }
             .font(.system(size: 15))
             HStack(spacing: 8) {

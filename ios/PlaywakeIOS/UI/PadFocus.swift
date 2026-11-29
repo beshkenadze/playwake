@@ -20,14 +20,17 @@ extension View {
         modifier(PadPage(scope: scope, page: page))
     }
 
-    /// Frames the item while the controller selects it; scrolls to it inside `padScroll`.
-    func padFocus(_ id: String, cornerRadius: CGFloat = 14) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false))
+    /// Frames the item while the controller selects it; scrolls to it inside
+    /// `padScroll`. The frame is drawn inside the item's edge, which should be
+    /// visible: a frame over empty space would change the item's visible size.
+    /// `ring: false` leaves the frame to the item itself.
+    func padFocus(_ id: String, cornerRadius: CGFloat = 14, ring: Bool = true) -> some View {
+        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false, ring: ring))
     }
 
     /// `padFocus` for a Form row: the row lights up instead of a frame.
     func padRow(_ id: String) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: 0, row: true))
+        modifier(PadFocus(id: id, cornerRadius: 0, row: true, ring: false))
     }
 
     /// Keeps the selected item of the scroll view inside whole on screen.
@@ -77,30 +80,34 @@ private struct PadFocus: ViewModifier {
     let id: String
     let cornerRadius: CGFloat
     let row: Bool
+    let ring: Bool
 
     func body(content: Content) -> some View {
         let focused = navigator.focused == id
         Group {
             if row {
                 content.listRowBackground(focused ? Theme.mint.opacity(0.22) : nil)
+            } else if !ring {
+                content
             } else {
+                // Every item has the same frame at the same place; the focus
+                // only colours it, so nothing changes size when it moves.
                 content.overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Theme.mint, lineWidth: focused ? 3 : 0)
-                        .padding(-5)
+                        .strokeBorder(focused ? Theme.mint : Color.clear, lineWidth: PadReveal.ring)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .animation(.easeOut(duration: 0.12), value: focused)
                 }
             }
         }
         .id(id)
         .accessibilityAddTraits(focused ? .isSelected : [])
         .background {
-            if focused {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: PadFrameKey.self, value: [id: geometry.frame(in: .global)])
-                }
-                .accessibilityHidden(true)
+            GeometryReader { geometry in
+                Color.clear.preference(key: PadFrameKey.self, value: focused ? [id: geometry.frame(in: .global)] : [:])
             }
+            .accessibilityHidden(true)
         }
     }
 }
@@ -116,9 +123,10 @@ private struct PadFrameKey: PreferenceKey {
 
 /// How far a selection must scroll to be seen whole.
 enum PadReveal {
-    /// The selection frame sits 5 points outside the item; 7 more keep it
-    /// clear of the bars.
-    static let margin: CGFloat = 12
+    /// The selection frame's width, drawn inside the item.
+    static let ring: CGFloat = 3
+    /// Room kept between a revealed item and the bars.
+    static let margin: CGFloat = 8
 
     /// The `scrollTo` anchor along one axis that puts an item spanning
     /// `item` just inside the nearer end of `visible`, the part of the scroll
