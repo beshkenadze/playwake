@@ -84,6 +84,17 @@ mod tests {
     }
 
     #[test]
+    fn a_linux_pad_reports_the_buttons_by_these_evdev_codes() {
+        let read: Vec<(u16, u16)> = Button::ALL.iter().filter_map(|button| Some((button.evdev()?, button.bit()))).collect();
+        let mut expected = vec![(304, 16), (305, 32), (307, 64), (308, 128), (310, 4096), (311, 8192), (314, 8), (315, 4),
+            (317, 16384), (318, 32768)];
+        expected.sort_by_key(|(_, bit)| *bit);
+        let mut read = read;
+        read.sort_by_key(|(_, bit)| *bit);
+        assert_eq!(read, expected);
+    }
+
+    #[test]
     fn the_chords_read_as_the_help_names_them() {
         assert_eq!(chord_label(crate::route::QUIT_CHORD), "View + Menu + LB + RB");
         assert_eq!(chord_label(crate::route::STATS_CHORD), "View + LB + RB + X");

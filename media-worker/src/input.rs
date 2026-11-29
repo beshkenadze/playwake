@@ -3,7 +3,7 @@
 //! machine, pulse overrides and external gamepad state.
 
 use crate::{clock, protocol, route::{Route, Routed, RouteEvent, GUIDE}, x11::{self, PointerEvent}};
-use playwake_core::input::{Device, InputEvent, MouseButton, PcInput, Sink, Usage};
+use playwake_core::input::{Button, Device, InputEvent, MouseButton, PcInput, Sink, Usage};
 use gstreamer as gst;
 use gstreamer::prelude::*;
 use gstreamer_webrtc as gst_webrtc;
@@ -13,10 +13,6 @@ use std::sync::{Arc, Weak};
 
 type ChannelState = gst_webrtc::WebRTCDataChannelState;
 
-const BUTTONS: [(u16, u16); 10] = [
-    (304, 16), (305, 32), (307, 64), (308, 128), (310, 4096),
-    (311, 8192), (314, 8), (315, 4), (317, 16384), (318, 32768),
-];
 const AXES: [u16; 4] = [0, 1, 3, 4];
 /// Packets stay at least this far apart, so a fast pad cannot flood the channel.
 const MIN_GAP_MS: f64 = 1.0;
@@ -204,18 +200,20 @@ impl Input {
         for (slot, code) in axes.iter_mut().zip(AXES) {
             *slot = value(code) as i16;
         }
-        let mut buttons: u16 = BUTTONS.iter()
-            .filter(|(code, _)| self.held.get(&(1, *code)).copied().unwrap_or(0) != 0)
-            .map(|(_, mask)| mask)
+        let held = |kind: u16, code: u16| self.held.get(&(kind, code)).copied().unwrap_or(0);
+        let mut buttons: u16 = Button::ALL.into_iter()
+            .filter(|button| button.evdev().is_some_and(|code| held(1, code) != 0))
+            .map(Button::bit)
             .sum();
-        match self.held.get(&(3, 16)).copied().unwrap_or(0) {
-            -1 => buttons |= 1024,
-            1 => buttons |= 2048,
+        // The D-pad is a hat: ABS_HAT0X and ABS_HAT0Y.
+        match held(3, 16) {
+            -1 => buttons |= Button::DpadLeft.bit(),
+            1 => buttons |= Button::DpadRight.bit(),
             _ => {}
         }
-        match self.held.get(&(3, 17)).copied().unwrap_or(0) {
-            -1 => buttons |= 256,
-            1 => buttons |= 512,
+        match held(3, 17) {
+            -1 => buttons |= Button::DpadUp.bit(),
+            1 => buttons |= Button::DpadDown.bit(),
             _ => {}
         }
         let lt = if self.axis_info.contains_key(&2) { (value(2) + 32767) as u16 } else { 0 };

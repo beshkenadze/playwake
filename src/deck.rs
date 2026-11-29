@@ -1,5 +1,6 @@
 use super::{DevicePrompt, PcDialog, RemotePlay, Window, assets, login_qr};
 use crate::session_store::{Language as Locale, Preferences};
+use playwake_core::{input::chord_label, route};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -571,20 +572,20 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
                     "Коротко нажмите обе кнопки одновременно",
                     "Tap both buttons together",
                 ),
-                "View + Menu",
+                chord_label(route::VIEW_MENU),
                 None,
             ),
             Row::new(
                 t.t("Завершить стрим", "End stream"),
                 t.t("Вместе нажмите View и Menu и, удерживая их, нажмите LB и RB",
                     "Press View and Menu together, hold them, and press LB and RB"),
-                "View + Menu + LB + RB",
+                chord_label(route::QUIT_CHORD),
                 None,
             ),
             Row::new(
                 t.t("Статистика стрима", "Stream statistics"),
                 t.t("Зажмите LB, RB и X, затем нажмите View", "Hold LB, RB and X, then press View"),
-                "View + LB + RB + X",
+                chord_label(route::STATS_CHORD),
                 None,
             ),
             Row::new(
