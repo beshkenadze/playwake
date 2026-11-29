@@ -480,7 +480,7 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
                 t.t("Буфер джиттера", "Jitter buffer"),
                 t.t("Меньше — ниже задержка, больше — плавнее на Wi-Fi · со следующего подключения",
                     "Lower cuts latency, higher smooths Wi-Fi · applies on reconnect"),
-                format!("‹  {} {}  ›", p.jitter_ms, t.t("мс", "ms")),
+                format!("‹  {}  ›", playwake_core::session_store::jitter_label(p.jitter_ms, t.0)),
                 Some(Jitter),
             ),
             ] } else { vec![

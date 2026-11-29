@@ -126,16 +126,22 @@ pub fn next_pc_stream_height(current: u32, direction: isize, screen: u32) -> u32
     choices[(index as isize + direction).clamp(0, choices.len() as isize - 1) as usize].1
 }
 
-/// The jitter buffer lengths the settings offer, in milliseconds.
-pub const JITTER_CHOICES: [u32; 7] = [5, 10, 15, 20, 25, 30, 50];
+/// The jitter buffer lengths the settings offer, in milliseconds, 0 for none:
+/// how long an Xbox stream's media waits for late packets.
+pub const JITTER_CHOICES: [u32; 10] = [0, 5, 10, 15, 20, 25, 30, 50, 100, 150];
+/// Live on an iPhone XS and 15 Pro, 10 ms cost ~0.3 ms over none and cut
+/// render stalls by a third; 50 ms added ~33 ms and still froze up to ~0.5 s.
+pub const DEFAULT_JITTER_MS: u32 = 10;
+/// The Xbox stream height when none is saved.
+pub const DEFAULT_XBOX_HEIGHT: u32 = 1080;
 
 impl Default for Preferences {
     fn default() -> Self {
         Self { lsfg_enabled: false, lsfg_performance: true, lsfg_flow_percent: 100,
             lanczos_upscale: false,
-            height: 1080, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, compact_stats: false,
+            height: DEFAULT_XBOX_HEIGHT, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, compact_stats: false,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
-            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
+            jitter_ms: DEFAULT_JITTER_MS, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
             frame_pacing: crate::pacing::FramePacing::LowestLatency }
     }
 }
@@ -189,7 +195,8 @@ fn normalized(mut prefs: Preferences) -> Preferences {
 
 /// The jitter buffer one step up (`direction` 1) or down (-1), stopping at the ends.
 pub fn next_jitter(current: u32, direction: isize) -> u32 {
-    let index = JITTER_CHOICES.iter().position(|choice| *choice == current).unwrap_or(3);
+    let index = JITTER_CHOICES.iter().position(|choice| *choice == current)
+        .unwrap_or_else(|| JITTER_CHOICES.iter().position(|choice| *choice == DEFAULT_JITTER_MS).unwrap_or(0));
     JITTER_CHOICES[(index as isize + direction).clamp(0, JITTER_CHOICES.len() as isize - 1) as usize]
 }
 
@@ -216,7 +223,17 @@ pub fn next_pc_bitrate(current: u32, steps: isize) -> u32 {
 
 /// The offered jitter buffer length closest to `saved`.
 pub fn nearest_jitter(saved: u32) -> u32 {
-    JITTER_CHOICES.into_iter().min_by_key(|choice| choice.abs_diff(saved)).unwrap_or(20)
+    JITTER_CHOICES.into_iter().min_by_key(|choice| choice.abs_diff(saved)).unwrap_or(DEFAULT_JITTER_MS)
+}
+
+/// The jitter buffer as the settings show it.
+pub fn jitter_label(ms: u32, russian: bool) -> String {
+    match (ms, russian) {
+        (0, true) => "Выкл".into(),
+        (0, false) => "Off".into(),
+        (ms, true) => format!("{ms} мс"),
+        (ms, false) => format!("{ms} ms"),
+    }
 }
 
 fn supported_stream_height(saved: u32) -> u32 {
@@ -224,7 +241,7 @@ fn supported_stream_height(saved: u32) -> u32 {
     match saved {
         720 | 800 | 900 => 720,
         1440 => 1440,
-        _ => 1080,
+        _ => DEFAULT_XBOX_HEIGHT,
     }
 }
 
@@ -626,23 +643,36 @@ mod tests {
     #[test]
     fn a_saved_jitter_buffer_snaps_to_an_offered_length() {
         assert_eq!(nearest_jitter(20), 20);
-        assert_eq!(nearest_jitter(0), 5);
+        assert_eq!(nearest_jitter(0), 0);
+        assert_eq!(nearest_jitter(2), 0);
         assert_eq!(nearest_jitter(42), 50);
-        assert_eq!(nearest_jitter(1000), 50);
-        // Preferences saved before the setting existed keep today's 20 ms.
+        assert_eq!(nearest_jitter(120), 100);
+        assert_eq!(nearest_jitter(1000), 150);
+        // Preferences saved before the setting existed get the default.
         let prefs: Preferences = serde_json::from_str(r#"{"bitrate_mbps":20}"#).unwrap();
-        assert_eq!(prefs.jitter_ms, 20);
+        assert_eq!(prefs.jitter_ms, DEFAULT_JITTER_MS);
+        assert_eq!(DEFAULT_JITTER_MS, 10);
+    }
+
+    #[test]
+    fn no_jitter_buffer_shows_as_off() {
+        assert_eq!(jitter_label(0, false), "Off");
+        assert_eq!(jitter_label(0, true), "Выкл");
+        assert_eq!(jitter_label(25, false), "25 ms");
+        assert_eq!(jitter_label(25, true), "25 мс");
     }
 
     #[test]
     fn the_jitter_setting_steps_through_the_offered_lengths_and_stops_at_the_ends() {
         assert_eq!(next_jitter(20, 1), 25);
         assert_eq!(next_jitter(30, 1), 50);
-        assert_eq!(next_jitter(50, 1), 50);
+        assert_eq!(next_jitter(50, 1), 100);
+        assert_eq!(next_jitter(150, 1), 150);
         assert_eq!(next_jitter(10, -1), 5);
-        assert_eq!(next_jitter(5, -1), 5);
+        assert_eq!(next_jitter(5, -1), 0);
+        assert_eq!(next_jitter(0, -1), 0);
         // A value that is not offered starts from the default.
-        assert_eq!(next_jitter(17, 1), 25);
+        assert_eq!(next_jitter(17, 1), 15);
     }
 
     #[test]
