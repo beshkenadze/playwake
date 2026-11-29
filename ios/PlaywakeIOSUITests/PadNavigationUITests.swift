@@ -129,8 +129,9 @@ final class PadNavigationUITests: XCTestCase {
             (.downArrow, resume, "Down from the PCs did not reach the shelf again"),
             (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games again"),
             (.rightArrow, tile("Basalt Run", in: app), "Right in the first row did not reach the second game"),
-            // The shelf keeps the column: from the second column, Up reaches Quit, which still asks first.
-            (.upArrow, quit, "Up from the second column did not reach Quit"),
+            // Quit ends the game: only a step aside reaches it, never Up from another column.
+            (.upArrow, resume, "Up from the second column did not reach Resume"),
+            (.rightArrow, quit, "Right on the shelf did not reach Quit again"),
         ]
         let cover = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'shelfCover:'")).firstMatch
         for (index, (key, element, failure)) in steps.enumerated() {

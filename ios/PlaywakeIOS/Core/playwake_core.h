@@ -155,8 +155,10 @@ void pw_menu_pad_reset(pw_menu_pad *keys);
  * returns how many; a held direction repeats. Call it every input tick. */
 size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uint8_t *out, size_t capacity);
 /* Moves `focus` for `key` over `groups` groups shown top to bottom,
- * `counts[i]` items in rows of `columns[i]`. */
-void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
+ * `counts[i]` items in rows of `columns[i]`; Up or Down into a group with
+ * `row_starts[i]` reaches the start of a row. `row_starts` may be NULL. */
+void pw_menu_step(const uint32_t *counts, const uint32_t *columns, const bool *row_starts, size_t groups,
+                  pw_focus *focus, uint8_t key);
 
 /* The stream menu: what the client and the stream offer, the item codes
  * shown in order (returns how many, at most `capacity`), and an item's

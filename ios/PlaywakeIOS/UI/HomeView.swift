@@ -394,7 +394,7 @@ struct PcView: View {
                 PadNavigator.Group(items: shelves.running.flatMap { game -> [PadNavigator.Item] in [
                     .init(id: "resume:\(game.id)") { controller.startPc(game) },
                     .init(id: "quit:\(game.id)") { quitting = game },
-                ] }, columns: 2),
+                ] }, columns: 2, rowStart: true),
                 PadNavigator.Group(items: shelves.all.map { game in .init(id: game.id) { controller.startPc(game) } },
                                    columns: columns),
             ],

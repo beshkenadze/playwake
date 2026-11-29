@@ -66,6 +66,8 @@ final class PadNavigator: ObservableObject {
     struct Group {
         var items: [Item]
         var columns = 1
+        /// Up or Down into it reaches the start of a row, whatever the column.
+        var rowStart = false
     }
 
     struct Page {
@@ -248,7 +250,8 @@ final class PadNavigator: ObservableObject {
     private func step(_ key: PadKey, in page: Page) {
         let counts = page.groups.map { UInt32($0.items.count) }
         let columns = page.groups.map { UInt32(max($0.columns, 1)) }
-        pw_menu_step(counts, columns, counts.count, &position, key.rawValue)
+        let rowStarts = page.groups.map(\.rowStart)
+        pw_menu_step(counts, columns, rowStarts, counts.count, &position, key.rawValue)
         let group = Int(position.group), index = Int(position.index)
         let id = page.groups.indices.contains(group) && page.groups[group].items.indices.contains(index)
             ? page.groups[group].items[index].id : nil
