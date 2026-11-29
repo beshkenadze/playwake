@@ -3,7 +3,8 @@
 //! mouse motion pushes the right stick.
 
 use super::{InputEvent, MouseButton};
-use crate::route::{Routed, GUIDE};
+use super::Button;
+use crate::route::Routed;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 
@@ -29,24 +30,25 @@ pub enum Target {
 impl Target {
     /// The button's bit in `Routed::buttons`, or 0 for the triggers and stick.
     pub(super) fn bit(self) -> u16 {
-        match self {
-            Target::Guide => GUIDE,
-            Target::Menu => 4,
-            Target::View => 8,
-            Target::A => 16,
-            Target::B => 32,
-            Target::X => 64,
-            Target::Y => 128,
-            Target::DpadUp => 256,
-            Target::DpadDown => 512,
-            Target::DpadLeft => 1024,
-            Target::DpadRight => 2048,
-            Target::LeftBumper => 4096,
-            Target::RightBumper => 8192,
-            Target::LeftThumb => 16384,
-            Target::RightThumb => 32768,
-            _ => 0,
-        }
+        let button = match self {
+            Target::Guide => Button::Guide,
+            Target::Menu => Button::Menu,
+            Target::View => Button::View,
+            Target::A => Button::A,
+            Target::B => Button::B,
+            Target::X => Button::X,
+            Target::Y => Button::Y,
+            Target::DpadUp => Button::DpadUp,
+            Target::DpadDown => Button::DpadDown,
+            Target::DpadLeft => Button::DpadLeft,
+            Target::DpadRight => Button::DpadRight,
+            Target::LeftBumper => Button::LeftBumper,
+            Target::RightBumper => Button::RightBumper,
+            Target::LeftThumb => Button::LeftThumb,
+            Target::RightThumb => Button::RightThumb,
+            _ => return 0,
+        };
+        button.bit()
     }
 }
 

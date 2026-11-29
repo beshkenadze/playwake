@@ -386,15 +386,27 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
 /// A routed pad state in the PC protocol's buttons, ranges and stick signs.
 pub fn gamepad(state: &crate::route::Routed) -> gamestream::Gamepad {
     use gamestream::*;
-    const BUTTONS: [(u16, u32); 15] = [
-        (2, BUTTON_GUIDE), (4, BUTTON_START), (8, BUTTON_BACK), (16, BUTTON_A), (32, BUTTON_B),
-        (64, BUTTON_X), (128, BUTTON_Y), (256, BUTTON_UP), (512, BUTTON_DOWN), (1024, BUTTON_LEFT),
-        (2048, BUTTON_RIGHT), (4096, BUTTON_LEFT_BUMPER), (8192, BUTTON_RIGHT_BUMPER),
-        (16384, BUTTON_LEFT_STICK), (32768, BUTTON_RIGHT_STICK),
-    ];
+    use crate::input::Button;
+    let pc = |button: Button| match button {
+        Button::Guide => BUTTON_GUIDE,
+        Button::Menu => BUTTON_START,
+        Button::View => BUTTON_BACK,
+        Button::A => BUTTON_A,
+        Button::B => BUTTON_B,
+        Button::X => BUTTON_X,
+        Button::Y => BUTTON_Y,
+        Button::DpadUp => BUTTON_UP,
+        Button::DpadDown => BUTTON_DOWN,
+        Button::DpadLeft => BUTTON_LEFT,
+        Button::DpadRight => BUTTON_RIGHT,
+        Button::LeftBumper => BUTTON_LEFT_BUMPER,
+        Button::RightBumper => BUTTON_RIGHT_BUMPER,
+        Button::LeftThumb => BUTTON_LEFT_STICK,
+        Button::RightThumb => BUTTON_RIGHT_STICK,
+    };
     let [left_x, left_y, right_x, right_y] = state.axes;
     Gamepad {
-        buttons: BUTTONS.iter().filter(|(xbox, _)| state.buttons & xbox != 0).map(|(_, pc)| pc).sum(),
+        buttons: Button::ALL.into_iter().filter(|button| state.buttons & button.bit() != 0).map(pc).sum(),
         left_trigger: (state.lt >> 8) as u8,
         right_trigger: (state.rt >> 8) as u8,
         // Routed sticks point down for positive Y, as evdev's do; the host expects up.

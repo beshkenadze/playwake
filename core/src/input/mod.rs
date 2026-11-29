@@ -3,11 +3,13 @@
 //! GameStream packets for a PC (`PcInput` into a `Sink`) or into a gamepad
 //! for an Xbox (`PadFromKeys`), and recognises trackpad gestures (`Trackpad`).
 
+pub mod button;
 mod keys;
 pub mod overlay;
 mod pad;
 mod trackpad;
 
+pub use button::{Button, chord_label};
 pub use keys::{char_usage, modifier};
 pub use pad::{Binding, PadFromKeys, PadLayout, Source, Target};
 pub use trackpad::{Gesture, Trackpad};
