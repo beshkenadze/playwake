@@ -49,6 +49,14 @@ fn audio_output(rtp: bool, sink: &str) -> (&'static str, &'static str) {
     }
 }
 
+/// The chain into an X11 window. ximagesink does not scale, so videoscale
+/// fits the frame to the window: a 1080p Xbox stream on a 1280×800 screen,
+/// or a PC stream's window above the on-screen keyboard. It scales before
+/// the colour conversion, which then handles the smaller frame.
+fn window_output() -> &'static str {
+    "videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink"
+}
+
 pub fn choose_decoder(codec: Codec) -> Result<(String, String), String> {
     let choices = decoders(codec, std::env::var("ALLY_DECODER").ok().as_deref())?;
     let name = choices.iter()
@@ -113,10 +121,7 @@ pub fn attach_video(
         } else {
             ""
         };
-        // A PC stream's window shrinks above the on-screen keyboard; the
-        // scaler follows the window and does nothing at full size.
-        let scale = if rtp { "" } else { "videoscale ! " };
-        format!("{download}videoconvert ! {scale}video/x-raw,format=BGRx ! ximagesink")
+        format!("{download}{}", window_output())
     } else {
         "videoconvert ! autovideosink".to_string()
     };
@@ -525,6 +530,13 @@ mod tests {
     #[test]
     fn the_fallback_audio_sink_gets_no_pulseaudio_options() {
         assert!(super::audio_output(false, "pulsesink").1.contains("buffer-time"));
+    }
+
+    #[test]
+    fn the_window_chain_fits_the_frame_to_the_window() {
+        let chain = super::window_output();
+        assert!(chain.starts_with("videoscale ! "), "{chain}");
+        assert!(chain.ends_with("ximagesink"), "{chain}");
         assert_eq!(super::audio_output(false, "autoaudiosink").1, "sync=false");
         assert_eq!(super::audio_output(true, "autoaudiosink"), ("rtpopusdepay ! ", "sync=true"));
     }
