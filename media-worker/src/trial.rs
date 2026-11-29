@@ -1,5 +1,4 @@
-//! Latency trials: numpy-free port of the Python worker's motion detection
-//! (media/gstreamer_player.py:1169-1351). Sparse 110x320 luma/BG sampling,
+//! Latency trials: motion detection over sparse 110x320 luma/BG sampling,
 //! horizontal shift correlation, 38-hex scene fingerprint (flat packbits,
 //! fixing the Python per-row padding bug the host gate rejects).
 

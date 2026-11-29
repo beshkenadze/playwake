@@ -91,12 +91,11 @@ version=dev
 
 say "==> Installing Playwake $version into $dir"
 [[ -f "$bundle_dir/playwake" ]] || die "bundle is missing the playwake binary"
+[[ -f "$bundle_dir/playwake-media" ]] || die "bundle is missing the playwake-media worker"
 [[ -d "$bundle_dir/runtime" ]] || die "bundle is missing the private runtime"
 mkdir -p "$dir/assets/branding" "$dir/packaging"
 install -m755 "$bundle_dir/playwake" "$dir/playwake"
-if [[ -f "$bundle_dir/playwake-media" ]]; then
-    install -m755 "$bundle_dir/playwake-media" "$dir/playwake-media"
-fi
+install -m755 "$bundle_dir/playwake-media" "$dir/playwake-media"
 install -m755 "$bundle_dir/launch-steamos.sh" "$dir/launch-steamos.sh"
 install -m644 "$bundle_dir"/assets/branding/*.png "$dir/assets/branding/"
 install -m644 "$bundle_dir/packaging/steam_shortcut.py" "$bundle_dir/packaging/steam_input_neptune.vdf" "$dir/packaging/"
@@ -131,11 +130,9 @@ check "/dev/dri/renderD128 (VA-API)" test -e /dev/dri/renderD128
 check "libvulkan.so.1 (GPUI + GStreamer Vulkan)" bash -c 'ldconfig -p | grep -q libvulkan.so.1'
 check "xprop (Gamescope focus)" command -v xprop
 check "playwake shared libraries" bash -c '! ldd "$1" | grep -q "not found"' _ "$dir/playwake"
-if [[ -f "$dir/playwake-media" ]]; then
-    check "playwake-media shared libraries" bash -c \
-        'LD_LIBRARY_PATH="$2${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$1" | grep -q "not found" && exit 1 || exit 0' \
-        _ "$dir/playwake-media" "$runtime_lib"
-fi
+check "playwake-media shared libraries" bash -c \
+    'LD_LIBRARY_PATH="$2${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ldd "$1" | grep -q "not found" && exit 1 || exit 0' \
+    _ "$dir/playwake-media" "$runtime_lib"
 if grep -q '\[FAIL\]' <<<"$verify_output"; then
     say "Some checks failed; see $log. The install is kept so you can debug it."
 fi

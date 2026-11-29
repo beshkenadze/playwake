@@ -99,7 +99,6 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         st.hud_loss_base = lost.zip(received);
         st.hud_compact_rate = compact_stats(st.pc_stats, height, fps, mbps, rtt, interval).compact();
         st.hud_compact = String::new();
-        let limit = crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed);
         // The worker's own presenter measures up to the present call.
         let latency_line = match (st.present_stages.is_empty(), russian) {
             (true, true) => format!("Видео: после джиттер-буфера → вход видеовывода {}", ms(client_ms)),
@@ -113,7 +112,10 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             format!("Video {}×{} · {:.1} decoded FPS", width, height, fps),
             format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
                 if st.lsfg { "on" } else { "off" }),
-            format!("Video {:.1} Mb/s · limit {} Mb/s", mbps, limit as f64 / 1000.0),
+            match limit_kbps() {
+                Some(limit) => format!("Video {:.1} Mb/s · limit {} Mb/s", mbps, limit as f64 / 1000.0),
+                None => format!("Video {:.1} Mb/s", mbps),
+            },
             format!("RTT {} · jitter {} · RTP lost {}", ms(rtt), ms(jitter), loss),
             latency_line,
             format!("Queue {} · queue drops ~{} · sink drops {}", depth, drops, sink_drops),
@@ -171,8 +173,9 @@ fn median(samples: impl Iterator<Item = f64>) -> Option<f64> {
     Some(if values.len() % 2 == 0 { (values[mid - 1] + values[mid]) / 2.0 } else { values[mid] })
 }
 
-fn limit_kbps() -> u32 {
-    crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)
+/// `None` for a stream without a limit.
+fn limit_kbps() -> Option<u32> {
+    Some(crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)).filter(|&limit| limit != 0)
 }
 
 /// The compact line's numbers: a PC stream's from the core, an Xbox

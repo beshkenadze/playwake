@@ -1,7 +1,6 @@
 //! Native GStreamer media worker for Playwake.
 //!
-//! Speaks the same JSON-lines stdio protocol as `media/gstreamer_player.py`
-//! (host side: `src/media.rs`). Milestones 1-3: webrtc glue, handshake,
+//! Speaks a JSON-lines stdio protocol with the app (host side: `src/media.rs`). Milestones 1-3: webrtc glue, handshake,
 //! pipeline, probes, diagnostics, input loop, evdev routing, X11 embedding,
 //! Vulkan adoption, Gamescope focus and the menu-input mode. Overlay drawing
 //! and latency trials land in milestone 4.
@@ -58,7 +57,7 @@ type Slot = Arc<Mutex<Option<Worker>>>;
 /// What a worker shows.
 #[cfg(target_os = "linux")]
 enum Source {
-    Xbox,
+    Xbox { stun: Option<String> },
     Pc(protocol::Pc),
     /// The LSFG preview's scene at this rate, with the HUD's title.
     Scene { fps: u32, title: String },
@@ -372,8 +371,8 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
     use protocol::Command;
     match command {
         Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
-                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, pc } => {
-            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox };
+                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, pc } => {
+            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun } };
             start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
                 interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, source);
         }
@@ -385,7 +384,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
                 (true, false, true) => format!("LSFG 2× Качество · Flow Scale {flow_scale}"),
                 (true, false, false) => format!("LSFG 2× Quality · Flow Scale {flow_scale}"),
             };
-            start(slot, quit, 20000, width, height, false, false, "vulkan".into(), lsfg,
+            start(slot, quit, Some(20000), width, height, false, false, "vulkan".into(), lsfg,
                 true, russian, xbox_palette, true, 100, "Playwake".into(), None, Source::Scene { fps, title });
         }
         Command::Answer { sdp } => {
@@ -545,11 +544,11 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
 #[allow(clippy::too_many_arguments)]
 fn start(
     slot: &Slot, quit: &glib::MainLoop,
-    bitrate: u32, width: u32, height: u32, benchmark: bool, capture_diagnostics: bool,
+    bitrate: Option<u32>, width: u32, height: u32, benchmark: bool, capture_diagnostics: bool,
     renderer: String, lsfg: bool, interactive: bool, russian: bool, xbox_palette: bool,
     compact_stats: bool, volume: u32, console_name: String, jitter_ms: Option<u32>, source: Source,
 ) {
-    LIMIT_KBPS.store(bitrate, std::sync::atomic::Ordering::Relaxed);
+    LIMIT_KBPS.store(bitrate.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     // ALLY_JITTER_MS overrides the setting for diagnostics.
     let jitter: u32 = std::env::var("ALLY_JITTER_MS").ok().and_then(|v| v.parse().ok()).or(jitter_ms).unwrap_or(20);
     let parent = std::env::var("GREENLIGHT_VIDEO_PARENT_XID").ok().and_then(|v| parse_xid(&v));
@@ -584,12 +583,12 @@ fn start(
     let start_time = clock::now_ms();
     let transport = Arc::new(Mutex::new(transport::Transport::default()));
     let pipeline = gst::Pipeline::builder().name("greenlight-native").build();
-    let rtc = if !matches!(source, Source::Xbox) { None } else {
-        match webrtc::build(&pipeline, jitter, transport.clone(), capture_diagnostics) {
+    let rtc = if let Source::Xbox { stun } = &source {
+        match webrtc::build(&pipeline, jitter, stun.as_deref(), transport.clone(), capture_diagnostics) {
             Ok(rtc) => Some(Arc::new(Mutex::new(rtc))),
             Err(error) => { protocol::error(error); return; }
         }
-    };
+    } else { None };
     let state = Arc::new(Mutex::new(state::State::new(width, height, benchmark, capture_diagnostics, transport.clone())));
     if compact_stats {
         state.lock().unwrap().diagnostics = true;
@@ -706,10 +705,10 @@ fn start(
     // plays at once and gets its branches when the tracks arrive.
     let Some(rtc) = rtc else {
         let started = match source {
-            Source::Pc(pc) => pc::start(slot, &pipeline, pc, width, height, bitrate,
+            Source::Pc(pc) => pc::start(slot, &pipeline, pc, width, height, bitrate.unwrap_or(20000),
                 std::time::Duration::from_millis(jitter.into()), quit.clone()),
             Source::Scene { fps, .. } => scene::start(slot, &pipeline, width, height, fps, russian, quit.clone()),
-            Source::Xbox => Ok(()),
+            Source::Xbox { .. } => Ok(()),
         };
         if let Err(error) = started {
             protocol::error(error);
@@ -758,7 +757,7 @@ fn start(
 
 #[cfg(target_os = "linux")]
 fn on_ack(slot: &Slot, channels: &handshake::Channels, data: &str, width: u32, height: u32) {
-    if !handshake::is_handshake_ack(data) { return; }
+    if !playwake_core::handshake::is_ack(data) { return; }
     let mut guard = slot.lock().unwrap();
     let Some(w) = guard.as_mut() else { return };
     handshake::handshake_ack(channels, width, height, w.start_time);

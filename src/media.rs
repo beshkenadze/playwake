@@ -29,14 +29,11 @@ impl Drop for Player {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Worker {
-    Python(PathBuf),
-    Native(PathBuf),
-}
-
-fn classify(path: PathBuf) -> Result<Worker> {
-    if path.extension().is_some_and(|ext| ext == "py") { return Ok(Worker::Python(path)); }
+/// The `playwake-media` binary to run; a missing one is an error.
+fn classify(path: PathBuf) -> Result<PathBuf> {
+    if path.extension().is_some_and(|ext| ext == "py") {
+        return Err(format!("The Python media worker is gone; use playwake-media: {}", path.display()).into());
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -46,27 +43,22 @@ fn classify(path: PathBuf) -> Result<Worker> {
             return Err(format!("Media worker is not executable: {}", path.display()).into());
         }
     }
-    Ok(Worker::Native(path))
+    if !path.is_file() { return Err(format!("Media worker is missing: {}", path.display()).into()); }
+    Ok(path)
 }
 
-fn resolve_worker(override_path: Option<PathBuf>, sibling: Option<PathBuf>, source: PathBuf) -> Result<Worker> {
-    if let Some(path) = override_path { return classify(path); }
-    // Native worker first; the Python worker stays as a one-release fallback
-    // for installs that predate the native bundle.
-    if let Some(dir) = sibling.as_ref().and_then(|path| path.parent()) {
-        let native = dir.join("playwake-media");
-        if native.is_file() { return classify(native); }
+/// `ALLY_MEDIA_WORKER`, else `playwake-media` next to the application.
+/// The application's directory is looked up only without an override.
+fn resolve_worker(override_path: Option<PathBuf>, app_dir: impl FnOnce() -> Option<PathBuf>) -> Result<PathBuf> {
+    match override_path {
+        Some(path) => classify(path),
+        None => classify(app_dir().ok_or("Cannot locate the application")?.join("playwake-media")),
     }
-    if let Some(sibling) = sibling.filter(|path| path.is_file()) { return Ok(Worker::Python(sibling)); }
-    if source.is_file() { Ok(Worker::Python(source)) } else { Err("GStreamer worker file is missing".into()) }
 }
 
-fn worker() -> Result<Worker> {
-    if let Some(path) = env::var_os("ALLY_MEDIA_WORKER") { return classify(path.into()); }
-    let exe = env::current_exe().map_err(|_| "Cannot locate the application")?;
-    let sibling = exe.parent().map(|dir| dir.join("gstreamer_player.py"));
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("media/gstreamer_player.py");
-    resolve_worker(None, sibling, source)
+fn worker() -> Result<PathBuf> {
+    resolve_worker(env::var_os("ALLY_MEDIA_WORKER").map(PathBuf::from),
+        || env::current_exe().ok()?.parent().map(PathBuf::from))
 }
 
 fn runtime_env(root: &std::path::Path, plugin_path: Option<std::ffi::OsString>, lib_path: Option<std::ffi::OsString>)
@@ -91,15 +83,6 @@ fn apply_runtime_env(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn python_command(script: &std::path::Path) -> Result<Command> {
-    let python = env::var_os("ALLY_GST_PYTHON")
-        .unwrap_or_else(|| if cfg!(target_os="windows") { "python.exe".into() } else { "python3".into() });
-    let mut cmd = Command::new(python);
-    cmd.arg(script).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-    apply_runtime_env(&mut cmd)?;
-    Ok(cmd)
-}
-
 fn native_command(path: &std::path::Path) -> Result<Command> {
     let mut cmd = Command::new(path);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -108,17 +91,11 @@ fn native_command(path: &std::path::Path) -> Result<Command> {
 }
 
 fn worker_command() -> Result<Command> {
-    match worker()? {
-        Worker::Python(script) => python_command(&script),
-        Worker::Native(path) => native_command(&path),
-    }
+    native_command(&worker()?)
 }
 
 pub fn menu_input(send: impl Fn(crate::deck::Key) + Send + 'static) -> Result<Player> {
-    let mut cmd = match worker()? {
-        Worker::Python(script) => python_command(&script)?,
-        Worker::Native(path) => native_command(&path)?,
-    };
+    let mut cmd = native_command(&worker()?)?;
     let mut child = cmd.arg("--menu-input").spawn().map(Player)
         .map_err(|_| "Could not start menu controller".to_string())?;
     let output = child.0.stdout.take().ok_or("Missing menu controller output")?;
@@ -248,8 +225,6 @@ impl OverlayKey {
 /// media worker starts the game on the PC and plays what it sends.
 pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<AtomicBool>, prefs: Preferences,
                controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent)) -> Result<()> {
-    // The Python worker knows only Xbox streams and would wait for one.
-    if matches!(worker()?, Worker::Python(_)) { return Err("PC streaming needs the playwake-media worker".into()); }
     let enable_lsfg = prefs.lsfg_enabled && window.is_some();
     let lsfg = if enable_lsfg { Some(lsfg::Runtime::discover()?) } else { None };
     let vulkan = enable_lsfg || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
@@ -437,11 +412,11 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             "console_name":title}))?;
         status("Negotiating the GStreamer connection…".into());
         let start = Instant::now();
-        let mut keepalive = Instant::now();
+        let mut heartbeat = crate::xbox::Heartbeat::new(config.heartbeat);
         let mut last_stats = Instant::now();
         let mut controller = crate::input::Controller::new();
-        let mut answer_set = false;
-        let mut candidates = None;
+        let mut ice = crate::xbox::IceGate::default();
+        let mut local = None;
         let mut first_video: Option<Instant> = None;
         let mut stable_since: Option<Instant> = None;
         let mut next_trial = Instant::now();
@@ -475,9 +450,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                 journal::record("first_video_timeout", json!({}));
                 return Err("GStreamer did not receive video before the timeout".into());
             }
-            if keepalive.elapsed() >= config.heartbeat {
+            if heartbeat.due(Instant::now()) {
                 xbox.keepalive(&path)?;
-                keepalive = Instant::now();
             }
             if first_video.is_some() && last_stats.elapsed() >= Duration::from_secs(5) {
                 command(&mut player, json!({"action":"stats"}))?;
@@ -493,7 +467,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                         command(&mut player, json!({"action":"answer","sdp":answer}))?;
                     }
                     Some("answer-set") => {
-                        answer_set = true;
+                        local = ice.answer_set();
                         if is_cloud { journal::record("cloud_sdp_accepted", json!({})); }
                     }
                     Some("connection") if is_cloud => {
@@ -527,7 +501,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             .filter(|kind| matches!(*kind, "host" | "srflx" | "prflx" | "relay")),
                     })),
                     Some("input-ready") if is_cloud => journal::record("cloud_input_ready", json!({})),
-                    Some("candidates") => candidates = event.get("candidates").cloned(),
+                    Some("candidates") => local = ice.gathered(event.get("candidates").cloned().unwrap_or_default()),
                     Some("lsfg-ready") => journal::record("lsfg_layer_loaded", json!({
                         "multiplier": 2, "performance_mode": prefs.lsfg_performance,
                         "flow_scale": if prefs.lsfg_flow_percent == 75 { 0.75 } else { 1.0 },
@@ -717,9 +691,9 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                 Err(mpsc::RecvTimeoutError::Timeout) => {},
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("GStreamer worker closed".into()),
             }
-            if answer_set && candidates.is_some() {
-                let remote = xbox.ice(&path, candidates.take().unwrap_or_default())?;
-                if is_cloud { journal::record("cloud_ice_accepted", json!({"candidate_count":remote.as_array().map(Vec::len)})); }
+            if let Some(local) = local.take() {
+                let remote = xbox.ice(&path, local)?;
+                if is_cloud { journal::record("cloud_ice_accepted", json!({"candidate_count":remote.len()})); }
                 command(&mut player, json!({"action":"ice","candidates":remote}))?;
             }
         }
@@ -776,11 +750,7 @@ pub fn focus_gamescope(xid: u64) {
 }
 
 pub fn runtime_available() -> bool {
-    match worker() {
-        Ok(Worker::Python(path)) => path.is_file(),
-        Ok(Worker::Native(_)) => true,
-        Err(_) => false,
-    }
+    worker().is_ok()
 }
 
 #[cfg(test)]
@@ -828,11 +798,12 @@ mod tests {
     }
 
     #[test]
-    fn override_py_is_python_even_when_missing() {
+    fn a_python_worker_is_refused() {
         let dir = temp_dir();
         let script = dir.path().join("worker.py");
-        assert_eq!(resolve_worker(Some(script.clone()), None, dir.path().join("none.py")).unwrap(),
-            Worker::Python(script));
+        fs::write(&script, b"").unwrap();
+        let error = resolve_worker(Some(script), || None).unwrap_err();
+        assert!(error.contains("Python"), "{error}");
     }
 
     #[cfg(unix)]
@@ -843,44 +814,36 @@ mod tests {
         let bin = dir.path().join("playwake-media");
         fs::write(&bin, b"#!/bin/sh\n").unwrap();
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).unwrap();
-        let error = resolve_worker(Some(bin.clone()), None, dir.path().join("none.py")).unwrap_err();
+        let error = resolve_worker(Some(bin.clone()), || None).unwrap_err();
         assert!(error.contains("not executable"), "{error}");
         fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
-        assert_eq!(resolve_worker(Some(bin.clone()), None, dir.path().join("none.py")).unwrap(),
-            Worker::Native(bin));
+        assert_eq!(resolve_worker(Some(bin.clone()), || panic!("an override needs no application path")).unwrap(), bin);
+    }
+
+    #[test]
+    fn override_missing_file_errors() {
+        let dir = temp_dir();
+        let error = resolve_worker(Some(dir.path().join("absent")), || None).unwrap_err();
+        assert!(error.contains("missing"), "{error}");
     }
 
     #[cfg(unix)]
     #[test]
-    fn override_native_missing_file_errors() {
+    fn the_worker_next_to_the_app_is_used() {
+        use std::os::unix::fs::PermissionsExt;
         let dir = temp_dir();
-        let error = resolve_worker(Some(dir.path().join("absent")), None, dir.path().join("none.py")).unwrap_err();
+        let bin = dir.path().join("playwake-media");
+        fs::write(&bin, b"#!/bin/sh\n").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap(), bin);
+    }
+
+    #[test]
+    fn a_python_worker_next_to_the_app_does_not_stand_in() {
+        let dir = temp_dir();
+        fs::write(dir.path().join("gstreamer_player.py"), b"").unwrap();
+        let error = resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap_err();
         assert!(error.contains("missing"), "{error}");
-    }
-
-    #[test]
-    fn sibling_python_wins_over_source() {
-        let dir = temp_dir();
-        let sibling = dir.path().join("gstreamer_player.py");
-        let source = dir.path().join("source.py");
-        fs::write(&sibling, b"").unwrap();
-        fs::write(&source, b"").unwrap();
-        assert_eq!(resolve_worker(None, Some(sibling.clone()), source).unwrap(), Worker::Python(sibling));
-    }
-
-    #[test]
-    fn source_python_used_without_sibling() {
-        let dir = temp_dir();
-        let source = dir.path().join("source.py");
-        fs::write(&source, b"").unwrap();
-        assert_eq!(resolve_worker(None, Some(dir.path().join("absent.py")), source.clone()).unwrap(),
-            Worker::Python(source));
-    }
-
-    #[test]
-    fn missing_everything_errors() {
-        let dir = temp_dir();
-        assert!(resolve_worker(None, Some(dir.path().join("absent.py")), dir.path().join("none.py")).is_err());
     }
 
     #[test]

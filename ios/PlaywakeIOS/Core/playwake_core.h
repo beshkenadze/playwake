@@ -48,6 +48,9 @@ void pw_cloud_catalog(pw_emit callback);
 /// The positions in `names_json` (a JSON array of strings) that fuzzily
 /// match `query`, best first, as a JSON array; all of them for "".
 char *pw_library_search(const char *names_json, const char *query);
+/// The position in `names_json` (names in letter order) of the first name of
+/// the next (`direction` 1) or previous (-1) letter; `position` if none.
+size_t pw_library_letter_jump(const char *names_json, size_t position, int32_t direction);
 
 /// Reserves and provisions a stream. Emits `status`, then `ready` (with the
 /// STUN list and heartbeat interval), then `done`.
@@ -56,9 +59,12 @@ void pw_stream_cloud(pw_emit callback, const char *game_id, uint32_t height);
 void pw_stop(void);
 
 char *pw_sdp(const char *offer);
-char *pw_ice(const char *candidates_json);
+char *pw_ice_answer_set(uint64_t session);
+char *pw_ice_gathered(uint64_t session, const char *candidates_json);
 void pw_keepalive(void);
 
+char *pw_xbox_channels(void);
+int32_t pw_is_h264_baseline(const char *profile_level_id);
 char *pw_munge_offer(const char *sdp, uint32_t bitrate, int capture);
 char *pw_handshake(uint32_t width, uint32_t height);
 int32_t pw_is_handshake_ack(const char *json);
@@ -94,6 +100,29 @@ void pw_route_free(pw_route *route);
 uint32_t pw_route_input(pw_route *route, pw_pad *pad, double now_ms);
 uint32_t pw_route_open(pw_route *route);
 uint32_t pw_route_close(pw_route *route, bool guide);
+
+/* Menus driven by a controller (core/src/menu.rs), the same as on SteamOS:
+ * the keys a pad's state gives, and where the selection goes. */
+enum {
+    PW_KEY_UP, PW_KEY_DOWN, PW_KEY_LEFT, PW_KEY_RIGHT, PW_KEY_ACCEPT, PW_KEY_BACK,
+    PW_KEY_QUIT, PW_KEY_SEARCH, PW_KEY_PREVIOUS_LETTER, PW_KEY_NEXT_LETTER,
+    PW_KEY_SETTINGS, PW_KEY_REFRESH, PW_KEY_PREVIOUS_TAB, PW_KEY_NEXT_TAB,
+};
+typedef struct pw_menu_pad pw_menu_pad;
+typedef struct {
+    uint32_t group;
+    uint32_t index;
+} pw_focus;
+pw_menu_pad *pw_menu_pad_new(void);
+void pw_menu_pad_free(pw_menu_pad *keys);
+/* The next state only primes: a button still held presses nothing. */
+void pw_menu_pad_reset(pw_menu_pad *keys);
+/* Writes the PW_KEY_* codes `pad` gives into `out` (at most `capacity`) and
+ * returns how many; a held direction repeats. Call it every input tick. */
+size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uint8_t *out, size_t capacity);
+/* Moves `focus` for `key` over `groups` groups shown top to bottom,
+ * `counts[i]` items in rows of `columns[i]`. */
+void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
 
 /* PCs with Sunshine (GameStream), from the same core as on SteamOS. */
 

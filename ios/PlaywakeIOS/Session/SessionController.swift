@@ -83,7 +83,9 @@ final class SessionController: ObservableObject {
     @Published private(set) var status = ""
     /// What the PCs are doing or why they failed, for the PC section.
     @Published private(set) var pcStatus = ""
-    @Published private(set) var streaming = false
+    @Published private(set) var streaming = false {
+        didSet { Gamepad.monitorBackground(streaming) }
+    }
     @Published private(set) var stats = LabStats()
     /// What the statistics overlay shows, the same for a PC and an Xbox stream.
     @Published private(set) var overlay = StatsOverlay()
@@ -119,6 +121,8 @@ final class SessionController: ObservableObject {
     private var restoreAsked = false
     private var lastTarget: StreamTarget?
     private var fixture = false
+    /// A fixture's PCs stay: the network's do not replace them.
+    private var fixturePcs = false
     private var pairedPc = false
     /// `pcStatus` says a PC added by its address is looked for.
     private var addingPc = false
@@ -197,6 +201,12 @@ final class SessionController: ObservableObject {
         case .restoring, .signingIn: "Signing in…"
         case .signedOut: "Not signed in"
         }
+    }
+
+    /// The console `id` as it is now, if it can be started: a console that
+    /// went offline cannot, one that came on can.
+    nonisolated static func playable(_ consoles: [XboxConsole], id: String) -> XboxConsole? {
+        consoles.first { $0.id == id && ConsolePower($0.power) != .offline }
     }
 
     /// The section home opens on: the PCs without a Microsoft account.
@@ -530,14 +540,17 @@ final class SessionController: ObservableObject {
             cloud = games
         case .status(let message):
             status = message
-        case .ready(let stun, _):
-            startMedia(stun: stun.first)
+        case .ready(let stun, _, let session):
+            startMedia(stun: stun.first, session: session)
         case .done:
             device = nil
             if account == .signingIn {
                 account = .signedOut
             }
         case .pcs(let computers, let games):
+            #if DEBUG
+            if fixturePcs { return }
+            #endif
             pcs = computers
             pcGames = games
             pcLoading = false
@@ -577,7 +590,7 @@ final class SessionController: ObservableObject {
         }
     }
 
-    private func startMedia(stun: String?) {
+    private func startMedia(stun: String?, session: UInt64) {
         guard streaming else { return }
         let rtc = XboxRTC(renderer: renderer)
         rtc.onStats = { [weak self] stats in
@@ -611,7 +624,7 @@ final class SessionController: ObservableObject {
         self.rtc = rtc
         Gamepad.shared.start()
         let dimensions = resolution(height)
-        rtc.start(.init(stun: stun, bitrateKbps: 20_000,
+        rtc.start(.init(stun: stun, session: session, bitrateKbps: 20_000,
                         width: dimensions.0, height: dimensions.1))
     }
 
@@ -649,7 +662,8 @@ final class SessionController: ObservableObject {
 
     /// `-uiFixture <state>`: fills the screens with sample data so every state
     /// can be checked without a console (welcome, signedout, signin, code,
-    /// consoles, cloud, settings, connecting, stream, menu; pcstream, a PC's).
+    /// consoles, cloud, settings, connecting, stream, menu; pcstream, a PC's;
+    /// pcpair and pin, PCs to pair).
     func loadFixture(_ name: String) {
         fixture = true
         consoles = [
@@ -660,7 +674,7 @@ final class SessionController: ObservableObject {
                  "Grounded", "Indiana Jones", "Microsoft Flight Simulator", "Gears 5", "Avowed",
                  "Doom: The Dark Ages", "Palworld"].sorted().enumerated().map { index, name in
             // Sample tiles without covers; the real fields come from the core.
-            CloudGame(id: "\(index)", name: name, cover: nil, letter: String(name.prefix(1)),
+            CloudGame(id: "\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)),
                       monogram: name.split(separator: " ").prefix(2).compactMap(\.first).map(String.init).joined().uppercased(),
                       hue: Double(index * 47 % 360))
         }
@@ -682,7 +696,17 @@ final class SessionController: ObservableObject {
             device = DeviceCode(url: URL(string: "https://www.microsoft.com/link?otc=K7PMQ2XD"),
                                 code: "K7PM-Q2XD", prefilled: true)
         case "cloud": section = .cloud
-        case "settings": section = .settings
+        case "settings":
+            section = .settings
+            statsMode = .off
+        case "pcpair", "pin":
+            // More PCs to pair than fit across; `pin` asks for the PIN.
+            account = .signedOut
+            section = .pcs
+            fixturePcs = true
+            pcs = (1...6).map { PcComputer(id: "\($0)", name: "Living Room PC \($0)", address: "192.0.2.\($0)", state: .unpaired) }
+            pcLoading = false
+            if name == "pin" { pairing = Pairing(name: "Living Room PC 1", pin: "4721") }
         case "connecting", "stream", "menu", "pcstream":
             pcStream = name == "pcstream"
             streamTitle = pcStream ? "Gaming PC" : "Living Room"

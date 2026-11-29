@@ -23,19 +23,19 @@ protocol LibraryItem: Identifiable where ID == String {
 struct CloudGame: Decodable, LibraryItem, Equatable {
     let id: String
     let name: String
+    /// The core sizes the cover for the phone, in the image's proportions.
     let cover: URL?
+    /// The cover in the core's disk cache, once it is there.
+    let coverFile: String?
     let letter: String
     let monogram: String
     let hue: Double
 
     var hasCover: Bool { cover != nil }
 
-    /// The cover `width` pixels wide: the Microsoft Store scales it on request.
-    func cover(width: Int) -> URL? {
-        guard let cover, var parts = URLComponents(url: cover, resolvingAgainstBaseURL: false) else { return nil }
-        parts.queryItems = [URLQueryItem(name: "w", value: "\(width)"),
-                            URLQueryItem(name: "h", value: "\(width * 3 / 2)")]
-        return parts.url
+    /// The cached file, else the store's URL; the core chose the size.
+    func cover(width _: Int) -> URL? {
+        coverFile.map { URL(fileURLWithPath: $0) } ?? cover
     }
 }
 
@@ -81,7 +81,7 @@ enum CoreEvent {
     case consoles([XboxConsole])
     case cloud(games: [CloudGame], cached: Bool)
     case status(String)
-    case ready(stun: [String], heartbeatMs: UInt64)
+    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64)
     case done
     case pcs(computers: [PcComputer], games: [PcGame])
     case pcPin(pin: String, name: String)
@@ -208,6 +208,13 @@ final class PlaywakeCore {
     }
 
     /// The positions of `names` that match `query`, best first.
+    /// The position of the first name of the next (1) or previous (-1)
+    /// letter from `position` in `names` (letter order); `position` if none.
+    func letterJump(_ names: [String], from position: Int, direction: Int) -> Int {
+        guard let data = try? JSONEncoder().encode(names) else { return position }
+        return Int(pw_library_letter_jump(String(decoding: data, as: UTF8.self), position, Int32(direction)))
+    }
+
     func search(_ names: [String], query: String) -> [Int] {
         guard let data = try? JSONEncoder().encode(names),
               let raw = pw_library_search(String(decoding: data, as: UTF8.self), query) else { return [] }
@@ -227,32 +234,59 @@ final class PlaywakeCore {
         return .success(sdp)
     }
 
+    /// A console candidate the core already cleaned: `candidate:…` alone.
     struct RemoteCandidate {
         let candidate: String
         let mid: String?
-        let line: Int?
+        let line: Int
     }
 
-    func exchange(candidates: [[String: Any]]) -> Result<[RemoteCandidate], CoreError> {
+    /// The console's answer is set. The core's ICE gate decides whether the
+    /// candidates go now; `nil` means not yet.
+    func iceAnswerSet(session: UInt64) -> Result<[RemoteCandidate]?, CoreError> {
+        Self.iceStep(pw_ice_answer_set(session))
+    }
+
+    /// Local gathering is complete; `nil` means the answer is not set yet.
+    func iceGathered(_ candidates: [[String: Any]], session: UInt64) -> Result<[RemoteCandidate]?, CoreError> {
         guard let data = try? JSONSerialization.data(withJSONObject: candidates),
-              let text = String(data: data, encoding: .utf8),
-              let raw = pw_ice(text) else {
+              let text = String(data: data, encoding: .utf8) else {
             return .failure(.message("Invalid candidates"))
         }
+        return Self.iceStep(pw_ice_gathered(session, text))
+    }
+
+    private static func iceStep(_ raw: UnsafeMutablePointer<CChar>?) -> Result<[RemoteCandidate]?, CoreError> {
+        guard let raw else { return .failure(.message("Invalid candidates")) }
         defer { pw_free_string(raw) }
-        let object = Self.object(raw)
+        let object = object(raw)
         if let error = object?["error"] as? String { return .failure(.message(error)) }
-        let list = object?["candidates"] as? [[String: Any]] ?? []
+        guard let list = object?["candidates"] as? [[String: Any]] else { return .success(nil) }
         return .success(list.compactMap { entry in
             guard let candidate = entry["candidate"] as? String else { return nil }
             return RemoteCandidate(
                 candidate: candidate,
                 mid: entry["sdpMid"] as? String,
-                line: entry["sdpMLineIndex"] as? Int)
+                line: entry["sdpMLineIndex"] as? Int ?? 0)
         })
     }
 
     // MARK: - Media helpers
+
+    /// The data channels of an Xbox stream, in the order to create them.
+    func xboxChannels() -> [(label: String, proto: String)] {
+        guard let raw = pw_xbox_channels() else { return [] }
+        defer { pw_free_string(raw) }
+        let list = (try? JSONSerialization.jsonObject(with: Data(String(cString: raw).utf8))) as? [[String: String]] ?? []
+        return list.compactMap { entry in
+            guard let label = entry["label"], let proto = entry["protocol"] else { return nil }
+            return (label, proto)
+        }
+    }
+
+    func isH264Baseline(profileLevelId: String) -> Bool {
+        pw_is_h264_baseline(profileLevelId) == 1
+    }
 
     func mungeOffer(_ sdp: String, bitrate: UInt32, captureTime: Bool) -> (sdp: String, captureExtension: UInt8?)? {
         guard let raw = pw_munge_offer(sdp, bitrate, captureTime ? 1 : 0) else { return nil }
@@ -329,8 +363,9 @@ final class PlaywakeCore {
             event = .status(object["message"] as? String ?? "")
         case "ready":
             event = .ready(
-                stun: object["stun"] as? [String] ?? [],
-                heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0)
+                stun: object["iceServers"] as? [String] ?? [],
+                heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0,
+                session: (object["session"] as? NSNumber)?.uint64Value ?? 0)
         case "done":
             event = .done
         case "pcs":

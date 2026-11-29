@@ -3,7 +3,7 @@ import GameController
 
 /// Polls the first connected controller and maps it to the Xbox wire masks
 /// used by the desktop evdev worker.
-final class Gamepad {
+final class Gamepad: ObservableObject {
     struct Snapshot {
         var buttons: UInt16 = 0
         var axes: [Int16] = [0, 0, 0, 0]
@@ -52,7 +52,18 @@ final class Gamepad {
         candidates.first { kind($0) == .physical } ?? candidates.first
     }
 
+    /// A physical pad in use, as the screens show it. Another pad of the
+    /// same model is another value, so the menus forget what was held.
+    struct Connected: Equatable {
+        let name: String
+        let id: ObjectIdentifier
+    }
+
     static let shared = Gamepad()
+
+    /// The physical pad in use; the on-screen pad is not shown. Changes on
+    /// the main queue, where pads connect.
+    @Published private(set) var connected: Connected?
 
     private let lock = NSLock()
     private let kind: (GCController) -> Kind
@@ -108,13 +119,11 @@ final class Gamepad {
             guard let controller = note.object as? GCController else { return }
             self?.disconnected(controller, remaining: GCController.controllers())
         }
-        #if os(macOS) || targetEnvironment(macCatalyst)
-        // macOS only delivers controller input to the focused app by default.
-        GCController.shouldMonitorBackgroundEvents = true
-        #endif
         GCController.startWirelessControllerDiscovery(completionHandler: nil)
+        publish()
         let available = GCController.controllers()
-        LabLog.write("gamepad scan: \(available.count) controller(s)")
+        // Often 0: pads already paired connect a moment later.
+        LabLog.write("gamepad scan: \(available.count) controller(s) so far")
         adopt(best(available))
         // The HID manager comes up asynchronously, and on macOS a pad already
         // connected is only exposed once the app is focused, so keep looking
@@ -142,6 +151,15 @@ final class Gamepad {
         discoveryTimer = timer
     }
 
+    /// macOS only delivers controller input to the focused app by default; a
+    /// stream keeps it in the background too. The menus never take it there:
+    /// A pressed in another game must not start a stream.
+    static func monitorBackground(_ on: Bool) {
+        #if os(macOS) || targetEnvironment(macCatalyst)
+        GCController.shouldMonitorBackgroundEvents = on
+        #endif
+    }
+
     /// Only full gamepads count: `snapshot()` reads the extended profile.
     private func best(_ controllers: [GCController]) -> GCController? {
         Self.fallback(controllers.filter { $0.extendedGamepad != nil }, kind: kind)
@@ -154,6 +172,7 @@ final class Gamepad {
         if replace { current = controller }
         lock.unlock()
         if replace { configure(controller) }
+        publish()
     }
 
     /// Falls back to another pad, physical first, when the current one goes.
@@ -165,6 +184,31 @@ final class Gamepad {
         let next = current
         lock.unlock()
         if wasCurrent, let next { configure(next) }
+        publish()
+    }
+
+    #if DEBUG
+    /// `-fakeController <name>`: UI tests show a connected pad without one.
+    private static let fakeName: String? = {
+        let arguments = ProcessInfo.processInfo.arguments
+        return arguments.firstIndex(of: "-fakeController").flatMap { $0 + 1 < arguments.count ? arguments[$0 + 1] : nil }
+    }()
+    #endif
+
+    private func publish() {
+        #if DEBUG
+        if let name = Self.fakeName, self === Gamepad.shared {
+            connected = Connected(name: name, id: ObjectIdentifier(self))
+            return
+        }
+        #endif
+        lock.lock()
+        let controller = current
+        lock.unlock()
+        let shown = controller.flatMap {
+            kind($0) == .physical ? Connected(name: $0.vendorName ?? "Controller", id: ObjectIdentifier($0)) : nil
+        }
+        if connected != shown { connected = shown }
     }
 
     private func configure(_ controller: GCController) {

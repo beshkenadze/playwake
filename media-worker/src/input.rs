@@ -1,7 +1,6 @@
 //! Input packets (38-byte Playwire packet): sent at once on every gamepad
 //! change and on an 8 ms tick otherwise, with evdev sampling, the route state
 //! machine, pulse overrides and external gamepad state.
-//! Port of media/gstreamer_player.py:859-921 + StreamInput wiring.
 
 use crate::{clock, protocol, route::{Route, Routed, RouteEvent, GUIDE}, x11::{self, PointerEvent}};
 use playwake_core::input::{Device, InputEvent, MouseButton, PcInput, Sink, Usage};
@@ -54,7 +53,7 @@ impl Link for gst_webrtc::WebRTCDataChannel {
     fn state(&self) -> ChannelState { self.property("ready-state") }
 
     fn send(&self, sequence: u32, time: f64, state: &Routed) {
-        let packet = input_packet(sequence, time, state.buttons, state.axes, state.lt, state.rt);
+        let packet = playwake_core::wire::input_packet(sequence, time, state.buttons, state.axes, state.lt, state.rt);
         self.emit_by_name::<()>("send-data", &[&gst::glib::Bytes::from(&packet)]);
     }
 
@@ -460,47 +459,9 @@ pub fn emit_route_events(events: Vec<RouteEvent>) {
     }
 }
 
-/// struct.pack('<HIdBBHhhhhHHII', 2, seq, time, 1, 0, buttons, lx, -ly, rx, -ry, lt, rt, 0, 0)
-pub fn input_packet(sequence: u32, time: f64, buttons: u16, axes: [i16; 4], lt: u16, rt: u16) -> Vec<u8> {
-    let mut out = Vec::with_capacity(38);
-    out.extend_from_slice(&2u16.to_le_bytes());
-    out.extend_from_slice(&sequence.to_le_bytes());
-    out.extend_from_slice(&time.to_le_bytes());
-    out.push(1);
-    out.push(0);
-    out.extend_from_slice(&buttons.to_le_bytes());
-    out.extend_from_slice(&axes[0].to_le_bytes());
-    out.extend_from_slice(&(-axes[1]).to_le_bytes());
-    out.extend_from_slice(&axes[2].to_le_bytes());
-    out.extend_from_slice(&(-axes[3]).to_le_bytes());
-    out.extend_from_slice(&lt.to_le_bytes());
-    out.extend_from_slice(&rt.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn packet_layout_matches_python_struct() {
-        let bytes = input_packet(7, 12.5, 16, [100, -200, 300, -400], 1000, 2000);
-        assert_eq!(bytes.len(), 38);
-        assert_eq!(&bytes[0..2], &2u16.to_le_bytes());
-        assert_eq!(&bytes[2..6], &7u32.to_le_bytes());
-        assert_eq!(&bytes[6..14], &12.5f64.to_le_bytes());
-        assert_eq!(&bytes[14..16], &[1, 0]);
-        assert_eq!(&bytes[16..18], &16u16.to_le_bytes());
-        assert_eq!(&bytes[18..20], &100i16.to_le_bytes());
-        assert_eq!(&bytes[20..22], &200i16.to_le_bytes());
-        assert_eq!(&bytes[22..24], &300i16.to_le_bytes());
-        assert_eq!(&bytes[24..26], &400i16.to_le_bytes());
-        assert_eq!(&bytes[26..28], &1000u16.to_le_bytes());
-        assert_eq!(&bytes[28..30], &2000u16.to_le_bytes());
-        assert_eq!(&bytes[30..38], &[0; 8]);
-    }
 
     #[test]
     fn sends_stay_a_millisecond_apart_and_ask_for_a_retry() {

@@ -6,12 +6,27 @@ func searched<Item: LibraryItem>(_ all: [Item], _ query: String) -> [Item] {
     query.isEmpty ? all : PlaywakeCore.shared.search(all.map(\.name), query: query).map { all[$0] }
 }
 
+/// The first game of the next (1) or previous (-1) letter from the game
+/// `id`, by the core's letters; nil for a game not in `games`.
+func letterJump<Item: LibraryItem>(_ games: [Item], from id: String, _ direction: Int) -> String? {
+    guard let index = games.firstIndex(where: { $0.id == id }) else { return nil }
+    let target = PlaywakeCore.shared.letterJump(games.map(\.name), from: index, direction: direction)
+    return games.indices.contains(target) ? games[target].id : nil
+}
+
 /// A scrolling grid of game covers with a letter rail beside it while the
 /// whole catalog is on show.
 struct LibraryGrid<Item: LibraryItem>: View {
     let games: [Item]
     let query: String
+    /// How many tiles fit across, for the controller's Up and Down.
+    @Binding var columns: Int
     let play: (Item) -> Void
+
+    /// The adaptive grid's count: 140-point tiles 16 apart inside 20 on each side.
+    static func columns(width: CGFloat) -> Int {
+        max(1, Int((width - 40 + 16) / (140 + 16)))
+    }
 
     /// Each letter with the first game filed under it, in grid order.
     private var letters: [(letter: String, id: String)] {
@@ -33,13 +48,15 @@ struct LibraryGrid<Item: LibraryItem>: View {
                         ForEach(games) { game in
                             Button { play(game) } label: { CoverTile(game: game) }
                                 .buttonStyle(CoverButtonStyle())
-                                .id(game.id)
+                                .padFocus(game.id)
                         }
                     }
                     .padding(.horizontal, 20)
                     .padding(.vertical, 12)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .onGeometryChange(for: Int.self) { Self.columns(width: $0.size.width) } action: { columns = $0 }
+                .padScroll()
                 let letters = letters
                 if query.isEmpty, letters.count > 1 {
                     LetterRail(letters: letters.map(\.letter)) { index in
