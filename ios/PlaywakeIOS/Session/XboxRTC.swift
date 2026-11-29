@@ -615,10 +615,13 @@ final class XboxRTC: NSObject {
             perSample(kind, values, "jitterBufferTargetDelay") - perSample(kind, values, "jitterBufferMinimumDelay")
         }
         let session = AVAudioSession.sharedInstance()
-        let audioPath = perSample("audio", audio, "jitterBufferDelay") + (session.outputLatency + session.ioBufferDuration) * 1000
+        // The first call has no interval yet; the video figures cover the last second.
+        let audioBuffer = perSample("audio", audio, "jitterBufferDelay")
+        let audioPath = audioBuffer + (session.outputLatency + session.ioBufferDuration) * 1000
         let videoPath = stats.jitterBufferMs + stats.decodeMs + stats.submitMs + stats.presentMs
-        LabLog.write(String(format: "av sync: audio leads video measured %@ ms estimated %.0f ms (video %.0f, audio %.0f) | extra delay audio %.1f video %.1f ms",
-                            measured, videoPath - audioPath, videoPath, audioPath, extra("audio", audio), extra("video", video)))
+        let estimated = audioBuffer > 0 ? String(format: "%.0f", videoPath - audioPath) : "n/a"
+        LabLog.write(String(format: "av sync: audio leads video measured %@ ms estimated %@ ms (video %.0f, audio %.0f) | extra delay audio %.1f video %.1f ms",
+                            measured, estimated, videoPath, audioPath, extra("audio", audio), extra("video", video)))
     }
 
     private func number(_ value: NSObject?) -> Double {
