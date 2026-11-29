@@ -415,6 +415,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,
             "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
             "volume": if prefs.mute { 0 } else { prefs.volume },
+            "av_sync": prefs.audio_video_sync,
             "console_name":title}))?;
         status("Negotiating the GStreamer connection…".into());
         let start = Instant::now();
@@ -606,6 +607,13 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             "motion_probe": event.get("motionProbe").and_then(Value::as_str).filter(|value| matches!(*value, "inline" | "parallel"))}));
                         status(format!("{width}×{height} · {decoder}"));
                     }
+                    Some("av-sync") => journal::record("xbox_av_sync", json!({
+                        "audio_sync": event.get("audioSync").and_then(Value::as_bool),
+                        "jitter_buffers": event.get("jitterBuffers").and_then(Value::as_array).map(|buffers| buffers.iter().map(|buffer| json!({
+                            "ts_offset_ms": buffer.get("tsOffsetMs").and_then(Value::as_f64),
+                            "latency_ms": buffer.get("latencyMs").and_then(Value::as_u64),
+                        })).collect::<Vec<_>>()),
+                    })),
                     Some("stats") => {
                         let count = |key| event.get(key).and_then(Value::as_u64).unwrap_or_default();
                         journal::record("video_stats", json!({

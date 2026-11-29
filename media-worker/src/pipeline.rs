@@ -45,13 +45,15 @@ fn decoders(codec: Codec, preferred: Option<&str>) -> Result<Vec<String>, String
     Ok(choices)
 }
 
-/// The audio branch's depayloader and sink options. Only PulseAudio's sink
-/// has the buffer sizes; the fallback sink would refuse them.
-fn audio_output(rtp: bool, sink: &str) -> (&'static str, &'static str) {
-    match (rtp, sink) {
-        (true, _) => ("rtpopusdepay ! ", "sync=true"),
-        (false, "pulsesink") => ("", "sync=false buffer-time=100000 latency-time=10000"),
-        (false, _) => ("", "sync=false"),
+/// The audio branch's depayloader and sink options. Audio in step with the
+/// video plays by the clock; otherwise it plays as it comes. Only
+/// PulseAudio's sink has the buffer sizes; the fallback sink would refuse them.
+fn audio_output(rtp: bool, sync: bool, sink: &str) -> (&'static str, &'static str) {
+    let depay = if rtp { "rtpopusdepay ! " } else { "" };
+    match (sync, sink) {
+        (true, _) => (depay, "sync=true"),
+        (false, "pulsesink") => (depay, "sync=false buffer-time=100000 latency-time=10000"),
+        (false, _) => (depay, "sync=false"),
     }
 }
 
@@ -471,14 +473,14 @@ pub fn watch_errors(pipeline: &gst::Pipeline, quit: glib::MainLoop) -> Result<gs
     }).map_err(|error| format!("bus watch: {error}"))
 }
 
-pub fn attach_audio(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: u32, rtp: bool) -> Result<(), String> {
+pub fn attach_audio(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: u32, rtp: bool, sync: bool) -> Result<(), String> {
     let sink = if gst::ElementFactory::find("pulsesink").is_some() { "pulsesink" } else { "autoaudiosink" };
     // RTP from an Xbox has passed a jitter buffer and plays by its clock. A PC
     // sends bare packets stamped on arrival: played by the clock, a sound
     // server that takes 90 ms at a time (more over Bluetooth) finds most of
     // them late and drops them. They are played as they come instead, and a
     // backlog over 100 ms is dropped so the delay cannot grow.
-    let (depay, output) = audio_output(rtp, sink);
+    let (depay, output) = audio_output(rtp, sync, sink);
     let backlog = if rtp { "" } else { "queue max-size-buffers=0 max-size-bytes=0 max-size-time=100000000 leaky=downstream ! " };
     let description = format!(
         "{depay}opusdec ! audioconvert ! audioresample ! volume volume={} ! {backlog}{sink} {output}",
@@ -490,6 +492,21 @@ pub fn attach_audio(pipeline: &gst::Pipeline, pad: &gst::Pad, volume: u32, rtp: 
         .map_err(|e| format!("audio link: {e}"))?;
     bin.sync_state_with_parent().map_err(|e| format!("audio state: {e}"))?;
     Ok(())
+}
+
+/// The journal's view of sync: rtpbin aligns streams of one RTCP CNAME by
+/// the jitter buffers' ts-offset, which matters only to a sink on the clock.
+pub fn emit_av_sync(webrtc: &gst::Element, audio_sync: bool) {
+    let Some(rtpbin) = webrtc.clone().dynamic_cast::<gst::Bin>().ok().and_then(|bin| bin.by_name("rtpbin"))
+        .and_then(|rtpbin| rtpbin.dynamic_cast::<gst::Bin>().ok()) else { return };
+    let buffers: Vec<_> = rtpbin.iterate_recurse().into_iter().flatten()
+        .filter(|element| element.factory().is_some_and(|factory| factory.name() == "rtpjitterbuffer"))
+        .map(|buffer| json!({
+            "name": buffer.name().as_str(),
+            "tsOffsetMs": buffer.property::<i64>("ts-offset") as f64 / 1e6,
+            "latencyMs": buffer.property::<u32>("latency"),
+        })).collect();
+    protocol::event("av-sync", json!({ "audioSync": audio_sync, "jitterBuffers": buffers }));
 }
 
 pub fn wire_rtcp(webrtc: &gst::Element, state: Arc<Mutex<State>>) {
@@ -535,9 +552,12 @@ pub fn wire_ingress(webrtc: &gst::Element, state: Arc<Mutex<State>>) {
 mod tests {
     #[test]
     fn the_fallback_audio_sink_gets_no_pulseaudio_options() {
-        assert!(super::audio_output(false, "pulsesink").1.contains("buffer-time"));
-        assert_eq!(super::audio_output(false, "autoaudiosink").1, "sync=false");
-        assert_eq!(super::audio_output(true, "autoaudiosink"), ("rtpopusdepay ! ", "sync=true"));
+        assert!(super::audio_output(false, false, "pulsesink").1.contains("buffer-time"));
+        assert_eq!(super::audio_output(false, false, "autoaudiosink").1, "sync=false");
+        assert_eq!(super::audio_output(true, true, "autoaudiosink"), ("rtpopusdepay ! ", "sync=true"));
+        // Xbox audio on its own plays as it comes, like a PC's.
+        assert_eq!(super::audio_output(true, false, "pulsesink"),
+            ("rtpopusdepay ! ", "sync=false buffer-time=100000 latency-time=10000"));
     }
 
     /// A 1080p frame through the window chain, with a 1280×720 window's caps

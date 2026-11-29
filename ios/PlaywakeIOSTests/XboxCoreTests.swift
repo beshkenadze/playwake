@@ -29,6 +29,18 @@ extension XboxCoreTests {
     }
 }
 
+extension XboxCoreTests {
+    @Test func audioVideoSyncIsTheCoresPreference() {
+        let core = PlaywakeCore.shared
+        let saved = core.audioVideoSync
+        defer { core.audioVideoSync = saved }
+        core.audioVideoSync = true
+        #expect(core.audioVideoSync)
+        core.audioVideoSync = false
+        #expect(!core.audioVideoSync)
+    }
+}
+
 /// Cloud covers: the core sizes them and keeps them on disk.
 struct CloudCoverTests {
     private func game(_ fields: String) -> CloudGame? {

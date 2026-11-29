@@ -547,6 +547,10 @@ struct SettingsView: View {
                     ForEach(Self.smoothing.dropFirst(), id: \.self) { Text("\($0) ms").tag($0) }
                 }
                 .padRow("smoothing")
+                Toggle("Sync audio to video", isOn: Binding(get: { controller.audioVideoSync },
+                                                          set: { controller.setAudioVideoSync($0) }))
+                    .accessibilityIdentifier("audioVideoSync")
+                    .padRow("audioVideoSync")
                 #if targetEnvironment(macCatalyst)
                 Toggle("Sync to display refresh (V-Sync)", isOn: Binding(get: { controller.vsyncOn },
                                                                        set: { controller.setVsync($0) }))
@@ -569,7 +573,7 @@ struct SettingsView: View {
             } header: {
                 Text("Xbox")
             } footer: {
-                Text("Remote Play and Cloud at 60 fps; the Xbox takes only these sizes and picks the final one itself. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts.")
+                Text("Remote Play and Cloud at 60 fps; the Xbox takes only these sizes and picks the final one itself. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts. Sync audio to video makes the sound wait for the picture; off, it plays as soon as it arrives.")
             }
             Section {
                 LabeledContent("Resolution") {
@@ -667,6 +671,7 @@ struct SettingsView: View {
         rows.append(.init(id: "smoothing",
                           activate: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, 1, wraps: true)) },
                           adjust: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, $0)) }))
+        rows.append(.init(id: "audioVideoSync") { controller.setAudioVideoSync(!controller.audioVideoSync) })
         #if targetEnvironment(macCatalyst)
         rows.append(.init(id: "vsync") { controller.setVsync(!controller.vsyncOn) })
         #endif

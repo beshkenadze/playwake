@@ -57,7 +57,7 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u3
             x11.adopt_started = Some(crate::clock::now_ms());
         }
         let pad = audio.static_pad("src").ok_or("audio source pad missing")?;
-        pipeline::attach_audio(&w.pipeline, &pad, w.volume, false)?;
+        pipeline::attach_audio(&w.pipeline, &pad, w.volume, false, false)?;
     }
     // Everything is in place before the pipeline plays. A live source added
     // to a pipeline that already plays can stay paused and deliver nothing.
