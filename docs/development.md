@@ -163,8 +163,10 @@ faster, not slower).
 
 The decoder follows one rule in the core (`core/src/decoder.rs`) for every
 client: the hardware decoder when it hands each frame on as soon as it is
-decoded, the software one otherwise. The media worker finds out what the
-VA-API decoder does by decoding a two-frame clip from a live source
+decoded, the software one otherwise. The media worker's hardware decoders
+are VA-API (AMD, Intel; with vapostproc) and NVDEC (NVIDIA), in
+`media-worker/src/pipeline.rs`. It finds out what the one it has does by
+decoding a two-frame clip from a live source
 (`media-worker/src/probe.rs`) and records it as `hardware_decoder` in the
 `video_active` journal event. libav decodes on one thread (`max-threads=1`),
 which keeps its decode synchronous.
