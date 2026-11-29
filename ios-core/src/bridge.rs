@@ -3,6 +3,7 @@
 //! the call; the Swift layer copies it immediately.
 
 use crate::{cloud, handshake, library, sdp, session_store, wire, xbox};
+use playwake_core::pacing;
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -449,6 +450,51 @@ pub extern "C" fn pw_keepalive() {
     if let Some((stream, path)) = active_stream() {
         let _ = stream.keepalive(&path);
     }
+}
+
+// MARK: - Frame pacing
+
+/// The frame rate an Xbox streams at.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_xbox_fps() -> u32 {
+    pacing::XBOX_FPS
+}
+
+/// Decoded frames that may wait for the screen.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pacing_queue_limit() -> u32 {
+    pacing::QUEUE_LIMIT as u32
+}
+
+/// 1 when the shared preference is Smoothest, 0 for the lowest latency.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_frame_pacing() -> i32 {
+    (session_store::load_preferences().frame_pacing == pacing::FramePacing::Smoothest) as i32
+}
+
+/// Saves the preference; 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_set_frame_pacing(smoothest: i32) -> i32 {
+    let frame_pacing = if smoothest != 0 { pacing::FramePacing::Smoothest } else { pacing::FramePacing::LowestLatency };
+    let prefs = session_store::Preferences { frame_pacing, ..session_store::load_preferences() };
+    session_store::save_preferences(prefs).map_or(-1, |()| 0)
+}
+
+/// A refresh with `queued` frames waiting: writes how many old ones to drop
+/// and returns 1 when the next one is shown.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pacing_tick(queued: u32, smoothest: i32, stream_fps: f64, display_hz: f64,
+                                        drop: *mut u32) -> i32 {
+    let pacing = if smoothest != 0 { pacing::FramePacing::Smoothest } else { pacing::FramePacing::LowestLatency };
+    let tick = pacing::tick(queued as usize, pacing, stream_fps, display_hz);
+    if !drop.is_null() { unsafe { *drop = tick.drop as u32 }; }
+    tick.show as i32
+}
+
+/// 1 when `gap_ms` without a new frame is a stall at `stream_fps`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_is_stall(gap_ms: f64, stream_fps: f64) -> i32 {
+    pacing::is_stall(gap_ms, stream_fps) as i32
 }
 
 // MARK: - Wire helpers

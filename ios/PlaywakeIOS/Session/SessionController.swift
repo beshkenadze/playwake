@@ -104,6 +104,8 @@ final class SessionController: ObservableObject {
     @Published var menuSelection = 0
     @Published var playoutMs: Int
     @Published var vsyncOn: Bool
+    /// The core's shared preference; a change applies to the next stream.
+    @Published var smoothestPacing = pw_frame_pacing() == 1
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -253,6 +255,7 @@ final class SessionController: ObservableObject {
         player.onMenu = { [weak self] events in self?.handleMenu(events) }
         pcPlayer = player
         let panel = PcStream.panel(screen: PcStream.screen)
+        renderer.setStreamFps(Double(panel.fps))
         // A refused start says why in `pcError`; leave the connecting screen.
         if !player.start(game: game.id, width: panel.width, height: panel.height, fps: panel.fps,
                          bitrateKbps: 20_000, endOther: endOther) { stop() }
@@ -295,6 +298,11 @@ final class SessionController: ObservableObject {
     }
 
     /// Applies live: CAMetalLayer.displaySyncEnabled can change mid-stream.
+    func setSmoothestPacing(_ on: Bool) {
+        _ = pw_set_frame_pacing(on ? 1 : 0)
+        smoothestPacing = pw_frame_pacing() == 1
+    }
+
     func setVsync(_ on: Bool) {
         vsyncOn = on
         UserDefaults.standard.set(on, forKey: "vsyncOn")
@@ -548,6 +556,7 @@ final class SessionController: ObservableObject {
 
     private func startMedia(stun: String?, session: UInt64) {
         guard streaming else { return }
+        renderer.setStreamFps(Double(pw_xbox_fps()))
         let rtc = XboxRTC(renderer: renderer)
         rtc.onStats = { [weak self] stats in
             guard let self else { return }

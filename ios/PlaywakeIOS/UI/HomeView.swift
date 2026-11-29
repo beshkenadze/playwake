@@ -389,10 +389,16 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Statistics overlay", isOn: $controller.showStats)
+                Picker("Frame pacing", selection: Binding(get: { controller.smoothestPacing },
+                                                          set: { controller.setSmoothestPacing($0) })) {
+                    Text("Lowest latency").tag(false)
+                    Text("Smoothest video").tag(true)
+                }
+                .accessibilityIdentifier("framePacing")
             } header: {
                 Text("All streams")
             } footer: {
-                Text("For Xbox and PC streams.")
+                Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter, a frame of delay. A new value applies to the next stream.")
             }
             Section {
                 LabeledContent("Controller") {

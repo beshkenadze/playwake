@@ -92,14 +92,24 @@ final class DisplayView: UIView {
     private func startDisplayLink() {
         guard displayLink == nil else { return }
         let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
-        // ProMotion panels pick the highest rate only when asked; every frame
-        // then waits at most one 120 Hz vsync (~8.3 ms) instead of 60 Hz (~16.7 ms).
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
+        // The screen refreshes at the stream's rate, so each frame gets the
+        // same number of refreshes; at 120 Hz a 60 fps frame a few ms late
+        // would show for three refreshes and the next for one.
+        setRate(of: link)
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
+    private var linkFps = 0.0
+
+    private func setRate(of link: CADisplayLink) {
+        let fps = renderer?.streamFps ?? Double(pw_xbox_fps())
+        linkFps = fps
+        link.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps))
+    }
+
     private func stopDisplayLink() {
+        renderer?.clearPending()
         displayLink?.invalidate()
         displayLink = nil
         tickCount = 0
@@ -112,7 +122,8 @@ final class DisplayView: UIView {
     private var tickWindowStart: CFTimeInterval = 0
 
     @objc private func displayTick(_ link: CADisplayLink) {
-        renderer?.recordDisplayTick(link.targetTimestamp)
+        if renderer?.streamFps != linkFps { setRate(of: link) }
+        renderer?.displayTick(link)
         // Logs the display's frame interval every 5 s. It comes from the
         // link's own timestamps, so a busy main thread does not skew it.
         tickCount += 1
