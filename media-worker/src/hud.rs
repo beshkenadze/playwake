@@ -183,6 +183,14 @@ fn limit_kbps() -> Option<u32> {
     Some(crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)).filter(|&limit| limit != 0)
 }
 
+/// HUD rtt/jitter/loss of a PC stream, from the numbers the core counts
+/// (`gamestream::StreamStats`, the model the iPhone shows too).
+pub fn pc_transport(transport: &mut crate::state::HudTransport, stats: &gamestream::StreamStats) {
+    transport.rtt_ms = (stats.rtt_ms >= 0.0).then_some(stats.rtt_ms as f64);
+    transport.jitter_ms = Some(stats.jitter_ms as f64);
+    transport.rtp_lost = Some(stats.packets_lost as i64);
+}
+
 /// HUD rtt/jitter/loss from get-stats (Python hud_transport_reply). Report
 /// fields are keyed by candidate/pair id, not by an inner "id" field.
 pub fn request_hud_transport(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element>) {
@@ -242,6 +250,17 @@ fn signed(structure: &gstreamer::Structure, key: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pc_stream_fills_the_transport_line_from_the_core() {
+        let mut transport = crate::state::HudTransport::default();
+        let stats = gamestream::StreamStats { rtt_ms: 4.5, jitter_ms: 1.25, packets_lost: 7, ..Default::default() };
+        super::pc_transport(&mut transport, &stats);
+        assert_eq!((transport.rtt_ms, transport.jitter_ms, transport.rtp_lost), (Some(4.5), Some(1.25), Some(7)));
+        // A round trip not measured yet shows as unknown.
+        super::pc_transport(&mut transport, &gamestream::StreamStats { rtt_ms: -1.0, ..Default::default() });
+        assert_eq!(transport.rtt_ms, None);
+    }
+
     #[test]
     fn median_handles_empty_odd_even_and_invalid() {
         assert_eq!(super::median(std::iter::empty()), None);

@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Playwake
 
@@ -37,5 +38,23 @@ extension XboxCoreTests {
         #expect(core.audioVideoSync)
         core.audioVideoSync = false
         #expect(!core.audioVideoSync)
+    }
+}
+
+/// Cloud covers: the core sizes them and keeps them on disk.
+struct CloudCoverTests {
+    private func game(_ fields: String) -> CloudGame? {
+        try? JSONDecoder().decode(CloudGame.self, from: Data(
+            #"{"id":"1","name":"Halo","letter":"H","monogram":"HA","hue":0.5,\#(fields)}"#.utf8))
+    }
+
+    @Test func theCachedFileComesFirst() throws {
+        let game = try #require(game(#""cover":"https://store-images.s-microsoft.com/a?w=360&h=360","coverFile":"/tmp/covers/a""#))
+        #expect(game.cover(width: 360) == URL(fileURLWithPath: "/tmp/covers/a"))
+    }
+
+    @Test func withoutAFileTheCoresURLStaysAsItIs() throws {
+        let game = try #require(game(#""cover":"https://store-images.s-microsoft.com/a?w=360&h=360""#))
+        #expect(game.cover(width: 360) == URL(string: "https://store-images.s-microsoft.com/a?w=360&h=360"))
     }
 }

@@ -326,9 +326,7 @@ impl RemotePlay {
             let games = result.as_ref().ok().cloned().or(cached);
             let _ = tx.send(Event::CloudCatalog(account, result));
             let urls: Vec<&str> = games.iter().flatten().filter_map(|game| game.cover.as_deref()).collect();
-            if let (false, Ok(client)) = (urls.is_empty(), xbox::client()) {
-                covers::fetch(&cloud::COVERS, &urls, |url| covers::download(&client, url), || { let _ = tx.send(Event::Covers); });
-            }
+            cloud::fetch_covers(&urls, || { let _ = tx.send(Event::Covers); });
             let _ = tx.send(Event::CoversDone);
         });
     }
