@@ -122,9 +122,10 @@ impl Tab {
 
 pub use crate::library::{hue, initial, letter_jump, letter_position, library_order, library_view, monogram};
 
-/// A cover tile, 2:3 like a game's box, and the space around it.
-const TILE_W: f32 = 150.;
-const TILE_H: f32 = 225.;
+/// A cover tile, 2:3 like a game's box, inside its frame, and the space
+/// around it. With the frame it takes 150 points, seven across a Steam Deck.
+const TILE_W: f32 = 142.;
+const TILE_H: f32 = 213.;
 const TILE_GAP: f32 = 16.;
 const LIBRARY_PAD: f32 = 38.;
 /// The letter rail beside the grid, and the space between them.
@@ -133,7 +134,54 @@ const RAIL_GAP: f32 = 12.;
 
 /// How many tiles fit across a library `width` points wide.
 pub fn library_columns(width: f32) -> usize {
-    (((width - 2. * LIBRARY_PAD - RAIL_W - RAIL_GAP + TILE_GAP) / (TILE_W + TILE_GAP)).floor() as usize).max(1)
+    let framed = TILE_W + 2. * look(Part::Cover, false, 0).border;
+    (((width - 2. * LIBRARY_PAD - RAIL_W - RAIL_GAP + TILE_GAP) / (framed + TILE_GAP)).floor() as usize).max(1)
+}
+
+/// A part of the screen that shows whether it is marked: focused, selected,
+/// chosen or, for a settings row, warning.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Part {
+    /// The frame of a button, a tab or a settings row that the focus takes.
+    Frame,
+    /// A cover's frame, heavier, to be seen from across the room.
+    Cover,
+    /// A settings card, framed in the warning colour when it warns.
+    Card,
+    /// A top tab, filled when it is the tab on show.
+    Tab,
+    /// The name under a cover.
+    Name,
+    /// A letter of the rail beside a library, filled for the selected game's.
+    Letter,
+    /// One of the Xbox and PC choices of a settings row, filled when chosen.
+    Choice,
+}
+
+/// How a part looks: its border and its text's weight, which take room, and
+/// the colour that marks it (the border's, the fill's or the text's).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Look {
+    border: f32,
+    weight: FontWeight,
+    color: u32,
+}
+
+/// How `part` looks, `marked` or not. Only the colour follows the mark: the
+/// border and the weight stay, so a move of the focus resizes or moves
+/// nothing; an unmarked frame takes the colour behind it.
+fn look(part: Part, marked: bool, accent: u32) -> Look {
+    let color = |on: u32, off: u32| if marked { on } else { off };
+    let (border, color) = match part {
+        Part::Frame => (2., color(accent, LINE)),
+        Part::Cover => (4., color(accent, CANVAS)),
+        Part::Card => (2., color(WARNING, CARD)),
+        Part::Tab => (0., color(accent, PANEL)),
+        Part::Name => (0., color(TEXT, MUTED)),
+        Part::Letter => (0., color(accent, CANVAS)),
+        Part::Choice => (0., color(accent, CANVAS)),
+    };
+    Look { border, weight: FontWeight::NORMAL, color }
 }
 
 #[derive(Default)]
@@ -712,10 +760,11 @@ fn action(
     unit: f32,
     cx: &mut Context<RemotePlay>,
 ) -> Stateful<Div> {
+    let look = look(Part::Frame, active, accent);
     div()
         .id(id)
-        .border(px(2. * unit))
-        .border_color(rgb(if active { accent } else { LINE }))
+        .border(px(look.border * unit))
+        .border_color(rgb(look.color))
         .cursor_pointer()
         .rounded(px(12. * unit))
         .child(child)
@@ -800,13 +849,9 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
             .px(s(16.))
             .h(s(38.))
             .rounded(s(9.))
-            .bg(rgb(if selected { accent } else { PANEL }))
+            .bg(rgb(look(Part::Tab, selected, accent).color))
             .text_color(rgb(if selected { CANVAS } else { TEXT }))
-            .font_weight(if selected {
-                FontWeight::SEMIBOLD
-            } else {
-                FontWeight::NORMAL
-            })
+            .font_weight(look(Part::Tab, selected, accent).weight)
             .child(label);
         action(
             ("nav", index),
@@ -1157,9 +1202,12 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                     .child(section_labels(&t)[v.menu.section]),
             )
             .children(current_rows.into_iter().enumerate().map(|(i, row)| {
+                let warns = row.warning && row.value.is_empty();
+                let card = look(Part::Card, warns, accent);
                 let inner = div()
-                    .bg(rgb(if row.warning && row.value.is_empty() { WARNING_CARD } else { CARD }))
-                    .when(row.warning && row.value.is_empty(), |d| d.border(s(2.)).border_color(rgb(WARNING)))
+                    .bg(rgb(if warns { WARNING_CARD } else { CARD }))
+                    .border(s(card.border))
+                    .border_color(rgb(card.color))
                     .rounded(s(10.))
                     .min_h(s(62.))
                     .px(s(18.))
@@ -1169,9 +1217,7 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                     .justify_between()
                     .gap(s(16.))
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(s(4.))
-                        .child(div().when(row.warning && row.value.is_empty(), |d| d
-                            .text_color(rgb(WARNING)).font_weight(FontWeight::SEMIBOLD))
-                            .child(row.label))
+                        .child(div().when(warns, |d| d.text_color(rgb(WARNING))).child(row.label))
                         .when(!row.hint.is_empty(), |d| {
                             d.child(if row.warning {
                                 div().text_size(s(17.)).text_color(rgb(TEXT))
@@ -1183,10 +1229,11 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                         // Both choices, the active one filled.
                         div().flex_none().flex().gap(s(6.)).children([("Xbox", false), (t.t("ПК", "PC"), true)].map(|(label, pc)| {
                             let active = v.menu.video_pc == pc;
+                            let choice = look(Part::Choice, active, accent);
                             div().px(s(18.)).py(s(6.)).rounded(s(8.))
-                                .bg(rgb(if active { accent } else { CANVAS }))
+                                .bg(rgb(choice.color))
                                 .text_color(rgb(if active { CANVAS } else { MUTED }))
-                                .font_weight(if active { FontWeight::SEMIBOLD } else { FontWeight::NORMAL })
+                                .font_weight(choice.weight)
                                 .child(label)
                         }))
                     } else {
@@ -1699,13 +1746,13 @@ fn library(v: &RemotePlay, list: Library, accent: u32, unit: f32, cx: &mut Conte
                                 cx.notify();
                             }))));
             }
+            let frame = look(Part::Cover, selected, accent);
+            let label = look(Part::Name, selected, accent);
             div().flex().flex_col().gap(s(6.))
-                // The selected cover has a heavier frame, seen from across the room.
                 .child(action((list.id, index), tile, command, selected, accent, unit, cx)
-                    .when(selected, |frame| frame.border(s(4.)).rounded(s(14.))))
-                .child(div().w(s(TILE_W)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(s(14.))
-                    .text_color(rgb(if selected { TEXT } else { MUTED }))
-                    .when(selected, |label| label.font_weight(FontWeight::SEMIBOLD)).child(name.to_owned()))
+                    .border(s(frame.border)).border_color(rgb(frame.color)).rounded(s(14.)))
+                .child(div().w(s(TILE_W + 2. * frame.border)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                    .text_size(s(14.)).text_color(rgb(label.color)).font_weight(label.weight).child(name.to_owned()))
         }))
     });
     let grid = div().id((list.id, usize::MAX - 2)).flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&v.library_scroll)
@@ -1722,8 +1769,9 @@ fn library(v: &RemotePlay, list: Library, accent: u32, unit: f32, cx: &mut Conte
     let rail = (letters.len() > 1).then(|| div().w(s(RAIL_W)).flex().flex_col().items_center().gap(s(1.))
         .children(letters.into_iter().enumerate().map(|(at, letter)| {
             let on = current == Some(letter);
+            let mark = look(Part::Letter, on, accent);
             div().id(("letter", at)).w_full().text_center().rounded(s(6.)).text_size(s(13.)).cursor_pointer()
-                .text_color(rgb(if on { CANVAS } else { MUTED })).when(on, |el| el.bg(rgb(accent)).font_weight(FontWeight::BOLD))
+                .text_color(rgb(if on { CANVAS } else { MUTED })).bg(rgb(mark.color)).font_weight(mark.weight)
                 .child(letter.to_string())
                 .on_click(cx.listener(move |view, _, window, cx| { view.activate(Action::Letter(letter), 1, window, cx); cx.notify(); }))
         })));
@@ -1862,9 +1910,21 @@ mod navigation_tests {
         assert_eq!(menu.cloud_game, 5);
     }
 
+    /// The focus marks a part with a colour only: its border and its text's
+    /// weight, which take room, stay, so nothing grows, shrinks or moves.
+    #[test]
+    fn a_move_of_the_focus_changes_no_size() {
+        use super::{look, Part};
+        for part in [Part::Frame, Part::Cover, Part::Card, Part::Tab, Part::Name, Part::Letter, Part::Choice] {
+            let (on, off) = (look(part, true, 0x123456), look(part, false, 0x123456));
+            assert_eq!((on.border, on.weight), (off.border, off.weight), "{part:?}");
+            assert_ne!(on.color, off.color, "{part:?}: the mark should still show");
+        }
+    }
+
     #[test]
     fn the_grid_fits_as_many_tiles_as_the_width_takes() {
-        // Seven 150-point covers across a Steam Deck.
+        // Seven framed covers across a Steam Deck.
         assert_eq!(super::library_columns(1280.), 7);
         assert_eq!(super::library_columns(400.), 1);
     }
