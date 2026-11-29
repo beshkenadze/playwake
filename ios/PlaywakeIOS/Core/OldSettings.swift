@@ -49,9 +49,12 @@ enum OldSettings {
 
     /// Hands the settings saved in `domain` of `defaults` to `adopt` (the
     /// core) and forgets them once it took them; true when nothing is left.
+    /// A `-stateDir` run (`state`) takes none: its state is thrown away.
     @discardableResult
     static func move(_ defaults: UserDefaults = .standard, domain: String = Bundle.main.bundleIdentifier ?? "",
+                     state: StateDirectory = .current,
                      adopt: (String) -> Int32 = { pw_adopt_old_settings($0) }) -> Bool {
+        guard state.migratesDocuments else { return true }
         let saved = defaults.persistentDomain(forName: domain) ?? [:]
         let old = read(saved)
         guard !old.isEmpty else { return true }

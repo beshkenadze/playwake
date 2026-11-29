@@ -400,7 +400,7 @@ final class SessionController: ObservableObject {
         // Settings a failed first move left in UserDefaults go first; if they
         // still cannot move, this one's old copy goes, so a later move cannot
         // put it over the new value.
-        let takesOld = !fixture && StateDirectory.current.migratesDocuments
+        let takesOld = !fixture
         let moved = takesOld && OldSettings.move()
         let saved = core.updatePreferences([key: value])
         if saved, takesOld, !moved { OldSettings.forget(key) }

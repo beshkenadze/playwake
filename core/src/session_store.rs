@@ -270,8 +270,10 @@ fn supported_stream_height(saved: u32) -> u32 {
 
 /// Settings a client kept outside the core before, each `None` when it was
 /// never set there; see [`adopt`].
+/// A field this does not know is refused, so a client never forgets a
+/// setting the core did not take.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct OldSettings {
     pub xbox_height: Option<u32>,
     pub jitter_ms: Option<u32>,
@@ -521,6 +523,17 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn old_settings_read_the_keys_the_ios_client_sends() {
+        // The JSON OldSettings.swift builds (OldSettingsTests): every field.
+        let ios = r#"{"xbox_height":1440,"jitter_ms":150,"stats":"detailed","pc_stream_height":720,"pc_fps":120,
+            "pc_bitrate_mbps":80,"pc_hdr_off":true}"#;
+        let old: OldSettings = serde_json::from_str(ios).unwrap();
+        assert_eq!(old, OldSettings { xbox_height: Some(1440), jitter_ms: Some(150), stats: Some(StatsMode::Detailed),
+            pc_stream_height: Some(720), pc_fps: Some(120), pc_bitrate_mbps: Some(80), pc_hdr_off: Some(true) });
+        assert!(serde_json::from_str::<OldSettings>(r#"{"xbox_heigth":1440}"#).is_err());
+    }
 
     #[test]
     fn a_patch_sets_the_fields_it_names_within_the_settings() {
