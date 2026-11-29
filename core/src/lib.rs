@@ -10,6 +10,7 @@ pub mod input;
 pub mod journal;
 pub mod library;
 pub mod nal;
+pub mod pacing;
 pub mod pc;
 pub mod route;
 pub mod sdp;

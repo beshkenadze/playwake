@@ -90,6 +90,8 @@ pub struct Preferences {
     /// The height of a PC stream, 0 for the screen's own. A smaller stream is
     /// scaled up to the screen by SteamOS, with the filter chosen there.
     pub pc_stream_height: u32,
+    /// When a client shows decoded frames, the same on every client.
+    pub frame_pacing: crate::pacing::FramePacing,
 }
 
 /// The stream heights besides the screen's that the settings offer for a PC.
@@ -117,7 +119,8 @@ impl Default for Preferences {
             lanczos_upscale: false,
             height: 1080, bitrate_mbps: 20, pc_bitrate_mbps: 20, compact_stats: false,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
-            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0 }
+            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0,
+            frame_pacing: crate::pacing::FramePacing::LowestLatency }
     }
 }
 
@@ -336,6 +339,14 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn frame_pacing_defaults_to_the_lowest_latency() {
+        let saved: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::LowestLatency);
+        let saved: Preferences = serde_json::from_str(r#"{"frame_pacing":"smoothest"}"#).unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::Smoothest);
+    }
 
     #[test]
     fn migration_moves_the_state_files_privately_and_leaves_the_others() {
