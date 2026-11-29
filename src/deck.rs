@@ -205,6 +205,8 @@ pub struct Menu {
     pub video_pc: bool,
     /// Tiles across the library grid, as many as fit the window.
     pub columns: usize,
+    /// Tiles on the shelf above the grid: the app a PC runs.
+    pub lead: usize,
     /// What the library is filtered by, and whether typing goes there.
     pub search: String,
     pub searching: bool,
@@ -307,9 +309,10 @@ impl Menu {
         if let Some(game) = library {
             let last = consoles.len().saturating_sub(1);
             match key {
-                Up if *game < columns => self.focused_tab = Some(self.tab),
-                Up => *game -= columns,
-                Down => *game = (*game + columns).min(last),
+                Up | Down => match grid_step(*game, self.lead, columns, last, key == Down) {
+                    Some(to) => *game = to,
+                    None => self.focused_tab = Some(self.tab),
+                },
                 Left => *game = game.saturating_sub(1),
                 Right => *game = (*game + 1).min(last),
                 Accept => return consoles.get((*game).min(last)).copied().and_then(run),
@@ -711,6 +714,31 @@ pub fn setting_actions(v: &RemotePlay) -> Vec<Action> {
 
 /// The names of the library on show, in catalog order, when it is one that
 /// can be searched: Xbox Cloud games or a PC's apps.
+/// Where Up (`down` false) or Down moves the selection in a library grid
+/// `columns` across, below a shelf of `lead` tiles; None for the tabs above.
+fn grid_step(position: usize, lead: usize, columns: usize, last: usize, down: bool) -> Option<usize> {
+    if position < lead {
+        return down.then_some(lead.min(last));
+    }
+    let from_top = position - lead;
+    match down {
+        true => Some((position + columns).min(last)),
+        false if from_top >= columns => Some(position - columns),
+        false if lead > 0 => Some((from_top % columns).min(lead - 1)),
+        false => None,
+    }
+}
+
+/// The tiles on the shelf above the library grid: the app the open PC runs,
+/// unless a search shows one list.
+pub fn library_lead(v: &RemotePlay) -> usize {
+    match (v.menu.tab, v.menu.pc_open.as_deref()) {
+        (Tab::Pc, Some(id)) if v.menu.search.is_empty() => v.pc_catalog.shelves(id).iter()
+            .filter(|(shelf, _)| *shelf == crate::pc::Shelf::Running).map(|(_, count)| count).sum(),
+        _ => 0,
+    }
+}
+
 pub fn library_names(v: &RemotePlay) -> Option<Vec<&str>> {
     match v.menu.tab {
         Tab::Cloud => Some(v.cloud_catalog.iter().flatten().map(|game| game.name.as_str()).collect()),
@@ -1301,6 +1329,7 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
             empty: t.t("На этом ПК нет приложений.", "This PC has no apps."),
             refresh: t.t("Обновить список", "Refresh list"),
             running: open.and_then(|pc| v.pc_catalog.apps(pc.id()).iter().position(|game| game.running)),
+            lead: library_lead(v),
             searchable: open.is_some(),
         }, accent, unit, cx));
     } else if v.account.is_none() {
@@ -1369,6 +1398,7 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
             empty: t.t("Для этого аккаунта нет доступных облачных игр.", "No cloud games are available for this account."),
             refresh: t.t("Обновить каталог", "Refresh library"),
             running: None,
+            lead: 0,
             searchable: true,
         }, accent, unit, cx));
     } else {
@@ -1647,6 +1677,8 @@ struct Library<'a> {
     refresh: &'static str,
     /// The app the PC runs, which offers resume and quit on its tile.
     running: Option<usize>,
+    /// Tiles on a shelf of their own above the grid (the running app).
+    lead: usize,
     /// Games, which a search filters and the letter rail files.
     searchable: bool,
 }
@@ -1711,62 +1743,89 @@ fn library(v: &RemotePlay, list: Library, accent: u32, unit: f32, cx: &mut Conte
     }
     // The selected row scrolls into sight once, when it changes, so the grid
     // still scrolls by touch.
+    // The shelf above the grid (the running app) and its heading take the
+    // grid's first two items.
+    let lead = list.lead.min(view.len());
     let selected = list.selected.min(view.len() - 1);
     if v.library_scrolled.get() != Some((list.id, selected)) {
-        v.library_scroll.scroll_to_item(selected / columns);
+        let item = if selected < lead { 0 } else { (if lead > 0 { 2 } else { 0 }) + (selected - lead) / columns };
+        v.library_scroll.scroll_to_item(item);
         v.library_scrolled.set(Some((list.id, selected)));
     }
     let focused = v.menu.focused_tab.is_none();
-    let rows = view.chunks(columns).enumerate().map(|(row, chunk)| {
-        div().flex().gap(s(TILE_GAP)).children(chunk.iter().enumerate().map(|(column, &index)| {
-            let position = row * columns + column;
-            let selected = list.selected == position && focused;
-            let name = games[index];
-            let key = list.covers.get(index).copied().flatten();
-            let cover = key.and_then(|key| crate::covers::file(list.cover_set, key));
-            let command = actions.get(position).copied().unwrap_or(Action::Refresh);
-            let mark = if command == Action::PcAdd { "+".to_owned() } else { monogram(name) };
-            let art = match cover {
-                Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
-                None if key.is_some() && v.covers_loading > 0 => placeholder(name, mark, unit)
-                    .with_animation(("cover-loading", index), Animation::new(std::time::Duration::from_millis(1400))
-                        .repeat().with_easing(pulsating_between(0.55, 1.)), |tile, delta| tile.opacity(delta))
-                    .into_any_element(),
-                None => placeholder(name, mark, unit).into_any_element(),
-            };
-            let mut tile = div().w(s(TILE_W)).h(s(TILE_H)).rounded(s(10.)).overflow_hidden().relative().bg(rgb(CARD)).child(art);
-            if list.running == Some(index) {
-                let chip = |label: &'static str| div().px(s(8.)).py(s(3.)).rounded(s(7.)).bg(rgba(0x000000b3)).text_size(s(13.)).child(label);
-                tile = tile.child(div().absolute().top(s(8.)).left(s(8.)).child(chip(t.t("● Запущено", "● Running"))))
-                    .child(div().absolute().bottom(s(8.)).left(s(8.)).right(s(8.)).flex().justify_between()
-                        .child(chip(t.t("▶ A", "▶ A")))
-                        .child(chip(t.t("■ X", "■ X")).id(("pc-quit", index)).cursor_pointer()
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                cx.stop_propagation();
-                                view.activate(Action::PcQuit(index), 1, window, cx);
-                                cx.notify();
-                            }))));
-            }
-            let frame = look(Part::Cover, selected, accent);
-            let label = look(Part::Name, selected, accent);
-            div().flex().flex_col().gap(s(6.))
-                .child(action((list.id, index), tile, command, selected, accent, unit, cx)
-                    .border(s(frame.border)).border_color(rgb(frame.color)).rounded(s(14.)))
-                .child(div().w(s(TILE_W + 2. * frame.border)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-                    .text_size(s(14.)).text_color(rgb(label.color)).font_weight(label.weight).child(name.to_owned()))
-        }))
-    });
+    let chip = |label: String| div().px(s(8.)).py(s(3.)).rounded(s(7.)).bg(rgba(0x000000b3)).text_size(s(13.)).child(label);
+    // A cover and its name; on the shelf, the shelf says it runs.
+    let cell = |position: usize, index: usize, shelf: bool, cx: &mut Context<RemotePlay>| {
+        let selected = list.selected == position && focused;
+        let name = games[index];
+        let key = list.covers.get(index).copied().flatten();
+        let cover = key.and_then(|key| crate::covers::file(list.cover_set, key));
+        let command = actions.get(position).copied().unwrap_or(Action::Refresh);
+        let mark = if command == Action::PcAdd { "+".to_owned() } else { monogram(name) };
+        let art = match cover {
+            Some(path) => img(path).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+            None if key.is_some() && v.covers_loading > 0 => placeholder(name, mark, unit)
+                .with_animation(("cover-loading", index), Animation::new(std::time::Duration::from_millis(1400))
+                    .repeat().with_easing(pulsating_between(0.55, 1.)), |tile, delta| tile.opacity(delta))
+                .into_any_element(),
+            None => placeholder(name, mark, unit).into_any_element(),
+        };
+        let mut tile = div().w(s(TILE_W)).h(s(TILE_H)).rounded(s(10.)).overflow_hidden().relative().bg(rgb(CARD)).child(art);
+        if list.running == Some(index) && !shelf {
+            tile = tile.child(div().absolute().top(s(8.)).left(s(8.)).child(chip(t.t("● Запущено", "● Running").into())))
+                .child(div().absolute().bottom(s(8.)).left(s(8.)).right(s(8.)).flex().justify_between()
+                    .child(chip("▶ A".into()))
+                    .child(chip("■ X".into()).id(("pc-quit", index)).cursor_pointer()
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            cx.stop_propagation();
+                            view.activate(Action::PcQuit(index), 1, window, cx);
+                            cx.notify();
+                        }))));
+        }
+        let frame = look(Part::Cover, selected, accent);
+        let label = look(Part::Name, selected, accent);
+        let cover = div().flex().flex_col().gap(s(6.))
+            .child(action((list.id, index), tile, command, selected, accent, unit, cx)
+                .border(s(frame.border)).border_color(rgb(frame.color)).rounded(s(14.)))
+            .child(div().w(s(TILE_W + 2. * frame.border)).overflow_hidden().whitespace_nowrap().text_ellipsis()
+                .text_size(s(14.)).text_color(rgb(label.color)).font_weight(label.weight).child(name.to_owned()));
+        if !shelf { return cover; }
+        // Beside the running app: what it is and what A and X do.
+        let button = |id: &'static str, label: &str, command: Action, cx: &mut Context<RemotePlay>| {
+            div().id((id, index)).px(s(14.)).py(s(8.)).rounded(s(9.)).bg(rgb(CARD)).cursor_pointer().child(label.to_owned())
+                .on_click(cx.listener(move |view, _, window, cx| { view.activate(command, 1, window, cx); cx.notify(); }))
+        };
+        div().flex().gap(s(20.)).child(cover).child(div().flex().flex_col().gap(s(10.)).pt(s(4.))
+            .child(div().text_size(s(24.)).child(name.to_owned()))
+            .child(div().text_color(rgb(accent)).child(t.t("● Запущено", "● Running")))
+            .child(div().flex().gap(s(10.))
+                .child(button("pc-continue", t.t("A Продолжить", "A Continue"), command, cx))
+                .child(button("pc-end", t.t("X Завершить", "X End"), Action::PcQuit(index), cx))))
+    };
+    let heading = |label: &'static str| div().text_size(s(18.)).text_color(rgb(MUTED)).child(label);
+    let mut items: Vec<Div> = Vec::new();
+    if lead > 0 {
+        items.push(div().flex().flex_col().gap(s(10.)).child(heading(t.t("Запущено на ПК", "Running on the PC")))
+            .child(div().flex().gap(s(TILE_GAP)).children(view[..lead].iter().enumerate()
+                .map(|(position, &index)| cell(position, index, true, cx)).collect::<Vec<_>>())));
+        items.push(heading(t.t("Все игры", "All games")));
+    }
+    for (row, chunk) in view[lead..].chunks(columns).enumerate() {
+        let tiles: Vec<Div> = chunk.iter().enumerate()
+            .map(|(column, &index)| cell(lead + row * columns + column, index, false, cx)).collect();
+        items.push(div().flex().gap(s(TILE_GAP)).children(tiles));
+    }
     let grid = div().id((list.id, usize::MAX - 2)).flex_1().min_h(px(0.)).overflow_y_scroll().track_scroll(&v.library_scroll)
-        .flex().flex_col().gap(s(14.)).children(rows);
-    // Letters to jump to, while the names are in their own order.
+        .flex().flex_col().gap(s(14.)).children(items);
+    // Letters to jump to, while the names are in their own order; the shelf has none.
     let mut letters: Vec<char> = Vec::new();
     if list.searchable && v.menu.search.is_empty() {
-        for &index in &view {
+        for &index in &view[lead..] {
             let letter = initial(games[index]);
             if letters.last() != Some(&letter) { letters.push(letter); }
         }
     }
-    let current = view.get(list.selected).map(|&index| initial(games[index]));
+    let current = (list.selected >= lead).then(|| view.get(list.selected).map(|&index| initial(games[index]))).flatten();
     let rail = (letters.len() > 1).then(|| div().w(s(RAIL_W)).flex().flex_col().items_center().gap(s(1.))
         .children(letters.into_iter().enumerate().map(|(at, letter)| {
             let on = current == Some(letter);
@@ -1909,6 +1968,24 @@ mod navigation_tests {
         assert_eq!(menu.cloud_game, 4);
         menu.navigate(Key::Right, &[], &games);
         assert_eq!(menu.cloud_game, 5);
+    }
+
+    /// The running app's shelf sits above the grid: Down from it goes to
+    /// the grid's first row, Up from that row back to it, and Up from the
+    /// shelf to the tabs.
+    #[test]
+    fn the_running_apps_shelf_sits_between_the_tabs_and_the_grid() {
+        use super::grid_step;
+        let (lead, columns, last) = (1, 7, 21);
+        assert_eq!(grid_step(0, lead, columns, last, true), Some(1));
+        assert_eq!(grid_step(0, lead, columns, last, false), None);
+        assert_eq!(grid_step(4, lead, columns, last, false), Some(0));
+        assert_eq!(grid_step(4, lead, columns, last, true), Some(11));
+        assert_eq!(grid_step(11, lead, columns, last, false), Some(4));
+        // Without a shelf, the first row leads to the tabs, as before.
+        assert_eq!(grid_step(3, 0, columns, last, false), None);
+        assert_eq!(grid_step(3, 0, columns, last, true), Some(10));
+        assert_eq!(grid_step(20, 0, columns, last, true), Some(21));
     }
 
     /// The focus marks a part with a colour only: its border and its text's

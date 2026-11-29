@@ -558,9 +558,11 @@ impl RemotePlay {
             Action::VideoTarget => { self.menu.switch_video_target(); false }
             Action::Search => { self.start_search(); false }
             Action::Letter(letter) => {
+                let lead = deck::library_lead(self);
                 if let Some(names) = deck::library_names(self) {
                     let view = deck::library_view(&names, &self.menu.search);
-                    let found = deck::letter_position(&names, &view, letter);
+                    // The letters file All, below the running app's shelf.
+                    let found = deck::letter_position(&names, &view[lead.min(view.len())..], letter).map(|at| at + lead);
                     if let (Some(found), Some(position)) = (found, self.menu.library_position()) { *position = found; }
                 }
                 false
@@ -736,8 +738,14 @@ impl RemotePlay {
                 Key::PreviousLetter | Key::NextLetter if self.menu.search.is_empty() => {
                     let view = deck::library_view(&names, "");
                     let direction = if key == Key::NextLetter { 1 } else { -1 };
+                    let lead = deck::library_lead(self).min(view.len());
                     if let Some(position) = self.menu.library_position() {
-                        *position = deck::letter_jump(&names, &view, *position, direction);
+                        // From the running app's shelf, the next letter is All's first.
+                        *position = match position.checked_sub(lead) {
+                            Some(at) => lead + deck::letter_jump(&names, &view[lead..], at, direction),
+                            None if direction > 0 => lead.min(view.len().saturating_sub(1)),
+                            None => *position,
+                        };
                     }
                     return;
                 }
@@ -746,6 +754,7 @@ impl RemotePlay {
         }
         let actions = deck::setting_actions(self);
         let order = deck::order(self);
+        self.menu.lead = deck::library_lead(self);
         if let Some((action, direction)) = self.menu.navigate(key, &actions, &order) {
             self.activate(action, direction, window, cx);
         }
