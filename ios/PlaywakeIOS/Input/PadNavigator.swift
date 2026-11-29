@@ -1,5 +1,6 @@
 import Combine
 import QuartzCore
+import SwiftUI
 import UIKit
 
 /// A menu command from the controller: the core's `PW_KEY_*` codes.
@@ -295,3 +296,26 @@ final class PadNavigator: ObservableObject {
         page.groups.lazy.flatMap(\.items).first { $0.id == id }
     }
 }
+
+#if DEBUG
+/// `-padKeys`: UI tests press menu keys one at a time with Control-Option
+/// and an arrow or Return, and look at the screen after each.
+struct PadKeyShortcuts: View {
+    var body: some View {
+        Group {
+            key(.up, .upArrow)
+            key(.down, .downArrow)
+            key(.left, .leftArrow)
+            key(.right, .rightArrow)
+            key(.accept, .return)
+        }
+        .opacity(0)
+        .accessibilityHidden(true)
+    }
+
+    private func key(_ pad: PadKey, _ key: KeyEquivalent) -> some View {
+        Button("\(pad)") { PadNavigator.shared.handle(pad) }
+            .keyboardShortcut(key, modifiers: [.control, .option])
+    }
+}
+#endif

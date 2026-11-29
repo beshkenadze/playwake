@@ -30,9 +30,9 @@ extension View {
         modifier(PadFocus(id: id, cornerRadius: 0, row: true))
     }
 
-    /// Keeps the selected item of the scroll view inside on screen.
-    func padScroll() -> some View {
-        modifier(PadScroll())
+    /// Keeps the selected item of the scroll view inside whole on screen.
+    func padScroll(_ axis: Axis = .vertical) -> some View {
+        modifier(PadScroll(axis: axis))
     }
 
     /// A system alert or sheet the controller answers: A runs `accept` and
@@ -94,20 +94,94 @@ private struct PadFocus: ViewModifier {
         }
         .id(id)
         .accessibilityAddTraits(focused ? .isSelected : [])
+        .background {
+            if focused {
+                GeometryReader { geometry in
+                    Color.clear.preference(key: PadFrameKey.self, value: [id: geometry.frame(in: .global)])
+                }
+                .accessibilityHidden(true)
+            }
+        }
     }
 }
 
+/// Where the selected item is on screen, for the scroll view around it.
+private struct PadFrameKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
+}
+
+/// How far a selection must scroll to be seen whole.
+enum PadReveal {
+    /// The selection frame sits 5 points outside the item; 7 more keep it
+    /// clear of the bars.
+    static let margin: CGFloat = 12
+
+    /// The `scrollTo` anchor along one axis that puts an item spanning
+    /// `item` just inside the nearer end of `visible`, the part of the scroll
+    /// view between its bars; nil while it lies whole inside.
+    static func anchor(item: ClosedRange<CGFloat>, visible: ClosedRange<CGFloat>) -> CGFloat? {
+        let size = item.upperBound - item.lowerBound
+        let room = visible.upperBound - visible.lowerBound - size
+        if item.lowerBound >= visible.lowerBound + margin && item.upperBound <= visible.upperBound - margin { return nil }
+        // Too little room for a margin at both ends: the middle.
+        guard room > 2 * margin else { return 0.5 }
+        // `scrollTo` lines the item's anchor point up with the same point of
+        // the visible part: an item `a` of the way along starts at a * room.
+        return item.lowerBound < visible.lowerBound + margin ? margin / room : (room - margin) / room
+    }
+}
+
+/// Scrolls the selected item inside into view when the controller moves
+/// it and it is not already seen whole, below the navigation bar and above
+/// the tab bar: no scroll for an item on screen, else just enough.
 private struct PadScroll: ViewModifier {
     @ObservedObject private var navigator = PadNavigator.shared
+    let axis: Axis
+    /// The scroll view's frame, which is what the bars leave: its content
+    /// runs on under them.
+    @State private var visible: CGRect = .zero
+    @State private var shown: String?
 
     func body(content: Content) -> some View {
         ScrollViewReader { proxy in
-            content.onChange(of: navigator.focused) { _, id in
-                guard let id else { return }
-                // Centred: the nearest edge would leave it under a bar.
-                withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id, anchor: .center) }
-            }
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                    // Turned or resized: the selection is placed again.
+                    visible = $0
+                    shown = nil
+                }
+                .onPreferenceChange(PadFrameKey.self) { frames in
+                    guard let id = navigator.focused, id != shown, let frame = frames[id] else { return }
+                    shown = id
+                    reveal(id, frame, proxy)
+                }
+                .onChange(of: navigator.focused, initial: true) { _, id in
+                    shown = nil
+                    // An item the lazy grid has not laid out yet has no frame:
+                    // bring it near, and its frame then places it exactly.
+                    guard let id else { return }
+                    DispatchQueue.main.async {
+                        if navigator.focused == id, shown != id { proxy.scrollTo(id) }
+                    }
+                }
         }
+    }
+
+    private func reveal(_ id: String, _ frame: CGRect, _ proxy: ScrollViewProxy) {
+        let point: UnitPoint
+        switch axis {
+        case .vertical:
+            guard let y = PadReveal.anchor(item: frame.minY...frame.maxY, visible: visible.minY...visible.maxY) else { return }
+            point = UnitPoint(x: 0.5, y: y)
+        case .horizontal:
+            guard let x = PadReveal.anchor(item: frame.minX...frame.maxX, visible: visible.minX...visible.maxX) else { return }
+            point = UnitPoint(x: x, y: 0.5)
+        }
+        withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(id, anchor: point) }
     }
 }
 
