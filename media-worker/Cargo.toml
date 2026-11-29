@@ -24,3 +24,6 @@ gstreamer-app = { version = "0.23", features = ["v1_20"] }
 ash = "0.38"
 playwake-core = { version = "0.2.0", path = "../core" }
 xkeysym = "0.2.1"
+
+[dev-dependencies]
+tempfile = "3"

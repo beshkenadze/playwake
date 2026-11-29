@@ -33,6 +33,8 @@ mod present;
 #[cfg(target_os = "linux")]
 mod probe;
 #[cfg(target_os = "linux")]
+mod registry;
+#[cfg(target_os = "linux")]
 mod scene;
 #[cfg(target_os = "linux")]
 mod webrtc;
@@ -171,6 +173,12 @@ fn selftest() -> i32 {
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), String> {
     gst::init().map_err(|e| format!("GStreamer init: {e}"))?;
+    if let Some(rescan) = registry::rescan_broken(&registry::plugin_dirs()) {
+        // Keeps the fresh entries in the registry file for the next worker.
+        let _ = gst::Registry::update();
+        protocol::event("gst-registry-rescan",
+            serde_json::json!({ "plugins": rescan.plugins, "stillBroken": rescan.still_broken }));
+    }
     let quit = glib::MainLoop::new(None, false);
     let slot: Slot = Arc::new(Mutex::new(None));
 
