@@ -484,10 +484,17 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("statsMode")
                 .padRow("stats")
+                Picker("Frame pacing", selection: Binding(get: { controller.smoothestPacing },
+                                                          set: { controller.setSmoothestPacing($0) })) {
+                    Text("Lowest latency").tag(false)
+                    Text("Smoothest video").tag(true)
+                }
+                .accessibilityIdentifier("framePacing")
+                .padRow("framePacing")
             } header: {
                 Text("All streams")
             } footer: {
-                Text("For Xbox and PC streams.")
+                Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter, a frame of delay. A new value applies to the next stream.")
             }
             Section {
                 LabeledContent("Controller") {
@@ -652,7 +659,8 @@ struct SettingsView: View {
     private var page: PadNavigator.Page {
         let controller = controller
         var rows: [PadNavigator.Item] = [.init(id: "stats", activate: { controller.statsMode = controller.statsMode.next },
-                                               adjust: { controller.statsMode = padCycle(StatsMode.allCases, controller.statsMode, $0) })]
+                                               adjust: { controller.statsMode = padCycle(StatsMode.allCases, controller.statsMode, $0) }),
+                                         .init(id: "framePacing") { controller.setSmoothestPacing(!controller.smoothestPacing) }]
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
             let styles: [VirtualPad.Style] = [.custom, .system]

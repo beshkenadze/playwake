@@ -23,7 +23,7 @@ pub fn messages(width: u32, height: u32) -> Vec<(&'static str, Value)> {
         })),
         ("control", json!({
             "message": "VideoPreference", "type": "VideoPreference",
-            "resolution": dimensions, "dimensions": dimensions, "maxFPS": 60,
+            "resolution": dimensions, "dimensions": dimensions, "maxFPS": crate::pacing::XBOX_FPS,
         })),
         ("control", json!({
             "message": "userRequestedResolutionUpdate", "resolutionAlias": height.to_string(),

@@ -106,6 +106,8 @@ pub struct Preferences {
     /// Whether Xbox audio waits for the video it belongs to. Off, the audio
     /// plays as it arrives, as in Moonlight: no wait, lips may lead or lag.
     pub audio_video_sync: bool,
+    /// When a client shows decoded frames, the same on every client.
+    pub frame_pacing: crate::pacing::FramePacing,
 }
 
 /// The stream heights besides the screen's that the settings offer for a PC.
@@ -133,7 +135,8 @@ impl Default for Preferences {
             lanczos_upscale: false,
             height: 1080, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, compact_stats: false,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
-            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false }
+            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
+            frame_pacing: crate::pacing::FramePacing::LowestLatency }
     }
 }
 
@@ -414,6 +417,14 @@ mod tests {
         assert!(saved.xbox_answer(answer).contains("a=msid:playwake-audio a"));
         let synchronized = Preferences { audio_video_sync: true, ..saved };
         assert_eq!(synchronized.xbox_answer(answer), answer);
+    }
+
+    #[test]
+    fn frame_pacing_defaults_to_the_lowest_latency() {
+        let saved: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::LowestLatency);
+        let saved: Preferences = serde_json::from_str(r#"{"frame_pacing":"smoothest"}"#).unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::Smoothest);
     }
 
     #[test]

@@ -110,6 +110,8 @@ final class SessionController: ObservableObject {
     @Published var vsyncOn: Bool
     /// The core's preference; a change applies to the next stream.
     @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
+    /// The core's shared preference; a change applies to the next stream.
+    @Published var smoothestPacing = PlaywakeCore.shared.smoothestPacing
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -269,6 +271,7 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
+        renderer.setStreamFps(Double(PcStream.panel(screen: screen).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
         if !player.start(game: game.id, options: PcStream.options(screen: screen), endOther: endOther) { stop(); return }
         pcStatsTask = Task { [weak self] in
@@ -338,6 +341,11 @@ final class SessionController: ObservableObject {
     func setAudioVideoSync(_ on: Bool) {
         core.audioVideoSync = on
         audioVideoSync = core.audioVideoSync
+    }
+
+    func setSmoothestPacing(_ on: Bool) {
+        core.smoothestPacing = on
+        smoothestPacing = core.smoothestPacing
     }
 
     func setVsync(_ on: Bool) {
@@ -603,6 +611,7 @@ final class SessionController: ObservableObject {
 
     private func startMedia(stun: String?, session: UInt64) {
         guard streaming else { return }
+        renderer.setStreamFps(Double(pw_xbox_fps()))
         let rtc = XboxRTC(renderer: renderer)
         rtc.onStats = { [weak self] stats in
             guard let self else { return }

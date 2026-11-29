@@ -5,9 +5,11 @@ import Foundation
 import QuartzCore
 import WebRTC
 
-/// Renders decoded WebRTC frames through AVSampleBufferDisplayLayer with
-/// `DisplayImmediately`, bypassing any display-link scheduling. This is the
-/// lowest-latency path we control beyond libwebrtc's own decoder.
+/// Renders decoded frames through AVSampleBufferDisplayLayer with
+/// `DisplayImmediately`. Frames wait in a short queue and go to the layer on
+/// a refresh of the screen, which runs at the stream's frame rate; the core's
+/// pacing rule picks the frame. `-sync` and `-dropold` keep the old path that
+/// enqueues each frame as it is decoded.
 final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     private let lock = NSLock()
     private weak var targetLayer: AVSampleBufferDisplayLayer?
@@ -21,6 +23,15 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// `-dropold`: flush queued samples before each enqueue so the layer only
     /// ever holds the newest frame (moonlight-qt's drop-old policy).
     private let dropOld = ProcessInfo.processInfo.arguments.contains("-dropold")
+    /// Frames waiting for the next refresh, with when each was ready.
+    private let pending = FrameQueue<(sample: CMSampleBuffer, readyAt: CFTimeInterval)>()
+    private var paced: Bool { !syncEnqueue && !dropOld }
+    private var streamFpsValue = Double(pw_xbox_fps())
+    private var smoothest = false
+    private var shownCount = 0
+    private var shownWindowStart = CACurrentMediaTime()
+    private var lastNewFrameAt: CFTimeInterval = 0
+    private var stallLogged = false
     private var formatDescription: CMVideoFormatDescription?
     private var lastLog = CFAbsoluteTimeGetCurrent()
     private var bufferKinds: Set<String> = []
@@ -154,10 +165,17 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         return handed > dropped ? handed - dropped : 0
     }
 
+    /// Frames a second that reached the screen since the last call; paced,
+    /// the decoder's extra frames do not count.
     func snapshotFPS() -> Double {
         lock.lock()
         defer { lock.unlock() }
-        return frameFps
+        guard paced, targetLayer != nil else { return frameFps }
+        let now = CACurrentMediaTime()
+        let shown = Double(shownCount) / max(now - shownWindowStart, 0.001)
+        shownCount = 0
+        shownWindowStart = now
+        return shown
     }
 
     func snapshotLatency() -> Double {
@@ -190,18 +208,83 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         return average
     }
 
-    /// Called from the view's CADisplayLink. Counts each enqueued frame once.
-    func recordDisplayTick(_ targetTimestamp: CFTimeInterval) {
+    /// The stream's frame rate: the display link runs at it, and stalls are
+    /// counted in its frame intervals. A new stream starts with no frames
+    /// waiting and the current pacing preference.
+    func setStreamFps(_ fps: Double) {
+        pending.clear()
+        let smoothest = PlaywakeCore.shared.smoothestPacing
+        lock.lock()
+        streamFpsValue = fps
+        self.smoothest = smoothest
+        shownCount = 0
+        shownWindowStart = CACurrentMediaTime()
+        lastNewFrameAt = 0
+        stallLogged = false
+        lock.unlock()
+        LabLog.write("renderer stream \(Int(fps)) fps, pacing \(smoothest ? "smoothest" : "lowest latency")")
+    }
+
+    var streamFps: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return streamFpsValue
+    }
+
+    func clearPending() {
+        pending.clear()
+    }
+
+    /// Called from the view's CADisplayLink on each refresh: hands the frame
+    /// the pacing rule picks to the layer, then counts the refresh.
+    func displayTick(_ link: CADisplayLink) {
+        if paced {
+            lock.lock()
+            let layer = targetLayer
+            let fps = streamFpsValue
+            let smoothest = self.smoothest
+            lock.unlock()
+            let displayHz = 1 / max(link.targetTimestamp - link.timestamp, 0.001)
+            if let layer, let frame = pending.take(smoothest: smoothest, streamFps: fps, displayHz: displayHz) {
+                if layer.status == .failed {
+                    layer.flush()
+                    LabLog.write("display layer failed, flushed")
+                }
+                layer.enqueue(frame.sample)
+                let submittedAt = CACurrentMediaTime()
+                lock.lock()
+                submitSum += submittedAt - frame.readyAt
+                submitCount += 1
+                enqueuedAt = submittedAt
+                shownCount += 1
+                shownFrames += 1
+                lock.unlock()
+            }
+        }
+        recordDisplayTick(link.targetTimestamp)
+    }
+
+    /// Counts each enqueued frame once; a refresh without a new frame for
+    /// longer than the pacing rule's stall is logged once per stall.
+    private func recordDisplayTick(_ targetTimestamp: CFTimeInterval) {
         lock.lock()
         defer { lock.unlock() }
         guard enqueuedAt > 0 else {
-            repeatTicks += 1
-            if repeatTicks == 3 {
-                LabLog.write("display stall: 3 vsyncs without a new frame")
+            let gapMs = lastNewFrameAt > 0 ? (targetTimestamp - lastNewFrameAt) * 1000 : 0
+            if !stallLogged, pw_is_stall(gapMs, streamFpsValue) == 1 {
+                stallLogged = true
+                stallCount += 1
+                LabLog.write(String(format: "display stall: no new frame for %.0f ms at %.0f fps", gapMs, streamFpsValue))
             }
             return
         }
-        repeatTicks = 0
+        // A refresh the main thread missed shows as a long gap between frames.
+        let gapMs = lastNewFrameAt > 0 ? (enqueuedAt - lastNewFrameAt) * 1000 : 0
+        if !stallLogged, pw_is_stall(gapMs, streamFpsValue) == 1 {
+            stallCount += 1
+        }
+        lastNewFrameAt = enqueuedAt
+        stallLogged = false
         let wait = targetTimestamp - enqueuedAt
         if caMetalSink == nil, wait >= 0, wait < 0.1 {
             presentSum += wait
@@ -224,7 +307,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         return result
     }
     private var lastFrameEntry: CFAbsoluteTime = 0
-    private var repeatTicks = 0
+    private var stallCount = 0
 
     /// Reads the capture timestamp encoded in the frame itself, so latency is
     /// measured from decoded pixels and does not depend on clock sync.
@@ -296,7 +379,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         let firstTime = bufferKinds.insert(kind).inserted
         // Over 2 s is the pause between two sessions, not a stall.
-        if gapMs > 25, gapMs < 2000 {
+        if pw_is_stall(gapMs, streamFpsValue) == 1, gapMs < 2000 {
             gapCount += 1
             gapMax = max(gapMax, gapMs)
         }
@@ -321,7 +404,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         latencyMs = decodedLatency ?? (plausibleTimestamp ? timeStampLatency : 0)
         frameCount += 1
-        shownFrames += 1
+        // Paced, a frame counts as shown when a refresh hands it to the layer.
+        if !(paced && targetLayer != nil) { shownFrames += 1 }
         lastFrameAt = CFAbsoluteTimeGetCurrent()
         let now = lastFrameAt
         if now - windowStart >= 1.0 {
@@ -391,6 +475,20 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                         key: kCMSampleAttachmentKey_DisplayImmediately,
                         value: kCFBooleanTrue,
                         attachmentMode: kCMAttachmentMode_ShouldPropagate)
+
+        if paced {
+            pending.push((sampleBuffer, entryTime), at: entryTime)
+            if now - lastLog > 5 {
+                lastLog = now
+                lock.lock()
+                let stalls = stallCount
+                stallCount = 0
+                lock.unlock()
+                LabLog.write(String(format: "render fps %.1f  dropped %d  paced: lost %d, stalls %d",
+                                    frameFps, droppedNow, pending.snapshotLost(), stalls))
+            }
+            return
+        }
 
         lock.lock()
         let layer = targetLayer

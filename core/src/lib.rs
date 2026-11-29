@@ -11,6 +11,7 @@ pub mod journal;
 pub mod library;
 pub mod menu;
 pub mod nal;
+pub mod pacing;
 pub mod pc;
 pub mod route;
 pub mod sdp;

@@ -67,6 +67,14 @@ void pw_keepalive(void);
 
 char *pw_xbox_channels(void);
 int32_t pw_is_h264_baseline(const char *profile_level_id);
+uint32_t pw_xbox_fps(void);
+uint32_t pw_pacing_queue_limit(void);
+int32_t pw_frame_pacing(void);
+int32_t pw_set_frame_pacing(int32_t smoothest);
+/// Writes how many old frames to drop; returns 1 when the next frame is shown.
+int32_t pw_pacing_tick(uint32_t queued, int32_t smoothest, double stream_fps, double display_hz, double waited_ms,
+                       uint32_t *drop);
+int32_t pw_is_stall(double gap_ms, double stream_fps);
 char *pw_munge_offer(const char *sdp, uint32_t bitrate, int capture);
 char *pw_handshake(uint32_t width, uint32_t height);
 int32_t pw_is_handshake_ack(const char *json);
