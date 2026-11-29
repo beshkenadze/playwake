@@ -209,9 +209,7 @@ struct SessionView: View {
                 Spacer()
 
                 Picker("Resolution", selection: $controller.height) {
-                    Text("720p").tag(UInt32(720))
-                    Text("1080p").tag(UInt32(1080))
-                    Text("1440p").tag(UInt32(1440))
+                    ForEach(PlaywakeCore.choices.xboxHeights, id: \.self) { Text("\($0)p").tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 220)
@@ -219,13 +217,7 @@ struct SessionView: View {
                 Picker("Smoothing", selection: Binding(
                     get: { controller.playoutMs },
                     set: { controller.setPlayoutMs($0) })) {
-                    Text("Off").tag(0)
-                    Text("5 ms").tag(5)
-                    Text("10 ms").tag(10)
-                    Text("20 ms").tag(20)
-                    Text("50 ms").tag(50)
-                    Text("100 ms").tag(100)
-                    Text("150 ms").tag(150)
+                    ForEach(PlaywakeCore.choices.jitterMs, id: \.value) { Text($0.label).tag($0.value) }
                 }
                 .pickerStyle(.menu)
                 .frame(width: 130)

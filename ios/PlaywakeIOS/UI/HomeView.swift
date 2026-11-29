@@ -465,10 +465,6 @@ struct SettingsView: View {
     @State private var confirmSignOut = false
     @AppStorage(VirtualPad.Mode.key) private var virtualPad = VirtualPad.Mode.auto
     @AppStorage(VirtualPad.Style.key) private var virtualPadStyle = VirtualPad.Style.custom
-    @AppStorage(PcStream.heightKey) private var pcHeight = 0
-    @AppStorage(PcStream.fpsKey) private var pcFps = 0
-    @AppStorage(PcStream.bitrateKey) private var pcBitrate = 0
-    @AppStorage(PcStream.hdrOffKey) private var pcHdrOff = false
     @State private var editingPad = false
 
     private var version: String {
@@ -539,19 +535,21 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Resolution") {
                     Picker("Resolution", selection: $controller.height) {
-                        Text("720p").tag(UInt32(720))
-                        Text("1080p").tag(UInt32(1080))
-                        Text("1440p").tag(UInt32(1440))
+                        ForEach(Self.choices.xboxHeights, id: \.self) { Text("\($0)p").tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
                 }
                 .padRow("resolution")
+                Stepper(onIncrement: { controller.stepXboxBitrate(1) }, onDecrement: { controller.stepXboxBitrate(-1) }) {
+                    LabeledContent("Bitrate", value: "\(controller.prefs.bitrateMbps) Mbps")
+                }
+                .accessibilityIdentifier("xboxBitrate")
+                .padRow("xboxBitrate")
                 Picker("Smoothing", selection: Binding(get: { controller.playoutMs },
                                                        set: { controller.setPlayoutMs($0) })) {
-                    Text("Off").tag(0)
-                    ForEach(Self.smoothing.dropFirst(), id: \.self) { Text("\($0) ms").tag($0) }
+                    ForEach(Self.choices.jitterMs, id: \.value) { Text($0.label).tag($0.value) }
                 }
                 .padRow("smoothing")
                 Toggle("Sync audio to video", isOn: Binding(get: { controller.audioVideoSync },
@@ -580,27 +578,17 @@ struct SettingsView: View {
             } header: {
                 Text("Xbox")
             } footer: {
-                Text("Remote Play and Cloud at 60 fps; the Xbox takes only these sizes and picks the final one itself. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts. Sync audio to video makes the sound wait for the picture; off, it plays as soon as it arrives.")
+                Text("Remote Play and Cloud at 60 fps; the Xbox takes only these sizes and picks the final one itself. The bitrate caps Remote Play; Cloud picks its own. Smoothing absorbs Wi-Fi jitter: 10 ms costs almost nothing, higher values add delay. A new value applies the next time Playwake starts. Sync audio to video makes the sound wait for the picture; off, it plays as soon as it arrives.")
             }
             Section {
-                LabeledContent("Resolution") {
-                    Picker("Resolution", selection: $pcHeight) {
-                        Text("Auto").tag(0)
-                        Text("720p").tag(720)
-                        Text("1080p").tag(1080)
-                        Text("1440p").tag(1440)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier("pcResolution")
+                Picker("Resolution", selection: controller.preference(\.pcStreamHeight, "pc_stream_height")) {
+                    ForEach([0] + Self.choices.pcHeights, id: \.self) { Text($0 == 0 ? "Auto" : "\($0)p").tag($0) }
                 }
+                .accessibilityIdentifier("pcResolution")
                 .padRow("pcResolution")
                 LabeledContent("Frame rate") {
-                    Picker("Frame rate", selection: $pcFps) {
-                        Text("Auto").tag(0)
-                        Text("60").tag(60)
-                        Text("120").tag(120)
+                    Picker("Frame rate", selection: controller.preference(\.pcFps, "pc_fps")) {
+                        ForEach(Self.choices.pcFps, id: \.self) { Text($0 == 0 ? "Auto" : "\($0)").tag($0) }
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -608,16 +596,16 @@ struct SettingsView: View {
                     .accessibilityIdentifier("pcFrameRate")
                 }
                 .padRow("pcFrameRate")
-                Picker("Bitrate", selection: $pcBitrate) {
-                    Text("Auto").tag(0)
-                    ForEach(PcStream.bitrates, id: \.self) { Text("\($0) Mbps").tag($0) }
+                Stepper(onIncrement: { controller.stepPcBitrate(1) }, onDecrement: { controller.stepPcBitrate(-1) }) {
+                    LabeledContent("Bitrate", value: controller.prefs.pcBitrateMbps == 0
+                                   ? "Auto" : "\(controller.prefs.pcBitrateMbps) Mbps")
                 }
                 .accessibilityIdentifier("pcBitrate")
                 .padRow("pcBitrate")
                 LabeledContent("HDR") {
-                    Picker("HDR", selection: $pcHdrOff) {
-                        Text("Auto").tag(false)
-                        Text("Off").tag(true)
+                    Picker("HDR", selection: controller.preference(\.pcHdr, "pc_hdr")) {
+                        Text("Auto").tag(true)
+                        Text("Off").tag(false)
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
@@ -629,7 +617,7 @@ struct SettingsView: View {
             } header: {
                 Text("PC")
             } footer: {
-                let panel = PcStream.panel(screen: PcStream.screen)
+                let panel = PcStream.panel(controller.prefs, screen: PcStream.screen)
                 Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : "") from a PC that encodes HEVC and HDR, as Vibeshine does; a PC with H.264 only gets H.264 in SDR, at most 4096 wide. Add or pair a PC on the PC tab.")
                     .accessibilityIdentifier("pcStreamMode")
             }
@@ -651,8 +639,7 @@ struct SettingsView: View {
         .padDialog("signOut", isPresented: $confirmSignOut, accept: { controller.signOut() }, guarded: true)
     }
 
-    private static let heights: [UInt32] = [720, 1080, 1440]
-    private static let smoothing = [0, 5, 10, 20, 50, 100, 150]
+    private static let choices = PlaywakeCore.choices
 
     /// The rows in order: a picker moves its value with Left and Right and
     /// on to the next one with A, a switch flips with A.
@@ -674,11 +661,14 @@ struct SettingsView: View {
                 }
             }
         }
-        rows.append(.init(id: "resolution", activate: { controller.height = padCycle(Self.heights, controller.height, 1, wraps: true) },
-                          adjust: { controller.height = padCycle(Self.heights, controller.height, $0) }))
+        let heights = Self.choices.xboxHeights, smoothing = Self.choices.jitterMs.map(\.value)
+        rows.append(.init(id: "resolution", activate: { controller.height = padCycle(heights, controller.height, 1, wraps: true) },
+                          adjust: { controller.height = padCycle(heights, controller.height, $0) }))
+        rows.append(.init(id: "xboxBitrate", activate: { controller.stepXboxBitrate(1, wraps: true) },
+                          adjust: { controller.stepXboxBitrate($0) }))
         rows.append(.init(id: "smoothing",
-                          activate: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, 1, wraps: true)) },
-                          adjust: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, $0)) }))
+                          activate: { controller.setPlayoutMs(padCycle(smoothing, controller.playoutMs, 1, wraps: true)) },
+                          adjust: { controller.setPlayoutMs(padCycle(smoothing, controller.playoutMs, $0)) }))
         rows.append(.init(id: "audioVideoSync") { controller.setAudioVideoSync(!controller.audioVideoSync) })
         #if targetEnvironment(macCatalyst)
         rows.append(.init(id: "vsync") { controller.setVsync(!controller.vsyncOn) })
@@ -688,15 +678,16 @@ struct SettingsView: View {
         case .signedOut: rows.append(.init(id: "settingsSignIn") { controller.signIn() })
         case .restoring, .signingIn: break
         }
-        let pcHeights = [0, 720, 1080, 1440], pcRates = [0, 60, 120]
-        rows.append(.init(id: "pcResolution", activate: { pcHeight = padCycle(pcHeights, pcHeight, 1, wraps: true) },
-                          adjust: { pcHeight = padCycle(pcHeights, pcHeight, $0) }))
-        rows.append(.init(id: "pcFrameRate", activate: { pcFps = padCycle(pcRates, pcFps, 1, wraps: true) },
-                          adjust: { pcFps = padCycle(pcRates, pcFps, $0) }))
-        let pcBitrates = [0] + PcStream.bitrates
-        rows.append(.init(id: "pcBitrate", activate: { pcBitrate = padCycle(pcBitrates, pcBitrate, 1, wraps: true) },
-                          adjust: { pcBitrate = padCycle(pcBitrates, pcBitrate, $0) }))
-        rows.append(.init(id: "pcHdr") { pcHdrOff.toggle() })
+        let pcHeights = [0] + Self.choices.pcHeights, pcRates = Self.choices.pcFps
+        let pcHeight = controller.preference(\.pcStreamHeight, "pc_stream_height")
+        let pcFps = controller.preference(\.pcFps, "pc_fps"), pcHdr = controller.preference(\.pcHdr, "pc_hdr")
+        rows.append(.init(id: "pcResolution", activate: { pcHeight.wrappedValue = padCycle(pcHeights, pcHeight.wrappedValue, 1, wraps: true) },
+                          adjust: { pcHeight.wrappedValue = padCycle(pcHeights, pcHeight.wrappedValue, $0) }))
+        rows.append(.init(id: "pcFrameRate", activate: { pcFps.wrappedValue = padCycle(pcRates, pcFps.wrappedValue, 1, wraps: true) },
+                          adjust: { pcFps.wrappedValue = padCycle(pcRates, pcFps.wrappedValue, $0) }))
+        rows.append(.init(id: "pcBitrate", activate: { controller.stepPcBitrate(1, wraps: true) },
+                          adjust: { controller.stepPcBitrate($0) }))
+        rows.append(.init(id: "pcHdr") { pcHdr.wrappedValue.toggle() })
         return PadNavigator.Page(groups: [PadNavigator.Group(items: rows)])
     }
 }

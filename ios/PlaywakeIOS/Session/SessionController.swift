@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 struct DeviceCode {
@@ -91,11 +92,23 @@ final class SessionController: ObservableObject {
     @Published private(set) var overlay = StatsOverlay()
     @Published var target: Target = .home
     @Published var section: Section = .consoles
-    @Published var height: UInt32 = 720 {
-        didSet { UserDefaults.standard.set(Int(height), forKey: "streamHeight") }
+    /// The preferences every client shares; `setPreference` changes them.
+    @Published private(set) var prefs: PlaywakeCore.Preferences
+    /// The Xbox stream's height; a `-streamHeight <height>` launch, as the
+    /// lab scripts start, overrides the saved one without saving it.
+    var height: UInt32 {
+        get { heightOverride ?? prefs.height }
+        set { setPreference("height", newValue) }
+    }
+    private let heightOverride = SessionController.launchHeight(UserDefaults.standard
+        .volatileDomain(forName: UserDefaults.argumentDomain))
+
+    nonisolated static func launchHeight(_ arguments: [String: Any]) -> UInt32? {
+        (arguments["streamHeight"] as? String).flatMap(UInt32.init)
+            .flatMap { PlaywakeCore.choices.xboxHeights.contains($0) ? $0 : nil }
     }
     @Published var statsMode: StatsMode {
-        didSet { if !fixture { UserDefaults.standard.set(statsMode.rawValue, forKey: StatsMode.key) } }
+        didSet { if !fixture, statsMode != prefs.stats { setPreference("stats", statsMode.rawValue) } }
     }
     @Published private(set) var streamTitle = ""
     /// The stream is from a PC: taps and the pointer over the video go to it.
@@ -106,7 +119,8 @@ final class SessionController: ObservableObject {
     /// The on-screen pad's editor is over the open menu.
     @Published var editingPad = false
     @Published var menuSelection = 0
-    @Published var playoutMs: Int
+    /// Smoothing, the core's jitter buffer: Xbox video waits this long for late packets.
+    var playoutMs: Int { prefs.jitterMs }
     @Published var vsyncOn: Bool
     /// The core's preference; a change applies to the next stream.
     @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
@@ -135,14 +149,11 @@ final class SessionController: ObservableObject {
 
     init() {
         let defaults = UserDefaults.standard
-        playoutMs = WebRTCTrials.storedPlayoutMs
-        statsMode = StatsMode.stored(defaults)
+        let prefs = PlaywakeCore.shared.preferences
+        self.prefs = prefs
+        statsMode = prefs.stats
         vsyncOn = defaults.object(forKey: "vsyncOn") == nil
             ? true : defaults.bool(forKey: "vsyncOn")
-        let requested = defaults.integer(forKey: "streamHeight")
-        if [720, 1080, 1440].contains(requested) {
-            height = UInt32(requested)
-        }
         core.onEvent = { [weak self] event in
             self?.handle(event)
         }
@@ -271,9 +282,12 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
-        renderer.setStreamFps(Double(PcStream.panel(screen: screen).fps))
+        renderer.setStreamFps(Double(PcStream.panel(prefs, screen: screen).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, options: PcStream.options(screen: screen), endOther: endOther) { stop(); return }
+        if !player.start(game: game.id, options: PcStream.options(prefs, screen: screen), endOther: endOther) {
+            stop()
+            return
+        }
         pcStatsTask = Task { [weak self] in
             var logged = pw_stream_stats()
             var ticks = 0
@@ -329,12 +343,52 @@ final class SessionController: ObservableObject {
     /// the app is relaunched; stop the stream so the change is not mistaken
     /// for a live tweak.
     func setPlayoutMs(_ value: Int) {
-        playoutMs = value
-        UserDefaults.standard.set(value, forKey: "playoutMs")
+        guard setPreference("jitter_ms", value) else {
+            status = "Smoothing could not be saved"
+            return
+        }
         if streaming {
             stop()
-            status = "Smoothing \(value) ms saved — relaunch Playwake to apply"
+            status = "Smoothing \(playoutMs) ms saved — relaunch Playwake to apply"
         }
+    }
+
+    /// Saves a preference by the core's JSON key; the core keeps it within
+    /// what the settings offer, and a new value applies to the next stream.
+    @discardableResult
+    func setPreference(_ key: String, _ value: Any) -> Bool {
+        // Settings a failed first move left in UserDefaults go first; if they
+        // still cannot move, this one's old copy goes, so a later move cannot
+        // put it over the new value.
+        let takesOld = !fixture && StateDirectory.current.migratesDocuments
+        let moved = takesOld && OldSettings.move()
+        let saved = core.updatePreferences([key: value])
+        if saved, takesOld, !moved { OldSettings.forget(key) }
+        if !saved { LabLog.write("settings: \(key) not saved") }
+        prefs = core.preferences
+        return saved
+    }
+
+    /// A binding to the preference at `path`, saved under the core's `key`.
+    func preference<Value>(_ path: KeyPath<PlaywakeCore.Preferences, Value>, _ key: String) -> Binding<Value> {
+        Binding(get: { self.prefs[keyPath: path] }, set: { self.setPreference(key, $0) })
+    }
+
+    /// The Xbox bitrate `steps` steps up or down; `wraps` goes from the
+    /// highest to the lowest.
+    func stepXboxBitrate(_ steps: Int, wraps: Bool = false) {
+        let current = prefs.bitrateMbps
+        var next = PlaywakeCore.nextXboxBitrate(current, steps: steps)
+        if wraps, next == current { next = PlaywakeCore.nextXboxBitrate(current, steps: -Int(UInt16.max)) }
+        setPreference("bitrate_mbps", next)
+    }
+
+    /// The PC bitrate `steps` steps up or down, Auto below the lowest.
+    func stepPcBitrate(_ steps: Int, wraps: Bool = false) {
+        let current = prefs.pcBitrateMbps
+        var next = PlaywakeCore.nextPcBitrate(current, steps: steps)
+        if wraps, next == current { next = 0 }
+        setPreference("pc_bitrate", next)
     }
 
     /// Applies live: CAMetalLayer.displaySyncEnabled can change mid-stream.
@@ -555,8 +609,8 @@ final class SessionController: ObservableObject {
             cloud = games
         case .status(let message):
             status = message
-        case .ready(let stun, _, let session):
-            startMedia(stun: stun.first, session: session)
+        case .ready(let stun, _, let session, let bitrateKbps):
+            startMedia(stun: stun.first, session: session, bitrateKbps: bitrateKbps)
         case .done:
             device = nil
             if account == .signingIn {
@@ -609,7 +663,7 @@ final class SessionController: ObservableObject {
         }
     }
 
-    private func startMedia(stun: String?, session: UInt64) {
+    private func startMedia(stun: String?, session: UInt64, bitrateKbps: UInt32) {
         guard streaming else { return }
         renderer.setStreamFps(Double(pw_xbox_fps()))
         let rtc = XboxRTC(renderer: renderer)
@@ -643,17 +697,9 @@ final class SessionController: ObservableObject {
         }
         self.rtc = rtc
         Gamepad.shared.start()
-        let dimensions = resolution(height)
-        rtc.start(.init(stun: stun, session: session, bitrateKbps: 20_000,
-                        width: dimensions.0, height: dimensions.1))
-    }
-
-    private func resolution(_ height: UInt32) -> (UInt32, UInt32) {
-        switch height {
-        case 1080: return (1920, 1080)
-        case 1440: return (2560, 1440)
-        default: return (1280, 720)
-        }
+        let dimensions = PlaywakeCore.xboxDimensions(height: height)
+        rtc.start(.init(stun: stun, session: session, bitrateKbps: bitrateKbps,
+                        width: dimensions.width, height: dimensions.height))
     }
 
     #if DEBUG
@@ -771,16 +817,11 @@ struct StatsOverlay: Equatable {
 }
 
 /// How much of the statistics a stream shows.
-enum StatsMode: String, CaseIterable {
+enum StatsMode: String, CaseIterable, Decodable {
     case off, compact, detailed
 
+    /// A fixture's mode, given as `-statsMode <mode>`.
     static let key = "statsMode"
-
-    /// The mode saved; the earlier on/off switch reads as detailed.
-    static func stored(_ defaults: UserDefaults = .standard) -> StatsMode {
-        defaults.string(forKey: key).flatMap(StatsMode.init(rawValue:))
-            ?? (defaults.bool(forKey: "showStats") ? .detailed : .off)
-    }
 
     /// The next mode the stream menu's Statistics row steps to.
     var next: StatsMode {

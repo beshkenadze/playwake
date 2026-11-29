@@ -53,10 +53,12 @@ final class PadNavigationUITests: XCTestCase {
         attachScreenshot("pad-settings")
     }
 
-    /// A on Sign out, two rows above the PC's, asks; B answers with Cancel.
+    /// A on Sign out, above the PC's four rows (resolution, frame rate,
+    /// bitrate, HDR), asks; B answers with Cancel.
     @MainActor
     func testBCancelsTheSignOutQuestion() {
-        let app = launch("settings", script: Array(repeating: "down", count: 14).joined(separator: ",") + ",up,up,accept,pause,back")
+        let app = launch("settings", script: Array(repeating: "down", count: 16).joined(separator: ",")
+                         + ",up,up,up,up,accept,pause,back")
         let confirm = app.buttons["Sign out"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 30), "A did not ask about signing out")
         XCTAssertTrue(waitFor("exists == false", confirm, timeout: 10), "B did not close the question")

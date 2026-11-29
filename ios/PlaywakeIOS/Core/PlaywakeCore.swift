@@ -81,7 +81,8 @@ enum CoreEvent {
     case consoles([XboxConsole])
     case cloud(games: [CloudGame], cached: Bool)
     case status(String)
-    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64)
+    /// `bitrateKbps`: what the offer asks for, 0 for nothing (a cloud stream).
+    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64, bitrateKbps: UInt32)
     case done
     case pcs(computers: [PcComputer], games: [PcGame])
     case pcPin(pin: String, name: String)
@@ -141,6 +142,7 @@ final class PlaywakeCore {
             NSLog("playwake-core: pw_init failed")
             return
         }
+        // A `-stateDir` run must not take the state of older builds.
         guard state.migratesDocuments else { return }
         let kept = pw_migrate_state(StateDirectory.documents.path)
         if kept < 0 {
@@ -148,6 +150,93 @@ final class PlaywakeCore {
         } else if kept > 0 {
             NSLog("playwake-core: %d state file(s) in Documents could not be read and stayed there", kept)
         }
+        // Before anything reads the preferences: the settings and WebRTC's trials.
+        if !OldSettings.move() {
+            NSLog("playwake-core: the settings in UserDefaults could not be moved to the core")
+        }
+    }
+
+    // MARK: - Preferences
+
+    /// The preferences every client shares, kept by the core within what the
+    /// settings offer. Only the fields this app shows.
+    struct Preferences: Decodable, Equatable {
+        /// The Xbox stream's height and bitrate in Mbit/s.
+        var height: UInt32
+        var bitrateMbps: UInt32
+        /// Smoothing: how long Xbox video waits for late packets.
+        var jitterMs: Int
+        var stats: StatsMode
+        /// The PC stream's height, frame rate and bitrate in Mbit/s, each 0 for Auto.
+        var pcStreamHeight: UInt32
+        var pcFps: UInt32
+        var pcBitrateMbps: UInt32
+        var pcHdr: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case height, stats
+            case bitrateMbps = "bitrate_mbps", jitterMs = "jitter_ms", pcStreamHeight = "pc_stream_height"
+            case pcFps = "pc_fps", pcBitrateMbps = "pc_bitrate", pcHdr = "pc_hdr"
+        }
+    }
+
+    var preferences: Preferences {
+        guard let raw = pw_preferences() else { preconditionFailure("core preferences") }
+        defer { pw_free_string(raw) }
+        guard let prefs = try? JSONDecoder().decode(Preferences.self, from: Data(String(cString: raw).utf8)) else {
+            preconditionFailure("core preferences: \(String(cString: raw))")
+        }
+        return prefs
+    }
+
+    /// Saves the fields `patch` names, by the core's JSON keys; the core keeps
+    /// them within what the settings offer. False when it could not save.
+    @discardableResult
+    func updatePreferences(_ patch: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: patch),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return pw_update_preferences(text) == 0
+    }
+
+    /// What the settings offer, from the core.
+    struct Choices: Decodable {
+        struct Labeled: Decodable, Hashable {
+            var value: Int
+            var label: String
+        }
+        var jitterMs: [Labeled]
+        var xboxHeights: [UInt32]
+        var pcHeights: [UInt32]
+        var pcFps: [UInt32]
+
+        enum CodingKeys: String, CodingKey {
+            case jitterMs = "jitter_ms", xboxHeights = "xbox_heights", pcHeights = "pc_heights", pcFps = "pc_fps"
+        }
+    }
+
+    static let choices: Choices = {
+        guard let raw = pw_settings_choices() else { preconditionFailure("core settings choices") }
+        defer { pw_free_string(raw) }
+        guard let choices = try? JSONDecoder().decode(Choices.self, from: Data(String(cString: raw).utf8)) else {
+            preconditionFailure("core settings choices: \(String(cString: raw))")
+        }
+        return choices
+    }()
+
+    static func nextXboxBitrate(_ current: UInt32, steps: Int) -> UInt32 {
+        pw_next_xbox_bitrate(current, Int32(steps))
+    }
+
+    /// 0 is Auto.
+    static func nextPcBitrate(_ current: UInt32, steps: Int) -> UInt32 {
+        pw_next_pc_bitrate(current, Int32(steps))
+    }
+
+    /// The width and height of the Xbox stream `height` pixels high.
+    static func xboxDimensions(height: UInt32) -> (width: UInt32, height: UInt32) {
+        var width: UInt32 = 0, tall: UInt32 = 0
+        pw_xbox_dimensions(height, &width, &tall)
+        return (width, tall)
     }
 
     // MARK: - Account
@@ -385,7 +474,8 @@ final class PlaywakeCore {
             event = .ready(
                 stun: object["iceServers"] as? [String] ?? [],
                 heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0,
-                session: (object["session"] as? NSNumber)?.uint64Value ?? 0)
+                session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
+                bitrateKbps: (object["bitrateKbps"] as? NSNumber)?.uint32Value ?? 0)
         case "done":
             event = .done
         case "pcs":

@@ -61,17 +61,30 @@ final class NoAccountUITests: XCTestCase {
         openPcs.tap()
         app.tabBars.buttons["Settings"].tap()
 
-        let resolution = app.segmentedControls["pcResolution"]
+        let resolution = app.buttons["pcResolution"]
         for _ in 0..<5 where !resolution.isHittable { app.swipeUp() }
         XCTAssertTrue(resolution.isHittable, "Settings has no PC resolution")
         XCTAssertTrue(app.segmentedControls["pcFrameRate"].buttons["Auto"].exists)
         let mode = app.staticTexts["pcStreamMode"]
-        resolution.buttons["Auto"].tap()
+        func choose(_ height: String) {
+            resolution.tap()
+            // The menu's item, not a segment of the rows below of the same name.
+            let segments = Set(app.segmentedControls.buttons.matching(identifier: height).allElementsBoundByIndex
+                .map { NSCoder.string(for: $0.frame) })
+            let options = app.buttons.matching(identifier: height)
+            XCTAssertTrue(options.firstMatch.waitForExistence(timeout: 5), "the PC resolution menu has no \(height)")
+            let option = options.allElementsBoundByIndex.first { !segments.contains(NSCoder.string(for: $0.frame)) }
+            XCTAssertNotNil(option, "the PC resolution menu has no \(height)")
+            option?.tap()
+            // A list makes rows as they scroll in; the footer may be below.
+            for _ in 0..<5 where !mode.exists { app.swipeUp() }
+        }
+        choose("Auto")
         XCTAssertTrue(mode.label.contains("Now 2624×1206 at"), mode.label)
-        resolution.buttons["720p"].tap()
+        choose("720p")
         XCTAssertTrue(mode.label.contains("Now 1568×720 at"), mode.label)
         attachScreenshot("pc-stream-settings")
-        resolution.buttons["Auto"].tap()
+        choose("Auto")
     }
 
     /// A saved sign-in that cannot be read, with a paired PC: home at once,

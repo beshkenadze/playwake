@@ -7,31 +7,25 @@ import Testing
 struct PcStreamTests {
     private let iphone15Pro = PcStream.Screen(width: 1179, height: 2556, fps: 120, hdr: true)
 
-    private func defaults(_ name: String) throws -> UserDefaults {
-        let defaults = try #require(UserDefaults(suiteName: "PcStreamTests.\(name)"))
-        defaults.removePersistentDomain(forName: "PcStreamTests.\(name)")
-        return defaults
-    }
+    private let auto = PlaywakeCore.Preferences(height: 1080, bitrateMbps: 20, jitterMs: 10, stats: .off,
+                                                pcStreamHeight: 0, pcFps: 0, pcBitrateMbps: 0, pcHdr: true)
 
     @Test func autoIsTheDefaultAndTakesTheScreensSizeRateAndHdrInHevc() throws {
-        let panel = PcStream.panel(try defaults("auto"), screen: iphone15Pro, hevc: true)
+        let panel = PcStream.panel(auto, screen: iphone15Pro, hevc: true)
         #expect([panel.width, panel.height, panel.fps, panel.bitrate_kbps] == [2552, 1178, 120, 45_000])
         #expect(panel.hevc && panel.hdr)
     }
 
     @Test func aSetHeightRateBitrateAndHdrOffReachTheCore() throws {
-        let defaults = try defaults("set")
-        defaults.set(720, forKey: PcStream.heightKey)
-        defaults.set(60, forKey: PcStream.fpsKey)
-        defaults.set(30, forKey: PcStream.bitrateKey)
-        defaults.set(true, forKey: PcStream.hdrOffKey)
-        let panel = PcStream.panel(defaults, screen: iphone15Pro, hevc: true)
+        var set = auto
+        (set.pcStreamHeight, set.pcFps, set.pcBitrateMbps, set.pcHdr) = (720, 60, 30, false)
+        let panel = PcStream.panel(set, screen: iphone15Pro, hevc: true)
         #expect([panel.width, panel.height, panel.fps, panel.bitrate_kbps] == [1560, 720, 60, 30_000])
         #expect(panel.hevc && !panel.hdr)
     }
 
     @Test func withoutHevcTheStreamIsH264InSdr() throws {
-        let panel = PcStream.panel(try defaults("h264"), screen: iphone15Pro, hevc: false)
+        let panel = PcStream.panel(auto, screen: iphone15Pro, hevc: false)
         #expect(!panel.hevc && !panel.hdr)
     }
 
