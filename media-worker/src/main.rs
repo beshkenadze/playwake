@@ -173,9 +173,14 @@ fn selftest() -> i32 {
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), String> {
     gst::init().map_err(|e| format!("GStreamer init: {e}"))?;
-    if let Some(rescan) = registry::rescan_broken(&registry::plugin_dirs()) {
-        // Keeps the fresh entries in the registry file for the next worker.
+    // The update reads the registry file before it scans, which would bring the
+    // broken entries back: the worker's own file goes first. The scan then finds
+    // the removed plugins as new and writes a fresh file for the next worker.
+    let rescan = registry::rescan_broken(&registry::plugin_dirs(), || {
+        if let Some(path) = registry::own_registry() { let _ = std::fs::remove_file(path); }
         let _ = gst::Registry::update();
+    });
+    if let Some(rescan) = rescan {
         protocol::event("gst-registry-rescan",
             serde_json::json!({ "plugins": rescan.plugins, "stillBroken": rescan.still_broken }));
     }

@@ -75,8 +75,8 @@ fn runtime_env(root: &std::path::Path, plugin_path: Option<std::ffi::OsString>, 
 /// named after the runtime's files. GStreamer keeps a plugin that once failed
 /// to load out of its registry until the plugin's file changes; in the shared
 /// registry another process with another environment (no runtime libraries)
-/// could break the worker's plugins that way. Registries of earlier runtimes
-/// are removed.
+/// could break the worker's plugins that way. Registries of other runtimes
+/// beyond the newest few are removed.
 fn registry(state: &std::path::Path, runtime: Option<&std::path::Path>) -> PathBuf {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::hash::DefaultHasher::new();
@@ -93,14 +93,20 @@ fn registry(state: &std::path::Path, runtime: Option<&std::path::Path>) -> PathB
     }
     let dir = state.join("gstreamer");
     let name = format!("registry-{:016x}.bin", hasher.finish());
-    for entry in fs::read_dir(&dir).into_iter().flatten().flatten() {
-        let other = entry.file_name();
-        if other != name.as_str() && other.to_string_lossy().starts_with("registry-") {
-            let _ = fs::remove_file(entry.path());
-        }
+    // Another install on this device may use another runtime: keep a few.
+    let mut others: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|entry| {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        other != name && other.len() == name.len() && other.starts_with("registry-") && other.ends_with(".bin")
+    }).filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path()))).collect();
+    others.sort();
+    for (_, path) in others.iter().rev().skip(KEPT_REGISTRIES) {
+        let _ = fs::remove_file(path);
     }
     dir.join(name)
 }
+
+/// Registries of other runtimes kept next to the current one.
+const KEPT_REGISTRIES: usize = 3;
 
 fn apply_runtime_env(cmd: &mut Command) -> Result<()> {
     let runtime = env::var_os("ALLY_GST_RUNTIME").map(PathBuf::from);
@@ -897,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn the_worker_registry_follows_the_runtime_and_drops_old_ones() {
+    fn the_worker_registry_follows_the_runtime_and_keeps_a_few_others() {
         let state = tempfile::tempdir().unwrap();
         let runtime = tempfile::tempdir().unwrap();
         fs::create_dir(runtime.path().join("gstreamer-1.0")).unwrap();
@@ -911,8 +917,20 @@ mod tests {
         fs::write(runtime.path().join("libgstcodecs-1.0.so.0"), b"two").unwrap();
         let second = registry(state.path(), Some(runtime.path()));
         assert_ne!(second, first);
-        assert!(!first.exists());
+        assert!(first.exists(), "another install's registry stays");
         assert_ne!(registry(state.path(), None), second);
+        // Only the newest few others stay; a cache GStreamer is writing is not a registry.
+        let dir = first.parent().unwrap();
+        for index in 0..5 {
+            fs::write(dir.join(format!("registry-{index:016x}.bin")), b"old").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::write(dir.join(format!("{}.tmpABCDEF", second.file_name().unwrap().to_string_lossy())), b"").unwrap();
+        registry(state.path(), Some(runtime.path()));
+        let left: Vec<_> = fs::read_dir(dir).unwrap().flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left.iter().filter(|name| name.ends_with(".bin")).count(), KEPT_REGISTRIES);
+        assert!(left.iter().any(|name| name.contains(".tmp")));
     }
 
     #[test]

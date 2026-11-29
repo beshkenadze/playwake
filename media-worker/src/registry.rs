@@ -24,19 +24,26 @@ fn names(plugins: &[gst::Plugin]) -> Vec<String> {
         .filter_map(|file| file.file_name().map(|name| name.to_string_lossy().into_owned())).collect()
 }
 
-/// Removes the broken entries of plugins in `dirs` and scans once more.
-pub fn rescan_broken(dirs: &[PathBuf]) -> Option<Rescan> {
+/// Removes the broken entries of plugins in `dirs` and has `scan` look again.
+pub fn rescan_broken(dirs: &[PathBuf], scan: impl FnOnce()) -> Option<Rescan> {
     let found = broken(dirs);
     if found.is_empty() { return None; }
     let registry = gst::Registry::get();
     for plugin in &found { registry.remove_plugin(plugin); }
-    for dir in dirs { registry.scan_path(dir); }
+    scan();
     Some(Rescan { plugins: names(&found), still_broken: names(&broken(dirs)) })
 }
 
-/// The plugin directories the worker was given: GST_PLUGIN_PATH.
+/// The registry file the app gave the worker, never GStreamer's shared default.
+pub fn own_registry() -> Option<PathBuf> {
+    ["GST_REGISTRY_1_0", "GST_REGISTRY"].into_iter().find_map(std::env::var_os).map(PathBuf::from)
+}
+
+/// The plugin directories the worker was given. GStreamer takes
+/// GST_PLUGIN_PATH_1_0 and GST_PLUGIN_PATH both.
 pub fn plugin_dirs() -> Vec<PathBuf> {
-    std::env::var_os("GST_PLUGIN_PATH").map(|paths| std::env::split_paths(&paths).collect()).unwrap_or_default()
+    ["GST_PLUGIN_PATH_1_0", "GST_PLUGIN_PATH"].into_iter().filter_map(std::env::var_os)
+        .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()).collect()
 }
 
 #[cfg(test)]
@@ -52,13 +59,13 @@ mod tests {
         gst::Registry::get().scan_path(dir.path());
         let before = broken(&dirs);
         assert_eq!(before.len(), 1);
-        let rescan = rescan_broken(&dirs).unwrap();
+        let rescan = rescan_broken(&dirs, || { gst::Registry::get().scan_path(dir.path()); }).unwrap();
         assert_eq!(rescan.plugins, ["libgstbroken.so"]);
         // The file is still not a library: a new scan, not the old entry, finds it broken again.
         let after = broken(&dirs);
         assert_eq!(after.len(), 1);
         assert_ne!(after[0], before[0]);
         assert_eq!(rescan.still_broken, rescan.plugins);
-        assert!(rescan_broken(&[std::env::temp_dir().join("no-such-plugins")]).is_none());
+        assert!(rescan_broken(&[std::env::temp_dir().join("no-such-plugins")], || {}).is_none());
     }
 }
