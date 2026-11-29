@@ -129,6 +129,12 @@ fn command(player: &mut Player, message: Value) -> Result<()> {
         .map_err(|_| "GStreamer worker stopped".to_string())
 }
 
+/// The console bitrates of the diagnostic runs: the benchmarks
+/// (`--probe-latency`, `--probe-transport`, `--probe-vulkan`) and the
+/// resolution probe (`--probe-resolutions`).
+const BENCHMARK_KBPS: u32 = 20_000;
+const PROBE_KBPS: u32 = 20_480;
+
 #[derive(Clone, Copy)]
 pub enum Run {
     Interactive(Preferences),
@@ -374,7 +380,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
     let vulkan = enable_lsfg || matches!(run, Run::Vulkan) || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
     let renderer = if vulkan { "vulkan" } else { "auto" };
     let is_cloud = matches!(&target, Target::Cloud(..));
-    let bitrate = (!is_cloud).then_some(if interactive { prefs.bitrate_mbps * 1000 } else if benchmark { 20000 } else { 20480 });
+    let bitrate = if interactive { prefs.xbox_bitrate_kbps(is_cloud) }
+        else { (!is_cloud).then_some(if benchmark { BENCHMARK_KBPS } else { PROBE_KBPS }) };
     let provider = if is_cloud { "cloud" } else { "remote_play" };
     journal::record("stream_requested", json!({"provider":provider,"bitrate_limit_kbps": bitrate, "width": requested_width, "height": requested_height,
         "jitter_ms": interactive.then_some(prefs.jitter_ms),

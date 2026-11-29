@@ -617,7 +617,7 @@ impl RemotePlay {
                 journal::record("resolution_selected", json!({"height": self.prefs.height}));
                 true
             }
-            Action::Bitrate => { self.prefs.bitrate_mbps = (self.prefs.bitrate_mbps as isize + 5 * direction).clamp(5,40) as u32; true }
+            Action::Bitrate => { self.prefs.bitrate_mbps = session_store::next_xbox_bitrate(self.prefs.bitrate_mbps, direction); true }
             Action::Jitter => { self.prefs.jitter_ms = session_store::next_jitter(self.prefs.jitter_ms, direction); true }
             Action::Upscale => { self.prefs.lanczos_upscale = !self.prefs.lanczos_upscale; true }
             Action::PcBitrate => { self.prefs.pc_bitrate_mbps = session_store::next_pc_bitrate(self.prefs.pc_bitrate_mbps, direction); true }

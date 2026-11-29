@@ -147,6 +147,12 @@ impl Preferences {
         if self.audio_video_sync { answer.to_string() } else { crate::sdp::separate_audio_stream(answer) }
     }
 
+    /// The bitrate an Xbox stream asks for: a console's at most the setting,
+    /// a cloud stream's none, as the cloud picks its own.
+    pub fn xbox_bitrate_kbps(self, cloud: bool) -> Option<u32> {
+        (!cloud).then_some(self.bitrate_mbps * 1000)
+    }
+
     pub fn lsfg_flow_scale(self) -> &'static str {
         if self.lsfg_flow_percent == 75 { "0.75" } else { "1.0" }
     }
@@ -173,7 +179,7 @@ pub fn load_preferences() -> Preferences {
 fn normalized(mut prefs: Preferences) -> Preferences {
     if let Some(old) = prefs.old_pc_bitrate_mbps.take() { prefs.pc_bitrate_mbps = if old == 20 { 0 } else { old }; }
     prefs.height = supported_stream_height(prefs.height);
-    prefs.bitrate_mbps = prefs.bitrate_mbps.clamp(5, 40);
+    prefs.bitrate_mbps = next_xbox_bitrate(prefs.bitrate_mbps, 0);
     prefs.pc_bitrate_mbps = next_pc_bitrate(prefs.pc_bitrate_mbps, 0);
     if !PC_STREAM_HEIGHTS.contains(&prefs.pc_stream_height) { prefs.pc_stream_height = 0; }
     prefs.volume = prefs.volume.min(100);
@@ -185,6 +191,18 @@ fn normalized(mut prefs: Preferences) -> Preferences {
 pub fn next_jitter(current: u32, direction: isize) -> u32 {
     let index = JITTER_CHOICES.iter().position(|choice| *choice == current).unwrap_or(3);
     JITTER_CHOICES[(index as isize + direction).clamp(0, JITTER_CHOICES.len() as isize - 1) as usize]
+}
+
+/// The Xbox bitrates the settings offer, in Mbit/s: from the lowest to the
+/// highest in steps.
+pub const XBOX_BITRATE_MIN: u32 = 5;
+pub const XBOX_BITRATE_MAX: u32 = 40;
+pub const XBOX_BITRATE_STEP: u32 = 5;
+
+/// The Xbox bitrate `steps` steps up or down, within what the settings offer.
+pub fn next_xbox_bitrate(current: u32, steps: isize) -> u32 {
+    (current as isize + XBOX_BITRATE_STEP as isize * steps)
+        .clamp(XBOX_BITRATE_MIN as isize, XBOX_BITRATE_MAX as isize) as u32
 }
 
 /// The PC bitrate `steps` steps of 5 Mbit/s up or down, within 5 to 150,
@@ -408,6 +426,22 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn the_xbox_bitrate_steps_within_what_the_settings_offer() {
+        assert_eq!(next_xbox_bitrate(20, 1), 25);
+        assert_eq!(next_xbox_bitrate(40, 1), 40);
+        assert_eq!(next_xbox_bitrate(5, -1), 5);
+        assert_eq!(next_xbox_bitrate(3, 0), 5);
+        assert_eq!(next_xbox_bitrate(90, 0), 40);
+    }
+
+    #[test]
+    fn a_cloud_stream_asks_for_no_bitrate() {
+        let prefs = Preferences { bitrate_mbps: 30, ..Preferences::default() };
+        assert_eq!(prefs.xbox_bitrate_kbps(false), Some(30_000));
+        assert_eq!(prefs.xbox_bitrate_kbps(true), None);
+    }
 
     #[test]
     fn audio_plays_on_its_own_unless_synchronized() {
