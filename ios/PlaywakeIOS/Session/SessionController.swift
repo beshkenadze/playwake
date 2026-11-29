@@ -146,6 +146,13 @@ final class SessionController: ObservableObject {
     private var addingPc = false
     private var opensSection = false
     private var streamStartedAt: CFAbsoluteTime = 0
+    /// A PC stream that broke off starts again by the core's rule: the tries
+    /// made, when the stream showed its first frame, and the waiting try.
+    private var retries: UInt32 = 0
+    private var videoAt: TimeInterval?
+    private var retryTask: Task<Void, Never>?
+    /// A try waits to start a broken PC stream again.
+    var retryWaits: Bool { retryTask != nil }
 
     init() {
         let defaults = UserDefaults.standard
@@ -274,10 +281,16 @@ final class SessionController: ObservableObject {
 
     /// `endOther`: the app the user agreed to end on the PC, for this start
     /// only; Reconnect never ends one.
-    func startPc(_ game: PcGame, endOther: UInt32 = 0) {
+    /// `retry`: the core's rule starts the stream again; the user's own start
+    /// gives it its tries anew.
+    func startPc(_ game: PcGame, endOther: UInt32 = 0, retry: Bool = false) {
+        if !retry { retries = 0 }
         beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…")
         let player = PcPlayer(renderer: renderer)
-        player.onFirstFrame = { [weak self] in self?.firstFrame = true }
+        player.onFirstFrame = { [weak self] in
+            self?.firstFrame = true
+            self?.videoAt = ProcessInfo.processInfo.systemUptime
+        }
         player.onMenu = { [weak self] events in self?.handleMenu(events) }
         pcPlayer = player
         let screen = PcStream.screen
@@ -324,6 +337,21 @@ final class SessionController: ObservableObject {
 
     func cancelReplace() {
         pcReplace = nil
+    }
+
+    /// The PC game to start again after its stream ended with `error`, by the
+    /// core's rule; nil for an Xbox stream or an end without an error.
+    nonisolated static func retried(after error: String?, target: StreamTarget?, hadVideo: Bool, retries: UInt32,
+                                    asks: Bool) -> PcGame? {
+        guard error != nil, case .pc(let game) = target,
+              pw_pc_tries_again(hadVideo, retries, asks) else { return nil }
+        return game
+    }
+
+    nonisolated static func retryStatus(_ attempt: UInt32) -> String {
+        guard let raw = pw_pc_retry_status(attempt) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
     }
 
     /// What to ask after a PC stream ended: whether to end the other app the
@@ -450,6 +478,9 @@ final class SessionController: ObservableObject {
     }
 
     func stop() {
+        // Leaving the stream leaves a waiting try too.
+        retryTask?.cancel()
+        retryTask = nil
         rtc?.stop()
         rtc = nil
         pcPlayer?.stop()
@@ -554,6 +585,9 @@ final class SessionController: ObservableObject {
     }
 
     private func beginStreaming(_ target: StreamTarget, title: String, status: String = "Starting the Xbox session…") {
+        // A stream the user starts while a try waits replaces the try.
+        retryTask?.cancel()
+        retryTask = nil
         lastTarget = target
         if case .pc = target { pcStream = true } else { pcStream = false }
         streamTitle = title
@@ -650,8 +684,29 @@ final class SessionController: ObservableObject {
             LabLog.write("pc: stream ended \(error ?? "")\(other.map { " (runs app \($0.app) \($0.name))" } ?? "")")
             // A stream that was replaced or stopped already is not this one.
             if session == pcPlayer?.session, streaming {
+                let hadVideo = firstFrame
+                if let at = videoAt, ProcessInfo.processInfo.systemUptime - at >= Double(pw_pc_retry_stable_ms()) / 1000 {
+                    retries = 0
+                }
+                videoAt = nil
                 stop()
-                pcReplace = Self.replaceAsked(after: lastTarget, other: other)
+                let asked = Self.replaceAsked(after: lastTarget, other: other)
+                if let game = Self.retried(after: error, target: lastTarget, hadVideo: hadVideo, retries: retries,
+                                           asks: asked != nil) {
+                    retries += 1
+                    LabLog.write("pc: try \(retries) after \(error ?? "")")
+                    pcStatus = Self.retryStatus(retries)
+                    retryTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(Int(pw_pc_retry_pause_ms())))
+                        guard !Task.isCancelled, let self else { return }
+                        self.retryTask = nil
+                        // Never ends another app: the user agreed to that once, for the first start.
+                        self.startPc(game, retry: true)
+                    }
+                    return
+                }
+                retries = 0
+                pcReplace = asked
                 pcStatus = pcReplace == nil ? error ?? "" : ""
             }
         case .pcError(let message):

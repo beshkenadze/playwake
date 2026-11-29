@@ -197,6 +197,13 @@ typedef struct {
 /// Moonlight's default for the size and rate, at most 100 Mbit/s; a set one
 /// is within 5 to 150. Null options: all Auto on an unknown screen.
 pw_panel pw_pc_panel(const pw_pc_options *options);
+/// Whether a PC stream that ended with an error starts again, the pause
+/// before each try and the play time that renews the tries, in ms, and what
+/// shows while try `attempt` waits (free with pw_free_string).
+bool pw_pc_tries_again(bool had_video, uint32_t retries, bool asks);
+uint64_t pw_pc_retry_pause_ms(void);
+uint64_t pw_pc_retry_stable_ms(void);
+char *pw_pc_retry_status(uint32_t attempt);
 /// Streams the app with this `id` (from `pcs`) in the mode `options` get
 /// from its PC (as `pw_pc_panel`, with what that PC encodes). `end_other`:
 /// the app the user agreed to end, from `pcEnded`'s `other`, or 0. Returns

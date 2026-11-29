@@ -24,7 +24,8 @@ struct AppView: View {
             #endif
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .background && controller.streaming {
+            // A try waiting to start a broken PC stream again goes too.
+            if phase == .background && (controller.streaming || controller.retryWaits) {
                 controller.stop()
             }
         }
