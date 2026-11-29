@@ -646,7 +646,14 @@ impl RemotePlay {
             Action::LsfgPreview => { self.start_preview(self.prefs, window); false }
             Action::Volume => { self.prefs.volume = (self.prefs.volume as isize + 10 * direction).clamp(0,100) as u32; true }
             Action::Mute => { self.prefs.mute = !self.prefs.mute; true }
-            Action::Compact => { self.prefs.compact_stats = !self.prefs.compact_stats; true }
+            Action::Compact => {
+                self.prefs.stats = if self.prefs.stats == session_store::StatsMode::Off {
+                    session_store::StatsMode::Compact
+                } else {
+                    session_store::StatsMode::Off
+                };
+                true
+            }
             Action::AutoConnect => { self.prefs.auto_connect = !self.prefs.auto_connect; true }
             Action::Palette => { self.prefs.xbox_palette = !self.prefs.xbox_palette; true }
             Action::Language => {

@@ -1,4 +1,4 @@
-use crate::{cloud, journal, lsfg, session_store::Preferences};
+use crate::{cloud, journal, lsfg, session_store::{self, Preferences}};
 use crate::xbox::{Console, Resolution, Result, Xbox};
 use serde_json::{Value, json};
 use std::{
@@ -258,7 +258,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
     command(&mut player, json!({"action":"start","bitrate":bitrate,"jitter_ms":prefs.jitter_ms,"width":panel.width,
         "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":enable_lsfg,"interactive":true,
         "lanczos_upscale":window.is_some() && prefs.lanczos_upscale,
-        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,
+        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
         "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
         "volume": if prefs.mute { 0 } else { prefs.volume },
         "console_name":game.pc(),"pc":game.start(panel, prefs.pc_hdr)}))?;
@@ -419,7 +419,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             "height":requested_height,"jitter_ms":interactive.then_some(prefs.jitter_ms),"benchmark":benchmark,"capture_diagnostics":matches!(run, Run::Transport),
             "renderer":renderer,"lsfg":enable_lsfg,"interactive":interactive,"cloud":is_cloud,"stun":config.stun,
             "lanczos_upscale":interactive && window.is_some() && prefs.lanczos_upscale,
-            "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,
+            "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
             "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
             "volume": if prefs.mute { 0 } else { prefs.volume },
             "av_sync": prefs.audio_video_sync,

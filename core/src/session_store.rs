@@ -63,7 +63,7 @@ pub fn save(client_id: &str, refresh_token: &str, catalog_key: &str) -> io::Resu
         catalog_key: Some(catalog_key.into()) })
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
@@ -72,7 +72,7 @@ pub enum Language {
     Russian,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
     pub lsfg_enabled: bool,
@@ -90,7 +90,14 @@ pub struct Preferences {
     /// never changed it. Read, never written.
     #[serde(rename = "pc_bitrate_mbps", skip_serializing)]
     old_pc_bitrate_mbps: Option<u32>,
-    pub compact_stats: bool,
+    /// The PC stream's frame rate, 0 for the screen's own (Auto).
+    pub pc_fps: u32,
+    /// What the statistics overlay shows when a stream starts.
+    pub stats: StatsMode,
+    /// The on/off switch files from before `stats` saved: on is Compact.
+    /// Read, never written.
+    #[serde(rename = "compact_stats", skip_serializing)]
+    old_compact_stats: Option<bool>,
     pub auto_connect: bool,
     pub xbox_palette: bool,
     pub language: Language,
@@ -109,6 +116,19 @@ pub struct Preferences {
     /// When a client shows decoded frames, the same on every client.
     pub frame_pacing: crate::pacing::FramePacing,
 }
+
+/// What the statistics overlay shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsMode {
+    #[default]
+    Off,
+    Compact,
+    Detailed,
+}
+
+/// The PC frame rates the settings offer, 0 for the screen's own.
+pub const PC_FPS_CHOICES: [u32; 3] = [0, 60, 120];
 
 /// The stream heights besides the screen's that the settings offer for a PC.
 /// The PC's virtual display takes any of them.
@@ -139,7 +159,8 @@ impl Default for Preferences {
     fn default() -> Self {
         Self { lsfg_enabled: false, lsfg_performance: true, lsfg_flow_percent: 100,
             lanczos_upscale: false,
-            height: DEFAULT_XBOX_HEIGHT, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, compact_stats: false,
+            height: DEFAULT_XBOX_HEIGHT, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, pc_fps: 0,
+            stats: StatsMode::Off, old_compact_stats: None,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
             jitter_ms: DEFAULT_JITTER_MS, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
             frame_pacing: crate::pacing::FramePacing::LowestLatency }
@@ -157,6 +178,12 @@ impl Preferences {
     /// a cloud stream's none, as the cloud picks its own.
     pub fn xbox_bitrate_kbps(self, cloud: bool) -> Option<u32> {
         (!cloud).then_some(self.bitrate_mbps * 1000)
+    }
+
+    /// The PC stream options for a player with this screen, as set here.
+    pub fn pc_options(self, screen: crate::pc::Panel, hevc: bool, hdr_screen: bool) -> crate::pc::Options {
+        crate::pc::Options { screen, hevc, hdr_screen, height: self.pc_stream_height, fps: self.pc_fps,
+            bitrate_mbps: self.pc_bitrate_mbps, hdr_off: !self.pc_hdr }
     }
 
     pub fn lsfg_flow_scale(self) -> &'static str {
@@ -184,6 +211,8 @@ pub fn load_preferences() -> Preferences {
 /// Saved preferences brought within what the settings offer.
 fn normalized(mut prefs: Preferences) -> Preferences {
     if let Some(old) = prefs.old_pc_bitrate_mbps.take() { prefs.pc_bitrate_mbps = if old == 20 { 0 } else { old }; }
+    if prefs.old_compact_stats.take() == Some(true) && prefs.stats == StatsMode::Off { prefs.stats = StatsMode::Compact; }
+    if !PC_FPS_CHOICES.contains(&prefs.pc_fps) { prefs.pc_fps = 0; }
     prefs.height = supported_stream_height(prefs.height);
     prefs.bitrate_mbps = next_xbox_bitrate(prefs.bitrate_mbps, 0);
     prefs.pc_bitrate_mbps = next_pc_bitrate(prefs.pc_bitrate_mbps, 0);
@@ -243,6 +272,41 @@ fn supported_stream_height(saved: u32) -> u32 {
         1440 => 1440,
         _ => DEFAULT_XBOX_HEIGHT,
     }
+}
+
+/// Settings a client kept outside the core before, each `None` when it was
+/// never set there; see [`adopt`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default)]
+pub struct OldSettings {
+    pub xbox_height: Option<u32>,
+    pub jitter_ms: Option<u32>,
+    pub stats: Option<StatsMode>,
+    pub pc_stream_height: Option<u32>,
+    pub pc_fps: Option<u32>,
+    pub pc_bitrate_mbps: Option<u32>,
+    pub pc_hdr_off: Option<bool>,
+}
+
+impl OldSettings {
+    /// `prefs` with each setting that was set, brought within what the
+    /// settings offer; the others stay.
+    pub fn applied(self, mut prefs: Preferences) -> Preferences {
+        if let Some(height) = self.xbox_height { prefs.height = height; }
+        if let Some(ms) = self.jitter_ms { prefs.jitter_ms = ms; }
+        if let Some(stats) = self.stats { prefs.stats = stats; }
+        if let Some(height) = self.pc_stream_height { prefs.pc_stream_height = height; }
+        if let Some(fps) = self.pc_fps { prefs.pc_fps = fps; }
+        if let Some(mbps) = self.pc_bitrate_mbps { prefs.pc_bitrate_mbps = mbps; }
+        if let Some(off) = self.pc_hdr_off { prefs.pc_hdr = !off; }
+        normalized(prefs)
+    }
+}
+
+/// Saves the saved preferences with `old` taken in. The client forgets its
+/// own copies only once this succeeds, so a failed save loses nothing.
+pub fn adopt(old: OldSettings) -> io::Result<()> {
+    save_preferences(old.applied(load_preferences()))
 }
 
 pub fn save_preferences(prefs: Preferences) -> io::Result<()> {
@@ -443,6 +507,39 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn old_settings_take_the_place_of_the_saved_ones_they_name() {
+        let saved = Preferences { frame_pacing: crate::pacing::FramePacing::Smoothest, jitter_ms: 30,
+            ..Preferences::default() };
+        let old = OldSettings { xbox_height: Some(1440), jitter_ms: Some(150), stats: Some(StatsMode::Detailed),
+            pc_stream_height: Some(720), pc_fps: Some(120), pc_bitrate_mbps: Some(80), pc_hdr_off: Some(true) };
+        let prefs = old.applied(saved);
+        assert_eq!((prefs.height, prefs.jitter_ms, prefs.stats), (1440, 150, StatsMode::Detailed));
+        assert_eq!((prefs.pc_stream_height, prefs.pc_fps, prefs.pc_bitrate_mbps, prefs.pc_hdr), (720, 120, 80, false));
+        // What the old settings do not name stays as saved.
+        assert_eq!(prefs.frame_pacing, crate::pacing::FramePacing::Smoothest);
+        assert_eq!(OldSettings::default().applied(saved), saved);
+        // Values the settings do not offer are brought within them.
+        let odd = OldSettings { xbox_height: Some(900), jitter_ms: Some(7), pc_fps: Some(90), ..OldSettings::default() };
+        let prefs = odd.applied(saved);
+        assert_eq!((prefs.height, prefs.jitter_ms, prefs.pc_fps), (720, 5, 0));
+    }
+
+    #[test]
+    fn the_old_compact_switch_reads_as_compact_statistics() {
+        let prefs = normalized(serde_json::from_str(r#"{"compact_stats":true}"#).unwrap());
+        assert_eq!(prefs.stats, StatsMode::Compact);
+        let prefs = normalized(serde_json::from_str(r#"{"compact_stats":false}"#).unwrap());
+        assert_eq!(prefs.stats, StatsMode::Off);
+        let saved = serde_json::to_value(prefs).unwrap();
+        assert!(saved.get("compact_stats").is_none() && saved["stats"] == "off");
+    }
+
+    #[test]
+    fn the_xbox_default_height_is_the_resolution_default() {
+        assert_eq!(crate::xbox::Resolution::default().dimensions().1, DEFAULT_XBOX_HEIGHT);
+    }
 
     #[test]
     fn the_xbox_bitrate_steps_within_what_the_settings_offer() {

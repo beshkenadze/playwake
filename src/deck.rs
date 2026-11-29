@@ -611,7 +611,7 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
                     "Compact stream statistics",
                 ),
                 "",
-                on(p.compact_stats),
+                on(p.stats != playwake_core::session_store::StatsMode::Off),
                 Some(Compact),
             ),
             Row::new(
