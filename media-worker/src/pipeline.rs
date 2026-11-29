@@ -530,15 +530,27 @@ mod tests {
     #[test]
     fn the_fallback_audio_sink_gets_no_pulseaudio_options() {
         assert!(super::audio_output(false, "pulsesink").1.contains("buffer-time"));
-    }
-
-    #[test]
-    fn the_window_chain_fits_the_frame_to_the_window() {
-        let chain = super::window_output();
-        assert!(chain.starts_with("videoscale ! "), "{chain}");
-        assert!(chain.ends_with("ximagesink"), "{chain}");
         assert_eq!(super::audio_output(false, "autoaudiosink").1, "sync=false");
         assert_eq!(super::audio_output(true, "autoaudiosink"), ("rtpopusdepay ! ", "sync=true"));
+    }
+
+    /// A 1080p frame through the window chain, with a 1280×720 window's caps
+    /// in place of ximagesink, leaves at the window's size.
+    #[test]
+    fn the_window_chain_fits_the_frame_to_the_window() {
+        gst::init().unwrap();
+        let chain = super::window_output()
+            .replace("ximagesink", "capsfilter caps=\"video/x-raw,width=1280,height=720\" ! appsink name=out");
+        let pipeline = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=1 ! capsfilter caps=\"video/x-raw,format=I420,width=1920,height=1080\" ! {chain}"))
+            .unwrap_or_else(|error| panic!("{chain}: {error}"))
+            .downcast::<gst::Pipeline>().unwrap();
+        let sink = pipeline.by_name("out").unwrap().downcast::<gstreamer_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let sample = sink.pull_sample().expect("the chain negotiates");
+        let caps = sample.caps().unwrap().structure(0).unwrap().to_owned();
+        pipeline.set_state(gst::State::Null).unwrap();
+        assert_eq!((caps.get::<i32>("width").unwrap(), caps.get::<i32>("height").unwrap()), (1280, 720));
     }
 
     use super::*;
