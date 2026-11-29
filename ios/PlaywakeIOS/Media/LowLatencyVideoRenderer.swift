@@ -46,6 +46,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     }
 
     private var frameCount = 0
+    /// Frames handed to the screen since the renderer was made.
+    private var shownFrames: UInt64 = 0
     private var windowStart = CFAbsoluteTimeGetCurrent()
     private var frameFps = 0.0
     private var latencyMs = 0.0
@@ -153,6 +155,16 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer setSize \(Int(size.width))x\(Int(size.height))")
     }
 
+    /// Frames shown since the renderer was made: handed to the screen, less
+    /// those the Metal layer had no drawable for.
+    func snapshotShown() -> UInt64 {
+        lock.lock()
+        let (handed, sink) = (shownFrames, caMetalSink)
+        lock.unlock()
+        let dropped = UInt64(max(sink?.droppedFrames ?? 0, 0))
+        return handed > dropped ? handed - dropped : 0
+    }
+
     /// Frames a second that reached the screen since the last call; paced,
     /// the decoder's extra frames do not count.
     func snapshotFPS() -> Double {
@@ -245,6 +257,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                 submitCount += 1
                 enqueuedAt = submittedAt
                 shownCount += 1
+                shownFrames += 1
                 lock.unlock()
             }
         }
@@ -391,6 +404,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         latencyMs = decodedLatency ?? (plausibleTimestamp ? timeStampLatency : 0)
         frameCount += 1
+        // Paced, a frame counts as shown when a refresh hands it to the layer.
+        if !(paced && targetLayer != nil) { shownFrames += 1 }
         lastFrameAt = CFAbsoluteTimeGetCurrent()
         let now = lastFrameAt
         if now - windowStart >= 1.0 {

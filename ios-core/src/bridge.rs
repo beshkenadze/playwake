@@ -3,6 +3,7 @@
 //! the call; the Swift layer copies it immediately.
 
 use crate::{cloud, handshake, library, sdp, session_store, wire, xbox};
+use playwake_core::covers;
 use playwake_core::pacing;
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
@@ -59,7 +60,7 @@ pub(crate) fn emit_error(callback: Emit, message: impl AsRef<str>) {
     emit_event(callback, json!({ "event": "error", "message": message.as_ref() }));
 }
 
-fn json_pointer(value: Value) -> *mut c_char {
+pub(crate) fn json_pointer(value: Value) -> *mut c_char {
     CString::new(value.to_string()).unwrap_or_default().into_raw()
 }
 
@@ -92,13 +93,37 @@ fn console_json(console: &xbox::Console) -> Value {
 
 /// The catalog in letter order, with what a tile shows while its cover is
 /// missing.
+/// The latest cloud catalog request: only it sends the list again as covers
+/// arrive, so an older one cannot bring back its list.
+static CLOUD_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A new request number: every earlier request stops being the latest.
+fn retire_cloud_requests(requests: &std::sync::atomic::AtomicU64) -> u64 {
+    requests.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+fn is_latest(requests: &std::sync::atomic::AtomicU64, request: u64) -> bool {
+    requests.load(Ordering::Relaxed) == request
+}
+
+/// Pixels: an iPhone shows a cloud cover up to about 120 points wide at 3x.
+const COVER_WIDTH: u64 = 360;
+
+/// The cover URL the iOS library loads, sized by the core.
+fn cover_url(game: &cloud::Game) -> Option<String> {
+    let url = game.cover.as_deref()?;
+    Some(cloud::cover_at(url, COVER_WIDTH).unwrap_or_else(|| url.to_owned()))
+}
+
 fn games_json(games: &[cloud::Game]) -> Value {
     let mut games: Vec<&cloud::Game> = games.iter().collect();
     games.sort_by_cached_key(|game| library::library_order(&game.name));
     Value::Array(games.into_iter().map(|game| json!({
         "id": game.id,
         "name": game.name,
-        "cover": game.cover,
+        "cover": cover_url(game),
+        "coverFile": cover_url(game).and_then(|url| covers::file(&cloud::COVERS, &url))
+            .map(|path| path.to_string_lossy().into_owned()),
         "letter": library::initial(&game.name).to_string(),
         "monogram": library::monogram(&game.name),
         "hue": library::hue(&game.name),
@@ -116,6 +141,22 @@ pub unsafe extern "C" fn pw_library_search(names_json: *const c_char, query: *co
     let query = unsafe { read_string(query) }.unwrap_or_default();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     json_pointer(json!(library::library_view(&names, &query)))
+}
+
+/// The position in `names_json` (a JSON array of names in letter order) of
+/// the first name of the next (`direction` 1) or previous (-1) letter after
+/// `position`; `position` when there is none.
+///
+/// # Safety
+/// `names_json` must be a valid C string, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_library_letter_jump(names_json: *const c_char, position: usize, direction: i32) -> usize {
+    let names: Vec<String> = unsafe { read_string(names_json) }
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let view: Vec<usize> = (0..names.len()).collect();
+    library::letter_jump(&names, &view, position, direction as isize)
 }
 
 // MARK: - Lifecycle
@@ -226,6 +267,8 @@ pub extern "C" fn pw_sign_out(callback: Emit) {
         cancel.store(true, Ordering::Relaxed);
     }
     pw_stop();
+    // A catalog still fetching covers must not bring the old account's games back.
+    retire_cloud_requests(&CLOUD_REQUEST);
     *lock(account_slot()) = None;
     match session_store::clear() {
         Ok(()) => emit_event(callback, json!({ "event": "signedOut" })),
@@ -260,15 +303,31 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         emit_error(callback, "Not signed in");
         return;
     };
+    let request = retire_cloud_requests(&CLOUD_REQUEST);
     thread::spawn(move || {
-        if let Some(games) = cloud::cached_catalog(&account) {
-            emit_event(callback, json!({ "event": "cloud", "cached": true, "games": games_json(&games) }));
+        let cached = cloud::cached_catalog(&account);
+        if let Some(games) = &cached {
+            emit_event(callback, json!({ "event": "cloud", "cached": true, "games": games_json(games) }));
         }
-        match cloud::catalog(&account) {
-            Ok(games) => emit_event(callback, json!({ "event": "cloud", "cached": false, "games": games_json(&games) })),
-            Err(message) => emit_error(callback, message),
-        }
+        let fresh = match cloud::catalog(&account) {
+            Ok(games) => {
+                emit_event(callback, json!({ "event": "cloud", "cached": false, "games": games_json(&games) }));
+                Some(games)
+            }
+            Err(message) => { emit_error(callback, message); None }
+        };
         emit_event(callback, json!({ "event": "done" }));
+        // Covers land on disk, and the list goes out again as they come.
+        let is_cached = fresh.is_none();
+        let games = fresh.or(cached).unwrap_or_default();
+        let urls: Vec<String> = games.iter().filter_map(cover_url).collect();
+        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let resend = || if is_latest(&CLOUD_REQUEST, request) {
+            emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
+        };
+        cloud::fetch_covers(&urls, resend);
+        // Covers an older request fetched meanwhile are on disk too.
+        resend();
     });
 }
 
@@ -609,6 +668,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_catalog_request_is_latest() {
+        let requests = std::sync::atomic::AtomicU64::new(0);
+        let older = retire_cloud_requests(&requests);
+        let newer = retire_cloud_requests(&requests);
+        assert!(!is_latest(&requests, older));
+        assert!(is_latest(&requests, newer));
+        retire_cloud_requests(&requests);
+        assert!(!is_latest(&requests, newer), "a sign-out retires the newest request too");
+    }
+
+    #[test]
+    fn a_cloud_cover_is_sized_for_the_phone_in_its_own_proportions() {
+        let mut square = game("Square");
+        square.cover = Some("https://store-images.s-microsoft.com/image/apps.1?w=144&h=144".into());
+        let games = games_json(&[square]);
+        assert_eq!(games[0]["cover"], "https://store-images.s-microsoft.com/image/apps.1?w=360&h=360");
+    }
+
+    #[test]
     fn the_search_answers_positions_best_first() {
         let names = c"[\"Balatro\",\"No Man's Sky\",\"Diablo IV\",\"HxAxLxO\",\"Halo\"]";
         let search = |query: &std::ffi::CStr| {
@@ -622,5 +700,17 @@ mod tests {
         assert_eq!(search(c"halo"), "[4,3]");
         assert_eq!(search(c""), "[0,1,2,3,4]");
         assert_eq!(search(c"zzz"), "[]");
+    }
+
+    #[test]
+    fn a_letter_jump_lands_on_the_first_name_of_the_next_or_previous_letter() {
+        let names = c"[\"Avowed\",\"Alan Wake\",\"Balatro\",\"Bayonetta\",\"Celeste\"]";
+        let jump = |position, direction| unsafe { pw_library_letter_jump(names.as_ptr(), position, direction) };
+        assert_eq!(jump(1, 1), 2);
+        assert_eq!(jump(3, 1), 4);
+        assert_eq!(jump(4, 1), 4, "no letter after the last");
+        assert_eq!(jump(3, -1), 0);
+        assert_eq!(jump(4, -1), 2);
+        assert_eq!(jump(9, 1), 9, "a position past the names stays");
     }
 }

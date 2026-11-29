@@ -23,19 +23,19 @@ protocol LibraryItem: Identifiable where ID == String {
 struct CloudGame: Decodable, LibraryItem, Equatable {
     let id: String
     let name: String
+    /// The core sizes the cover for the phone, in the image's proportions.
     let cover: URL?
+    /// The cover in the core's disk cache, once it is there.
+    let coverFile: String?
     let letter: String
     let monogram: String
     let hue: Double
 
     var hasCover: Bool { cover != nil }
 
-    /// The cover `width` pixels wide: the Microsoft Store scales it on request.
-    func cover(width: Int) -> URL? {
-        guard let cover, var parts = URLComponents(url: cover, resolvingAgainstBaseURL: false) else { return nil }
-        parts.queryItems = [URLQueryItem(name: "w", value: "\(width)"),
-                            URLQueryItem(name: "h", value: "\(width * 3 / 2)")]
-        return parts.url
+    /// The cached file, else the store's URL; the core chose the size.
+    func cover(width _: Int) -> URL? {
+        coverFile.map { URL(fileURLWithPath: $0) } ?? cover
     }
 }
 
@@ -179,11 +179,34 @@ final class PlaywakeCore {
     /// The stream's session, or 0 when it could not start. `endOther`: the
     /// app the user agreed to end (`PcOtherApp.app`), or 0.
     func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  endOther: UInt32, video: pw_pc_video, audio: pw_pc_audio) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video, audio)
+                  endOther: UInt32, video: pw_pc_video) -> UInt64 {
+        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video)
+    }
+
+    /// The statistics overlay's pills, the same for every stream.
+    func statsPills(_ stats: pw_stream_stats) -> [String] {
+        var stats = stats
+        guard let raw = pw_stats_pills(&stats) else { return [] }
+        defer { pw_free_string(raw) }
+        return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
+    }
+
+    /// A log line: what changed since `before`, and the numbers now.
+    func statsLog(_ now: pw_stream_stats, since before: pw_stream_stats) -> String {
+        var (now, before) = (now, before)
+        guard let raw = pw_stats_log(&now, &before) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
     }
 
     /// The positions of `names` that match `query`, best first.
+    /// The position of the first name of the next (1) or previous (-1)
+    /// letter from `position` in `names` (letter order); `position` if none.
+    func letterJump(_ names: [String], from position: Int, direction: Int) -> Int {
+        guard let data = try? JSONEncoder().encode(names) else { return position }
+        return Int(pw_library_letter_jump(String(decoding: data, as: UTF8.self), position, Int32(direction)))
+    }
+
     func search(_ names: [String], query: String) -> [Int] {
         guard let data = try? JSONEncoder().encode(names),
               let raw = pw_library_search(String(decoding: data, as: UTF8.self), query) else { return [] }

@@ -71,11 +71,13 @@ pub(crate) struct Assembler {
     timestamp: u32,
     /// After a loss every frame up to the next key frame is useless.
     waiting_for_key: bool,
+    /// Lost packets rebuilt from parity.
+    pub(crate) recovered: u64,
 }
 
 impl Assembler {
     pub(crate) fn new() -> Self {
-        Self { done: 0, block: None, data: Vec::new(), timestamp: 0, waiting_for_key: true }
+        Self { done: 0, block: None, data: Vec::new(), timestamp: 0, waiting_for_key: true, recovered: 0 }
     }
 
     /// Whether nothing can be shown until the host sends a key frame. The
@@ -142,6 +144,7 @@ impl Assembler {
             current.received += 1;
             if index < data { current.missing_data -= 1; }
         }
+        let missing = current.missing_data as u64;
         if !current.complete()? {
             self.give_up(frame);
             return None;
@@ -150,9 +153,11 @@ impl Assembler {
         for shard in current.shards.drain(..).take(data) { self.data.extend_from_slice(&shard.unwrap()[COVERED.len()..]); }
         if block < last_block {
             *current = Block::new(frame, block + 1);
+            self.recovered += missing;
             return None;
         }
 
+        self.recovered += missing;
         self.block = None;
         self.done = frame;
         let data = std::mem::take(&mut self.data);
@@ -262,9 +267,15 @@ pub(crate) mod tests {
             assert_eq!(all.len(), 12);
             all.remove(10);
             all.remove(lost);
-            let frames = feed(&mut Assembler::new(), &all);
+            let mut assembler = Assembler::new();
+            let frames = feed(&mut assembler, &all);
             assert!(matches!(&frames[..], [Frame { data, .. }] if data == &bitstream), "packet {lost}");
+            assert_eq!(assembler.recovered, 1);
         }
+        // Nothing to rebuild when every packet came.
+        let mut assembler = Assembler::new();
+        feed(&mut assembler, &packets(1, true, &bitstream, 1));
+        assert_eq!(assembler.recovered, 0);
     }
 
     #[test]
