@@ -19,10 +19,22 @@ pub struct Rtc {
     pub capture_diagnostics: bool,
 }
 
-pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, transport: Arc<Mutex<Transport>>,
+/// rtpbin's limit on the lip-sync offset it applies, in ns. rtpbin syncs
+/// the streams of one RTCP CNAME by shifting their jitter buffers, which
+/// also moves when audio leaves them; 1 ns refuses every shift (0 would
+/// mean no limit).
+fn lip_sync_limit(av_sync: bool) -> Option<i64> {
+    (!av_sync).then_some(1)
+}
+
+pub fn build(pipeline: &gst::Pipeline, jitter_ms: u32, stun: Option<&str>, av_sync: bool, transport: Arc<Mutex<Transport>>,
              capture_diagnostics: bool) -> Result<Rtc, String> {
     let element = gst::ElementFactory::make("webrtcbin").name("webrtc").build()
         .map_err(|e| format!("webrtcbin: {e}"))?;
+    if let (Some(limit), Some(rtpbin)) = (lip_sync_limit(av_sync),
+        element.dynamic_cast_ref::<gst::Bin>().and_then(|bin| bin.by_name("rtpbin"))) {
+        rtpbin.set_property("max-ts-offset", limit);
+    }
     element.set_property("bundle-policy", gst_webrtc::WebRTCBundlePolicy::MaxBundle);
     element.set_property("latency", jitter_ms);
     if let Some(stun) = stun {
@@ -230,10 +242,16 @@ mod tests {
     fn build_sets_the_stun_server() {
         gst::init().unwrap();
         let transport = Arc::new(Mutex::new(Transport::default()));
-        let rtc = build(&gst::Pipeline::new(), 20, Some("stun://stun.example.org:3478"), transport.clone(), false).unwrap();
+        let rtc = build(&gst::Pipeline::new(), 20, Some("stun://stun.example.org:3478"), false, transport.clone(), false).unwrap();
         assert_eq!(rtc.element.property::<Option<String>>("stun-server").as_deref(), Some("stun://stun.example.org:3478"));
-        let rtc = build(&gst::Pipeline::new(), 20, None, transport, false).unwrap();
+        let rtc = build(&gst::Pipeline::new(), 20, None, false, transport, false).unwrap();
         assert_eq!(rtc.element.property::<Option<String>>("stun-server"), None);
+    }
+
+    #[test]
+    fn rtpbin_shifts_nothing_unless_audio_follows_video() {
+        assert_eq!(lip_sync_limit(false), Some(1));
+        assert_eq!(lip_sync_limit(true), None);
     }
 
     #[test]

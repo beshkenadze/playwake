@@ -580,8 +580,8 @@ fn start(
     let start_time = clock::now_ms();
     let transport = Arc::new(Mutex::new(transport::Transport::default()));
     let pipeline = gst::Pipeline::builder().name("greenlight-native").build();
-    let rtc = if let Source::Xbox { stun, .. } = &source {
-        match webrtc::build(&pipeline, jitter, stun.as_deref(), transport.clone(), capture_diagnostics) {
+    let rtc = if let Source::Xbox { stun, av_sync } = &source {
+        match webrtc::build(&pipeline, jitter, stun.as_deref(), *av_sync, transport.clone(), capture_diagnostics) {
             Ok(rtc) => Some(Arc::new(Mutex::new(rtc))),
             Err(error) => { protocol::error(error); return; }
         }
