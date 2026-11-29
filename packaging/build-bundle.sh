@@ -70,6 +70,7 @@ rm -rf "$bundle/runtime/usr/include" "$bundle/runtime/usr/lib/pkgconfig"
 # SteamOS's libgstcodecs holds each H.264 frame until the next one arrives; the
 # worker loads this patched build from the runtime first (packaging/gst-codecs).
 install -m644 "$OUT/gst-codecs/libgstcodecs-1.0.so.0" "$bundle/runtime/usr/lib/"
+install -Dm644 "$OUT/gst-codecs/COPYING" "$bundle/runtime/usr/share/licenses/gst-plugins-bad/COPYING"
 printf '%s\n' "$version" > "$bundle/VERSION"
 (cd "$bundle" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 tar -czf "$OUT/$name.tar.gz" -C "$OUT" "$name"

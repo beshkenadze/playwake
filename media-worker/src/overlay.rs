@@ -291,7 +291,8 @@ impl Overlay {
                     rect(ctx, 23.0, y + 1.0, width - 46.0, 50.0, (0.24, 0.27, 0.26));
                 }
                 let color = if index == 4 { (0.99, 0.53, 0.51) } else { (0.93, 0.93, 0.93) };
-                text(ctx, 40.0, y + 33.0, name, 18.0, selected, color);
+                // The frame marks the item; its name keeps its weight, so it keeps its width.
+                text(ctx, 40.0, y + 33.0, name, 18.0, false, color);
             }
             let metrics = ITEMS_TOP + ITEM_STEP * names.len() as f64 + 25.0;
             if self.diagnostics && height > metrics + 178.0 {

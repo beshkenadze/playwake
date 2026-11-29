@@ -127,13 +127,18 @@ struct StreamStatsTests {
     @Test func aPcStreamShowsItsClientTime() {
         // Leaving any part out changes the sum.
         let stats = PcPlayer.withClientTimes(pw_stream_stats(), decodeMs: 3, holdMs: 2, submitMs: 1, presentMs: 7)
-        #expect(PlaywakeCore.shared.statsPills(stats)[3].hasSuffix("client 13 ms"))
+        #expect(jitterPill(stats)?.hasSuffix("client 13 ms") == true)
     }
 
     /// No frame decoded in the last second: the client time is not known.
     @Test func aPcStreamWithoutFramesShowsNoClientTime() {
         let stats = PcPlayer.withClientTimes(pw_stream_stats(), decodeMs: nil, holdMs: 0, submitMs: 0, presentMs: 0)
-        #expect(PlaywakeCore.shared.statsPills(stats)[3].hasSuffix("client —"))
+        #expect(jitterPill(stats)?.hasSuffix("client —") == true)
+    }
+
+    /// The pill with the client time; pills the core leaves out move the others.
+    private func jitterPill(_ stats: pw_stream_stats) -> String? {
+        PlaywakeCore.shared.statsPills(stats).first { $0.hasPrefix("Jitter ") }
     }
 
     @Test func anUnmeasuredRoundTripShowsAsUnknown() {

@@ -87,10 +87,12 @@ fn audio_output(rtp: bool, sync: bool, sink: &str) -> (&'static str, &'static st
 /// above the on-screen keyboard. A VA decoder's frame stays on the GPU, where
 /// vapostproc scales it and converts its colour; only the small frame comes
 /// to memory. Otherwise videoscale scales before the colour conversion,
-/// which then handles the smaller frame.
+/// which then handles the smaller frame. Both keep the frame's shape in a
+/// window of another, with black borders: videoscale does by default,
+/// vapostproc only with add-borders.
 fn window_output(decoder: &str) -> (&'static str, &'static str) {
     if decoder.starts_with("va") {
-        ("vapostproc ! video/x-raw,format=BGRx ! ximagesink", "gpu_scale")
+        ("vapostproc add-borders=true ! video/x-raw,format=BGRx ! ximagesink", "gpu_scale")
     } else if decoder == "vulkanh264dec" {
         ("vulkandownload ! videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink", "cpu_scale")
     } else {
@@ -623,12 +625,60 @@ mod tests {
         assert_eq!((caps.get::<i32>("width").unwrap(), caps.get::<i32>("height").unwrap()), (1280, 720));
     }
 
+    /// A white 16:9 frame through `decoder`'s window chain into a 16:10
+    /// window: the rows the frame leaves free, top and bottom, are black.
+    fn borders(decoder: &str) {
+        let chain = super::window_output(decoder).0
+            .replace("vulkandownload ! ", "")
+            // Square pixels, as ximagesink asks for.
+            .replace("ximagesink",
+                     "capsfilter caps=\"video/x-raw,width=1280,height=800,pixel-aspect-ratio=1/1\" ! appsink name=out");
+        let pipeline = gst::parse::launch(&format!(
+            "videotestsrc num-buffers=1 pattern=white ! capsfilter caps=\"video/x-raw,format=NV12,width=1280,height=720\" ! {chain}"))
+            .unwrap_or_else(|error| panic!("{chain}: {error}"))
+            .downcast::<gst::Pipeline>().unwrap();
+        let sink = pipeline.by_name("out").unwrap().downcast::<gstreamer_app::AppSink>().unwrap();
+        pipeline.set_state(gst::State::Playing).unwrap();
+        let sample = sink.pull_sample().expect("the chain negotiates");
+        pipeline.set_state(gst::State::Null).unwrap();
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        // BGRx, 1280 pixels a row: the first row is a border, the middle one the frame.
+        let pixel = |row: usize| map[row * 1280 * 4..row * 1280 * 4 + 3].to_vec();
+        // 1280×720 in 1280×800: 40 black rows above and below. White, give or
+        // take the colour conversion's rounding.
+        let white = |row: usize| pixel(row).iter().all(|value| *value > 240);
+        for row in [0, 39, 760, 799] {
+            assert_eq!(pixel(row), [0, 0, 0], "{decoder}: row {row} should be a border");
+        }
+        for row in [40, 400, 759] {
+            assert!(white(row), "{decoder}: row {row} should be the frame");
+        }
+    }
+
+    #[test]
+    fn the_window_chain_keeps_the_frames_shape_with_borders() {
+        gst::init().unwrap();
+        borders("avdec_h264");
+        borders("vulkanh264dec");
+        // Where the GPU's scaler is there (the Deck), its chain too.
+        if gst::ElementFactory::find("vapostproc").is_some() { borders("vah264dec"); }
+    }
+
+    /// vapostproc stretches a frame to the window unless it adds borders,
+    /// unlike videoscale; the test above runs it only where VA is.
+    #[test]
+    fn the_gpu_scaler_adds_borders() {
+        for decoder in ["vah264dec", "vah265dec"] {
+            assert!(super::window_output(decoder).0.starts_with("vapostproc add-borders=true ! "));
+        }
+    }
+
     /// The GPU scales a VA decoder's frame: no CPU scaler in its chain.
     #[test]
     fn a_va_frame_is_scaled_on_the_gpu() {
         for decoder in ["vah264dec", "vah265dec"] {
             let (chain, scaled) = super::window_output(decoder);
-            assert!(chain.starts_with("vapostproc ! ") && !chain.contains("videoscale"), "{chain}");
+            assert!(chain.starts_with("vapostproc ") && !chain.contains("videoscale"), "{chain}");
             assert_eq!(scaled, "gpu_scale");
         }
         assert_eq!(super::window_output("avdec_h264").1, "cpu_scale");

@@ -74,12 +74,15 @@ fn computer_json(computer: &pc::Computer) -> Value {
 
 fn games_json(games: &[pc::Game]) -> Value {
     let mut games: Vec<&pc::Game> = games.iter().collect();
+    // By name: the app's letter jumps take the letters in one run each. Its
+    // shelf says where the core files it (`Catalog::shelves`).
     games.sort_by_cached_key(|game| library::library_order(&game.name));
     Value::Array(games.into_iter().map(|game| json!({
         "id": game.cover(),
         "name": game.name,
         "pc": game.pc_id(),
         "running": game.running,
+        "shelf": match game.shelf() { pc::Shelf::Running => "running", pc::Shelf::All => "all" },
         "cover": covers::file(&pc::COVERS, &game.cover()).map(|path| path.to_string_lossy().into_owned()),
         "letter": library::initial(&game.name).to_string(),
         "monogram": library::monogram(&game.name),

@@ -137,23 +137,32 @@ impl StreamStats {
         if video.is_empty() { rest } else { format!("{video} · {rest}") }
     }
 
-    /// The overlay's pills, in order.
+    /// `RTT 3 ms`, or nothing where the round trip is not known: a SteamOS
+    /// Xbox stream's WebRTC reports none, and a dash there would never go.
+    fn rtt(&self) -> Option<String> {
+        (self.rtt_ms >= 0.0).then(|| format!("RTT {}", ms(self.rtt_ms)))
+    }
+
+    /// The overlay's pills, in order; the network pill goes when neither the
+    /// network nor the round trip is known.
     pub fn pills(&self) -> Vec<String> {
-        let network = match self.network { 1 => "Wi-Fi · ", 2 => "Ethernet · ", 3 => "Cellular · ", _ => "" };
-        vec![
-            self.after_video(format!("{:.0} fps", self.shown_fps)),
-            format!("{network}RTT {}", ms(self.rtt_ms)),
-            format!("{} · loss {}", self.bitrate(), percent(self.loss_percent)),
-            format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms())),
-            format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed),
-        ]
+        let network = match self.network { 1 => Some("Wi-Fi"), 2 => Some("Ethernet"), 3 => Some("Cellular"), _ => None };
+        let link = [network.map(str::to_owned), self.rtt()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        [
+            Some(self.after_video(format!("{:.0} fps", self.shown_fps))),
+            (!link.is_empty()).then_some(link),
+            Some(format!("{} · loss {}", self.bitrate(), percent(self.loss_percent))),
+            Some(format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms()))),
+            Some(format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed)),
+        ].into_iter().flatten().collect()
     }
 
     /// The compact overlay: one line with what matters most, for every
     /// platform alike.
     pub fn compact(&self) -> String {
-        self.after_video(format!("{:.0} fps · RTT {} · loss {} · {}", self.shown_fps, ms(self.rtt_ms),
-            percent(self.loss_percent), self.bitrate()))
+        let parts = [Some(format!("{:.0} fps", self.shown_fps)), self.rtt(),
+            Some(format!("loss {}", percent(self.loss_percent))), Some(self.bitrate())];
+        self.after_video(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
     }
 
     /// One log line: what changed since `before`, and the numbers now.
@@ -562,8 +571,11 @@ mod tests {
             loss_percent: 0.25, bitrate_mbps: 29.4, requested_mbps: 45.0, ..StreamStats::default() };
         assert_eq!(stats.compact(), "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 29/45 Mb/s");
         let unknown = StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..StreamStats::default() };
-        assert_eq!(unknown.compact(), "0 fps · RTT — · loss — · 0.0 Mb/s");
-        assert_eq!(unknown.pills()[2], "0.0 Mb/s · loss —");
+        // A round trip not known is left out, not shown as a dash.
+        assert_eq!(unknown.compact(), "0 fps · loss — · 0.0 Mb/s");
+        assert_eq!(unknown.pills()[1], "0.0 Mb/s · loss —");
+        let wifi = StreamStats { network: 1, ..unknown };
+        assert_eq!(wifi.pills()[1], "Wi-Fi");
     }
 
     #[test]

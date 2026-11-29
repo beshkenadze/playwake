@@ -71,14 +71,56 @@ fn runtime_env(root: &std::path::Path, plugin_path: Option<std::ffi::OsString>, 
         env::join_paths(libs).map_err(|_| "Invalid GStreamer library path")?))
 }
 
+/// The worker's own GStreamer registry, in Playwake's state directory and
+/// named after the runtime's files. GStreamer keeps a plugin that once failed
+/// to load out of its registry until the plugin's file changes; in the shared
+/// registry another process with another environment (no runtime libraries)
+/// could break the worker's plugins that way. Registries of other runtimes
+/// beyond the newest few are removed.
+fn registry(state: &std::path::Path, runtime: Option<&std::path::Path>) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    if let Some(root) = runtime {
+        root.hash(&mut hasher);
+        for dir in [root.to_path_buf(), root.join("gstreamer-1.0")] {
+            let mut files: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|entry| {
+                let metadata = fs::metadata(entry.path()).ok().filter(fs::Metadata::is_file)?;
+                Some((entry.file_name(), metadata.len(), metadata.modified().ok()))
+            }).collect();
+            files.sort();
+            files.hash(&mut hasher);
+        }
+    }
+    let dir = state.join("gstreamer");
+    let name = format!("registry-{:016x}.bin", hasher.finish());
+    // Another install on this device may use another runtime: keep a few.
+    let mut others: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|entry| {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        other != name && other.len() == name.len() && other.starts_with("registry-") && other.ends_with(".bin")
+    }).filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path()))).collect();
+    others.sort();
+    for (_, path) in others.iter().rev().skip(KEPT_REGISTRIES) {
+        let _ = fs::remove_file(path);
+    }
+    dir.join(name)
+}
+
+/// Registries of other runtimes kept next to the current one.
+const KEPT_REGISTRIES: usize = 3;
+
 fn apply_runtime_env(cmd: &mut Command) -> Result<()> {
-    if let Some(root) = env::var_os("ALLY_GST_RUNTIME") {
-        let root = PathBuf::from(root);
+    let runtime = env::var_os("ALLY_GST_RUNTIME").map(PathBuf::from);
+    if let Some(root) = &runtime {
         if !root.is_dir() { return Err("GStreamer runtime directory is missing".into()); }
         let variable = if cfg!(target_os="windows") { "PATH" }
             else if cfg!(target_os="macos") { "DYLD_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
-        let (plugins, libs) = runtime_env(&root, env::var_os("GST_PLUGIN_PATH"), env::var_os(variable))?;
+        let (plugins, libs) = runtime_env(root, env::var_os("GST_PLUGIN_PATH"), env::var_os(variable))?;
         cmd.env("GST_PLUGIN_PATH", plugins).env(variable, libs);
+    }
+    if let Ok(state) = crate::session_store::state_dir() {
+        let path = registry(&state, runtime.as_deref());
+        if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
+        cmd.env("GST_REGISTRY", path);
     }
     Ok(())
 }
@@ -105,6 +147,17 @@ pub fn menu_input(send: impl Fn(crate::deck::Key) + Send + 'static) -> Result<Pl
         }
     });
     Ok(child)
+}
+
+/// A line of the worker's output as an event. The worker's registry rescan
+/// goes to the journal here, whichever kind of worker reports it.
+fn worker_event(line: &str) -> serde_json::Result<Value> {
+    let event: Value = serde_json::from_str(line)?;
+    if event.get("event").and_then(Value::as_str) == Some("gst-registry-rescan") {
+        journal::record("gst_registry_rescan", json!({"plugins": event.get("plugins"),
+            "still_broken": event.get("stillBroken")}));
+    }
+    Ok(event)
 }
 
 fn launch(window: Option<VideoWindow>, lsfg: Option<&lsfg::Runtime>, prefs: Preferences, interactive: bool) -> Result<Player> {
@@ -263,7 +316,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-            if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            if let Ok(event) = worker_event(&line) {
                 if tx.send(event).is_err() { break; }
             }
         }
@@ -327,7 +380,7 @@ pub fn preview(window: VideoWindow, prefs: Preferences, cancel: Arc<AtomicBool>,
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-            if let Ok(event) = serde_json::from_str::<Value>(&line)
+            if let Ok(event) = worker_event(&line)
                 && tx.send(event).is_err() { break; }
         }
     });
@@ -418,7 +471,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-                if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                if let Ok(event) = worker_event(&line) {
                     if tx.send(event).is_err() { break; }
                 }
             }
@@ -887,6 +940,37 @@ mod tests {
         fs::write(dir.path().join("gstreamer_player.py"), b"").unwrap();
         let error = resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap_err();
         assert!(error.contains("missing"), "{error}");
+    }
+
+    #[test]
+    fn the_worker_registry_follows_the_runtime_and_keeps_a_few_others() {
+        let state = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        fs::create_dir(runtime.path().join("gstreamer-1.0")).unwrap();
+        fs::write(runtime.path().join("gstreamer-1.0/libgstva.so"), b"one").unwrap();
+        let first = registry(state.path(), Some(runtime.path()));
+        assert!(first.starts_with(state.path().join("gstreamer")));
+        assert_eq!(registry(state.path(), Some(runtime.path())), first);
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, b"registry").unwrap();
+        // A new runtime library, as an update installs it, means a new registry.
+        fs::write(runtime.path().join("libgstcodecs-1.0.so.0"), b"two").unwrap();
+        let second = registry(state.path(), Some(runtime.path()));
+        assert_ne!(second, first);
+        assert!(first.exists(), "another install's registry stays");
+        assert_ne!(registry(state.path(), None), second);
+        // Only the newest few others stay; a cache GStreamer is writing is not a registry.
+        let dir = first.parent().unwrap();
+        for index in 0..5 {
+            fs::write(dir.join(format!("registry-{index:016x}.bin")), b"old").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::write(dir.join(format!("{}.tmpABCDEF", second.file_name().unwrap().to_string_lossy())), b"").unwrap();
+        registry(state.path(), Some(runtime.path()));
+        let left: Vec<_> = fs::read_dir(dir).unwrap().flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left.iter().filter(|name| name.ends_with(".bin")).count(), KEPT_REGISTRIES);
+        assert!(left.iter().any(|name| name.contains(".tmp")));
     }
 
     #[test]
