@@ -67,6 +67,17 @@ void pw_keepalive(void);
 
 char *pw_xbox_channels(void);
 int32_t pw_is_h264_baseline(const char *profile_level_id);
+/// The shared preferences as JSON (free with pw_free_string), and changes to them: 0 on success.
+char *pw_preferences(void);
+int32_t pw_update_preferences(const char *patch);
+/// Takes in settings the app kept itself (session_store::OldSettings as JSON); 0 once saved.
+int32_t pw_adopt_old_settings(const char *old);
+/// What the settings offer, as JSON; free with pw_free_string.
+char *pw_settings_choices(void);
+/// The width and height of the Xbox stream `height` pixels high.
+void pw_xbox_dimensions(uint32_t height, uint32_t *width, uint32_t *height_out);
+uint32_t pw_next_xbox_bitrate(uint32_t current, int32_t steps);
+uint32_t pw_next_pc_bitrate(uint32_t current, int32_t steps);
 uint32_t pw_xbox_fps(void);
 uint32_t pw_pacing_queue_limit(void);
 int32_t pw_frame_pacing(void);
@@ -134,6 +145,19 @@ size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uin
  * `counts[i]` items in rows of `columns[i]`. */
 void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
 
+/* The stream menu: what the client and the stream offer, the item codes
+ * shown in order (returns how many, at most `capacity`), and an item's
+ * English title (free with pw_free_string). */
+typedef struct pw_menu_offers {
+    bool pc;
+    bool statistics;
+    bool mouse;
+    bool touch;
+    bool controls;
+} pw_menu_offers;
+size_t pw_stream_menu(pw_menu_offers offers, uint32_t *out, size_t capacity);
+char *pw_stream_menu_title(uint32_t item, bool pc);
+
 /* PCs with Sunshine (GameStream), from the same core as on SteamOS. */
 
 /// Emits `pcs` with the PCs (`state`: paired, unpaired or offline) and the
@@ -186,6 +210,13 @@ typedef struct {
 /// Moonlight's default for the size and rate, at most 100 Mbit/s; a set one
 /// is within 5 to 150. Null options: all Auto on an unknown screen.
 pw_panel pw_pc_panel(const pw_pc_options *options);
+/// Whether a PC stream that ended with an error starts again, the pause
+/// before each try and the play time that renews the tries, in ms, and what
+/// shows while try `attempt` waits (free with pw_free_string).
+bool pw_pc_tries_again(bool had_video, uint32_t retries, bool asks);
+uint64_t pw_pc_retry_pause_ms(void);
+uint64_t pw_pc_retry_stable_ms(void);
+char *pw_pc_retry_status(uint32_t attempt);
 /// Streams the app with this `id` (from `pcs`) in the mode `options` get
 /// from its PC (as `pw_pc_panel`, with what that PC encodes). `end_other`:
 /// the app the user agreed to end, from `pcEnded`'s `other`, or 0. Returns

@@ -173,17 +173,6 @@ struct XboxLossTests {
 }
 
 struct StatsModeTests {
-    /// The old on/off switch becomes the detailed overlay; nothing set is off.
-    @Test func theOldSwitchCarriesOver() {
-        let defaults = UserDefaults(suiteName: "StatsModeTests")!
-        defer { defaults.removePersistentDomain(forName: "StatsModeTests") }
-        #expect(StatsMode.stored(defaults) == .off)
-        defaults.set(true, forKey: "showStats")
-        #expect(StatsMode.stored(defaults) == .detailed)
-        defaults.set(StatsMode.compact.rawValue, forKey: StatsMode.key)
-        #expect(StatsMode.stored(defaults) == .compact)
-    }
-
     /// The stream menu's Statistics row steps through the three.
     @Test func theMenuStepsOffCompactDetailed() {
         #expect(StatsMode.off.next == .compact)

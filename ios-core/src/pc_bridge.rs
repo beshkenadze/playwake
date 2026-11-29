@@ -4,7 +4,7 @@
 
 use crate::bridge::{Emit, emit_event, lock, read_string};
 use crate::input_route::PwPad;
-use playwake_core::{covers, gamestream, library, nal, pc, route::Routed};
+use playwake_core::{covers, gamestream, library, nal, pc, retry, route::Routed};
 use serde_json::{Value, json};
 use std::os::raw::c_char;
 use std::sync::{Arc, Mutex};
@@ -223,6 +223,32 @@ impl From<pc::Mode> for PwPanel {
 /// The options read from `options`; all Auto with an unknown screen for null.
 unsafe fn read_options(options: *const PwPcOptions) -> pc::Options {
     unsafe { options.as_ref() }.copied().unwrap_or_default().core()
+}
+
+/// Whether a PC stream that ended with an error starts again (see
+/// `retry::tries_again`): `had_video` it played, `retries` tries already made,
+/// `asks` the PC asked to end another app.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_tries_again(had_video: bool, retries: u32, asks: bool) -> bool {
+    retry::tries_again(false, had_video, retries, asks)
+}
+
+/// The pause before a try, and how long a stream plays before it gets its
+/// tries anew, in milliseconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_pause_ms() -> u64 {
+    retry::PAUSE_MS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_stable_ms() -> u64 {
+    retry::STABLE_MS
+}
+
+/// What the app shows while try `attempt` (from 1) waits; free with `pw_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_status(attempt: u32) -> *mut c_char {
+    std::ffi::CString::new(retry::status(attempt, false)).unwrap_or_default().into_raw()
 }
 
 /// The stream `options` get from a PC that encodes HEVC and HDR. See `pc::mode`.

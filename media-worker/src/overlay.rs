@@ -3,6 +3,7 @@
 //! display as the video child (events pumped by the video tick); cairo draws
 //! through an Xlib surface on that display.
 
+use playwake_core::stream_menu;
 use x11_dl::xlib;
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{ConnectionExt as ShapeExt, SO, SK};
@@ -111,19 +112,16 @@ impl Overlay {
         events
     }
 
-    /// The menu's items; the app acts on them by their index.
+    /// The core's stream menu with this menu's state; the app takes the
+    /// item at the index chosen from the same core list.
     fn items(&self) -> Vec<String> {
         let label = |ru: &str, en: &str| if self.russian { ru.to_string() } else { en.to_string() };
-        let diagnostics = if self.diagnostics { label("Скрыть статистику", "Hide statistics") }
-            else { label("Статистика", "Statistics") };
-        let guide = if self.pc { "Guide" } else { "Xbox Guide" };
-        let mut items = vec![label("Продолжить", "Resume"), guide.to_string(), diagnostics,
-            label("Переподключить", "Reconnect"), label("Завершить стрим", "End stream")];
-        if self.pc {
-            items.push(if self.desktop_mouse { label("Мышь: рабочий стол", "Mouse: desktop") }
-                else { label("Мышь: игра", "Mouse: game") });
-        }
-        items
+        stream_menu::items(stream_menu::Offers::steam_deck(true, self.pc)).into_iter().map(|item| match item {
+            stream_menu::Item::Statistics if self.diagnostics => label("Скрыть статистику", "Hide statistics"),
+            stream_menu::Item::Mouse => format!("{}: {}", stream_menu::title(item, self.pc, self.russian),
+                if self.desktop_mouse { label("рабочий стол", "desktop") } else { label("игра", "game") }),
+            item => stream_menu::title(item, self.pc, self.russian).to_string(),
+        }).collect()
     }
 
     /// Where the overlay starts in the window a press came from, if the

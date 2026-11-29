@@ -333,16 +333,19 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
 
 // MARK: - Streaming
 
-fn ready_event(config: &xbox::SessionConfig, session: u64) -> Value {
+/// `bitrate_kbps`: what the session's offer asks for, 0 for nothing (a cloud stream).
+fn ready_event(config: &xbox::SessionConfig, session: u64, bitrate_kbps: u32) -> Value {
     json!({
         "event": "ready",
         "session": session,
         "iceServers": config.ice_servers(),
         "heartbeatMs": config.heartbeat.as_millis() as u64,
+        "bitrateKbps": bitrate_kbps,
     })
 }
 
-fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -> Result<(xbox::Streaming, String, xbox::SessionConfig), String> + Send + 'static) {
+/// `cloud`: the stream is from the cloud, which asks for no bitrate.
+fn start_stream(callback: Emit, cloud: bool, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -> Result<(xbox::Streaming, String, xbox::SessionConfig), String> + Send + 'static) {
     if lock(active_slot()).is_some() {
         emit_error(callback, "A stream is already active");
         return;
@@ -359,7 +362,8 @@ fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -
                     streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(),
                     session, ice: xbox::IceGate::default(),
                 });
-                emit_event(callback, ready_event(&config, session));
+                let bitrate = session_store::load_preferences().xbox_bitrate_kbps(cloud).unwrap_or(0);
+                emit_event(callback, ready_event(&config, session, bitrate));
                 let mut heartbeat = xbox::Heartbeat::new(config.heartbeat);
                 thread::spawn(move || {
                     while !cancel.load(Ordering::Relaxed) {
@@ -386,7 +390,7 @@ pub extern "C" fn pw_stream_home(callback: Emit, console_index: usize, height: u
         emit_error(callback, "Not signed in");
         return;
     };
-    start_stream(callback, move |emit, cancel| {
+    start_stream(callback, false, move |emit, cancel| {
         let stream = account.home()?;
         let consoles = stream.consoles()?;
         let console = consoles.get(console_index).ok_or("Console not found")?;
@@ -412,7 +416,7 @@ pub unsafe extern "C" fn pw_stream_cloud(callback: Emit, game_id: *const c_char,
         emit_error(callback, "Game not found");
         return;
     };
-    start_stream(callback, move |emit, cancel| {
+    start_stream(callback, true, move |emit, cancel| {
         emit_event(emit, json!({ "event": "status", "message": "Loading Xbox Cloud catalog…" }));
         let games = cloud::catalog(&account)?;
         let game = games.iter().find(|game| game.id == game_id).ok_or("Game not found")?;
@@ -595,7 +599,8 @@ pub unsafe extern "C" fn pw_is_h264_baseline(profile_level_id: *const c_char) ->
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_munge_offer(text: *const c_char, bitrate: u32, capture: bool) -> *mut c_char {
     let Some(text) = (unsafe { read_string(text) }) else { return std::ptr::null_mut() };
-    let (sdp, extension) = sdp::munge_offer(&text, Some(bitrate), capture);
+    // 0 asks for no bitrate, as a cloud stream does.
+    let (sdp, extension) = sdp::munge_offer(&text, (bitrate > 0).then_some(bitrate), capture);
     json_pointer(json!({ "sdp": sdp, "captureExtension": extension }))
 }
 
@@ -661,8 +666,9 @@ mod tests {
     #[test]
     fn ready_lists_the_ice_servers() {
         let config = xbox::SessionConfig { heartbeat: Duration::from_secs(20), stun: Some("stun://stun.example.org:3478".into()) };
-        assert_eq!(ready_event(&config, 7),
-            json!({"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}));
+        assert_eq!(ready_event(&config, 7, 0),
+            json!({"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000,
+                   "bitrateKbps":0}));
     }
 
     #[test]

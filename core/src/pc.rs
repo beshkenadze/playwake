@@ -314,6 +314,11 @@ pub fn bitrate_kbps(panel: Panel, mbps: u32) -> u32 {
 /// network takes a set bitrate.
 const AUTO_MOST_KBPS: u32 = 100_000;
 
+/// How long a PC stream's sound waits for late packets, in milliseconds. Its
+/// own, not the Xbox Smoothing setting: a PC on the local network needs
+/// little, and its picture waits for nothing.
+pub const AUDIO_JITTER_MS: u32 = 20;
+
 /// Moonlight's default bitrate for a stream (moonlight-qt,
 /// `StreamingPreferences::getDefaultBitrate`): by the pixels, interpolated
 /// between 360p at 1 and 2160p at 40 Mbit/s for 30 fps; by the rate, linear

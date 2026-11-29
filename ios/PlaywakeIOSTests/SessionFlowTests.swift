@@ -56,6 +56,23 @@ struct SessionFlowTests {
 
     private struct Unexpected: Error {}
 
+    /// A PC stream that broke off after it played starts again by the core's
+    /// rule, three times; one the PC wants another app ended for, an Xbox
+    /// stream and a stream that ended without an error do not.
+    @Test func aBrokenPcStreamStartsAgainByTheCoresRule() {
+        let game = PcGame(id: "gamestream://den/2", name: "Steam", pc: "den", running: true, cover: nil,
+                          letter: "S", monogram: "S", hue: 0)
+        let lost = "Lost the PC"
+        #expect(SessionController.retried(after: lost, target: .pc(game), hadVideo: true, retries: 0, asks: false) == game)
+        #expect(SessionController.retried(after: lost, target: .pc(game), hadVideo: false, retries: 1, asks: false) == game)
+        #expect(SessionController.retried(after: lost, target: .pc(game), hadVideo: true, retries: 3, asks: false) == nil)
+        #expect(SessionController.retried(after: lost, target: .pc(game), hadVideo: false, retries: 0, asks: false) == nil)
+        #expect(SessionController.retried(after: lost, target: .pc(game), hadVideo: true, retries: 0, asks: true) == nil)
+        #expect(SessionController.retried(after: nil, target: .pc(game), hadVideo: true, retries: 0, asks: false) == nil)
+        #expect(SessionController.retried(after: lost, target: nil, hadVideo: true, retries: 0, asks: false) == nil)
+        #expect(SessionController.retryStatus(2) == "Lost the PC · reconnecting 2/3…")
+    }
+
     @Test func aPcSearchMessageGoesOnceThePcsCome() {
         withController { controller in
             controller.addPc(address: "192.0.2.1")

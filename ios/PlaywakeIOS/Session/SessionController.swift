@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import UIKit
 
 struct DeviceCode {
@@ -55,13 +56,25 @@ final class SessionController: ObservableObject {
     }
 
     /// In the order the menu shows them.
-    enum MenuItem: CaseIterable {
+    /// The core's stream menu items; the raw values are its codes.
+    enum MenuItem: UInt32, CaseIterable {
         case resume, guide, statistics, mouse, touch, keyboard, controls, reconnect, end
 
-        /// The rows shown: Touch and Keyboard only while the stream takes
-        /// touches, the on-screen pad's editor only with Playwake's pad.
-        static func shown(touches: Bool, customPad: Bool = false) -> [MenuItem] {
-            allCases.filter { (touches || ($0 != .touch && $0 != .keyboard)) && (customPad || $0 != .controls) }
+        /// The rows shown, in the core's order: Touch and Keyboard only while
+        /// the stream takes touches, the on-screen pad's editor only with
+        /// Playwake's pad.
+        static func shown(touches: Bool, customPad: Bool = false, pc: Bool = false) -> [MenuItem] {
+            let offers = pw_menu_offers(pc: pc, statistics: true, mouse: true, touch: touches, controls: customPad)
+            var codes = [UInt32](repeating: 0, count: allCases.count)
+            let count = pw_stream_menu(offers, &codes, codes.count)
+            return codes.prefix(count).compactMap(MenuItem.init(rawValue:))
+        }
+
+        /// The core's title; a row adds the state it shows.
+        func title(pc: Bool) -> String {
+            guard let raw = pw_stream_menu_title(rawValue, pc) else { return "" }
+            defer { pw_free_string(raw) }
+            return String(cString: raw)
         }
     }
 
@@ -91,11 +104,23 @@ final class SessionController: ObservableObject {
     @Published private(set) var overlay = StatsOverlay()
     @Published var target: Target = .home
     @Published var section: Section = .consoles
-    @Published var height: UInt32 = 720 {
-        didSet { UserDefaults.standard.set(Int(height), forKey: "streamHeight") }
+    /// The preferences every client shares; `setPreference` changes them.
+    @Published private(set) var prefs: PlaywakeCore.Preferences
+    /// The Xbox stream's height; a `-streamHeight <height>` launch, as the
+    /// lab scripts start, overrides the saved one without saving it.
+    var height: UInt32 {
+        get { heightOverride ?? prefs.height }
+        set { setPreference("height", newValue) }
+    }
+    private let heightOverride = SessionController.launchHeight(UserDefaults.standard
+        .volatileDomain(forName: UserDefaults.argumentDomain))
+
+    nonisolated static func launchHeight(_ arguments: [String: Any]) -> UInt32? {
+        (arguments["streamHeight"] as? String).flatMap(UInt32.init)
+            .flatMap { PlaywakeCore.choices.xboxHeights.contains($0) ? $0 : nil }
     }
     @Published var statsMode: StatsMode {
-        didSet { if !fixture { UserDefaults.standard.set(statsMode.rawValue, forKey: StatsMode.key) } }
+        didSet { if !fixture, statsMode != prefs.stats { setPreference("stats", statsMode.rawValue) } }
     }
     @Published private(set) var streamTitle = ""
     /// The stream is from a PC: taps and the pointer over the video go to it.
@@ -106,7 +131,8 @@ final class SessionController: ObservableObject {
     /// The on-screen pad's editor is over the open menu.
     @Published var editingPad = false
     @Published var menuSelection = 0
-    @Published var playoutMs: Int
+    /// Smoothing, the core's jitter buffer: Xbox video waits this long for late packets.
+    var playoutMs: Int { prefs.jitterMs }
     @Published var vsyncOn: Bool
     /// The core's preference; a change applies to the next stream.
     @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
@@ -132,17 +158,21 @@ final class SessionController: ObservableObject {
     private var addingPc = false
     private var opensSection = false
     private var streamStartedAt: CFAbsoluteTime = 0
+    /// A PC stream that broke off starts again by the core's rule: the tries
+    /// made, when the stream showed its first frame, and the waiting try.
+    private var retries: UInt32 = 0
+    private var videoAt: TimeInterval?
+    private var retryTask: Task<Void, Never>?
+    /// A try waits to start a broken PC stream again.
+    var retryWaits: Bool { retryTask != nil }
 
     init() {
         let defaults = UserDefaults.standard
-        playoutMs = WebRTCTrials.storedPlayoutMs
-        statsMode = StatsMode.stored(defaults)
+        let prefs = PlaywakeCore.shared.preferences
+        self.prefs = prefs
+        statsMode = prefs.stats
         vsyncOn = defaults.object(forKey: "vsyncOn") == nil
             ? true : defaults.bool(forKey: "vsyncOn")
-        let requested = defaults.integer(forKey: "streamHeight")
-        if [720, 1080, 1440].contains(requested) {
-            height = UInt32(requested)
-        }
         core.onEvent = { [weak self] event in
             self?.handle(event)
         }
@@ -263,17 +293,26 @@ final class SessionController: ObservableObject {
 
     /// `endOther`: the app the user agreed to end on the PC, for this start
     /// only; Reconnect never ends one.
-    func startPc(_ game: PcGame, endOther: UInt32 = 0) {
+    /// `retry`: the core's rule starts the stream again; the user's own start
+    /// gives it its tries anew.
+    func startPc(_ game: PcGame, endOther: UInt32 = 0, retry: Bool = false) {
+        if !retry { retries = 0 }
         beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…")
         let player = PcPlayer(renderer: renderer)
-        player.onFirstFrame = { [weak self] in self?.firstFrame = true }
+        player.onFirstFrame = { [weak self] in
+            self?.firstFrame = true
+            self?.videoAt = ProcessInfo.processInfo.systemUptime
+        }
         player.onMenu = { [weak self] events in self?.handleMenu(events) }
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
-        renderer.setStreamFps(Double(PcStream.panel(screen: screen).fps))
+        renderer.setStreamFps(Double(PcStream.panel(prefs, screen: screen).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, options: PcStream.options(screen: screen), endOther: endOther) { stop(); return }
+        if !player.start(game: game.id, options: PcStream.options(prefs, screen: screen), endOther: endOther) {
+            stop()
+            return
+        }
         pcStatsTask = Task { [weak self] in
             var logged = pw_stream_stats()
             var ticks = 0
@@ -312,6 +351,21 @@ final class SessionController: ObservableObject {
         pcReplace = nil
     }
 
+    /// The PC game to start again after its stream ended with `error`, by the
+    /// core's rule; nil for an Xbox stream or an end without an error.
+    nonisolated static func retried(after error: String?, target: StreamTarget?, hadVideo: Bool, retries: UInt32,
+                                    asks: Bool) -> PcGame? {
+        guard error != nil, case .pc(let game) = target,
+              pw_pc_tries_again(hadVideo, retries, asks) else { return nil }
+        return game
+    }
+
+    nonisolated static func retryStatus(_ attempt: UInt32) -> String {
+        guard let raw = pw_pc_retry_status(attempt) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
+    }
+
     /// What to ask after a PC stream ended: whether to end the other app the
     /// PC runs, when it refused to end it for `target` without consent.
     nonisolated static func replaceAsked(after target: StreamTarget?, other: PcOtherApp?) -> PcReplace? {
@@ -329,12 +383,52 @@ final class SessionController: ObservableObject {
     /// the app is relaunched; stop the stream so the change is not mistaken
     /// for a live tweak.
     func setPlayoutMs(_ value: Int) {
-        playoutMs = value
-        UserDefaults.standard.set(value, forKey: "playoutMs")
+        guard setPreference("jitter_ms", value) else {
+            status = "Smoothing could not be saved"
+            return
+        }
         if streaming {
             stop()
-            status = "Smoothing \(value) ms saved — relaunch Playwake to apply"
+            status = "Smoothing \(playoutMs) ms saved — relaunch Playwake to apply"
         }
+    }
+
+    /// Saves a preference by the core's JSON key; the core keeps it within
+    /// what the settings offer, and a new value applies to the next stream.
+    @discardableResult
+    func setPreference(_ key: String, _ value: Any) -> Bool {
+        // Settings a failed first move left in UserDefaults go first; if they
+        // still cannot move, this one's old copy goes, so a later move cannot
+        // put it over the new value.
+        let takesOld = !fixture
+        let moved = takesOld && OldSettings.move()
+        let saved = core.updatePreferences([key: value])
+        if saved, takesOld, !moved { OldSettings.forget(key) }
+        if !saved { LabLog.write("settings: \(key) not saved") }
+        prefs = core.preferences
+        return saved
+    }
+
+    /// A binding to the preference at `path`, saved under the core's `key`.
+    func preference<Value>(_ path: KeyPath<PlaywakeCore.Preferences, Value>, _ key: String) -> Binding<Value> {
+        Binding(get: { self.prefs[keyPath: path] }, set: { self.setPreference(key, $0) })
+    }
+
+    /// The Xbox bitrate `steps` steps up or down; `wraps` goes from the
+    /// highest to the lowest.
+    func stepXboxBitrate(_ steps: Int, wraps: Bool = false) {
+        let current = prefs.bitrateMbps
+        var next = PlaywakeCore.nextXboxBitrate(current, steps: steps)
+        if wraps, next == current { next = PlaywakeCore.nextXboxBitrate(current, steps: -Int(UInt16.max)) }
+        setPreference("bitrate_mbps", next)
+    }
+
+    /// The PC bitrate `steps` steps up or down, Auto below the lowest.
+    func stepPcBitrate(_ steps: Int, wraps: Bool = false) {
+        let current = prefs.pcBitrateMbps
+        var next = PlaywakeCore.nextPcBitrate(current, steps: steps)
+        if wraps, next == current { next = 0 }
+        setPreference("pc_bitrate", next)
     }
 
     /// Applies live: CAMetalLayer.displaySyncEnabled can change mid-stream.
@@ -396,6 +490,12 @@ final class SessionController: ObservableObject {
     }
 
     func stop() {
+        // Leaving the stream leaves a waiting try too, and its status.
+        if let waiting = retryTask {
+            waiting.cancel()
+            retryTask = nil
+            pcStatus = ""
+        }
         rtc?.stop()
         rtc = nil
         pcPlayer?.stop()
@@ -436,7 +536,7 @@ final class SessionController: ObservableObject {
 
     var menuItems: [MenuItem] {
         MenuItem.shown(touches: streamTakesTouches,
-                       customPad: VirtualPad.editable(style: .stored(), mode: .stored()))
+                       customPad: VirtualPad.editable(style: .stored(), mode: .stored()), pc: pcStream)
     }
 
     /// The game a pad layout of its own is kept for: a home console's stream
@@ -500,6 +600,9 @@ final class SessionController: ObservableObject {
     }
 
     private func beginStreaming(_ target: StreamTarget, title: String, status: String = "Starting the Xbox session…") {
+        // A stream the user starts while a try waits replaces the try.
+        retryTask?.cancel()
+        retryTask = nil
         lastTarget = target
         if case .pc = target { pcStream = true } else { pcStream = false }
         streamTitle = title
@@ -555,8 +658,8 @@ final class SessionController: ObservableObject {
             cloud = games
         case .status(let message):
             status = message
-        case .ready(let stun, _, let session):
-            startMedia(stun: stun.first, session: session)
+        case .ready(let stun, _, let session, let bitrateKbps):
+            startMedia(stun: stun.first, session: session, bitrateKbps: bitrateKbps)
         case .done:
             device = nil
             if account == .signingIn {
@@ -596,8 +699,29 @@ final class SessionController: ObservableObject {
             LabLog.write("pc: stream ended \(error ?? "")\(other.map { " (runs app \($0.app) \($0.name))" } ?? "")")
             // A stream that was replaced or stopped already is not this one.
             if session == pcPlayer?.session, streaming {
+                let hadVideo = firstFrame
+                if let at = videoAt, ProcessInfo.processInfo.systemUptime - at >= Double(pw_pc_retry_stable_ms()) / 1000 {
+                    retries = 0
+                }
+                videoAt = nil
                 stop()
-                pcReplace = Self.replaceAsked(after: lastTarget, other: other)
+                let asked = Self.replaceAsked(after: lastTarget, other: other)
+                if let game = Self.retried(after: error, target: lastTarget, hadVideo: hadVideo, retries: retries,
+                                           asks: asked != nil) {
+                    retries += 1
+                    LabLog.write("pc: try \(retries) after \(error ?? "")")
+                    pcStatus = Self.retryStatus(retries)
+                    retryTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(Int(pw_pc_retry_pause_ms())))
+                        guard !Task.isCancelled, let self else { return }
+                        self.retryTask = nil
+                        // Never ends another app: the user agreed to that once, for the first start.
+                        self.startPc(game, retry: true)
+                    }
+                    return
+                }
+                retries = 0
+                pcReplace = asked
                 pcStatus = pcReplace == nil ? error ?? "" : ""
             }
         case .pcError(let message):
@@ -609,7 +733,7 @@ final class SessionController: ObservableObject {
         }
     }
 
-    private func startMedia(stun: String?, session: UInt64) {
+    private func startMedia(stun: String?, session: UInt64, bitrateKbps: UInt32) {
         guard streaming else { return }
         renderer.setStreamFps(Double(pw_xbox_fps()))
         let rtc = XboxRTC(renderer: renderer)
@@ -643,17 +767,9 @@ final class SessionController: ObservableObject {
         }
         self.rtc = rtc
         Gamepad.shared.start()
-        let dimensions = resolution(height)
-        rtc.start(.init(stun: stun, session: session, bitrateKbps: 20_000,
-                        width: dimensions.0, height: dimensions.1))
-    }
-
-    private func resolution(_ height: UInt32) -> (UInt32, UInt32) {
-        switch height {
-        case 1080: return (1920, 1080)
-        case 1440: return (2560, 1440)
-        default: return (1280, 720)
-        }
+        let dimensions = PlaywakeCore.xboxDimensions(height: height)
+        rtc.start(.init(stun: stun, session: session, bitrateKbps: bitrateKbps,
+                        width: dimensions.width, height: dimensions.height))
     }
 
     #if DEBUG
@@ -778,16 +894,11 @@ struct StatsOverlay: Equatable {
 }
 
 /// How much of the statistics a stream shows.
-enum StatsMode: String, CaseIterable {
+enum StatsMode: String, CaseIterable, Decodable {
     case off, compact, detailed
 
+    /// A fixture's mode, given as `-statsMode <mode>`.
     static let key = "statsMode"
-
-    /// The mode saved; the earlier on/off switch reads as detailed.
-    static func stored(_ defaults: UserDefaults = .standard) -> StatsMode {
-        defaults.string(forKey: key).flatMap(StatsMode.init(rawValue:))
-            ?? (defaults.bool(forKey: "showStats") ? .detailed : .off)
-    }
 
     /// The next mode the stream menu's Statistics row steps to.
     var next: StatsMode {
