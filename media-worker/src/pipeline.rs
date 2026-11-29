@@ -644,10 +644,15 @@ mod tests {
         let map = sample.buffer().unwrap().map_readable().unwrap();
         // BGRx, 1280 pixels a row: the first row is a border, the middle one the frame.
         let pixel = |row: usize| map[row * 1280 * 4..row * 1280 * 4 + 3].to_vec();
-        assert_eq!(pixel(0), [0, 0, 0], "{decoder}: the frame was stretched over the top border");
-        assert_eq!(pixel(799), [0, 0, 0], "{decoder}: the frame was stretched over the bottom border");
-        // White, give or take the colour conversion's rounding.
-        assert!(pixel(400).iter().all(|value| *value > 240), "{decoder}: no frame in the middle");
+        // 1280×720 in 1280×800: 40 black rows above and below. White, give or
+        // take the colour conversion's rounding.
+        let white = |row: usize| pixel(row).iter().all(|value| *value > 240);
+        for row in [0, 39, 760, 799] {
+            assert_eq!(pixel(row), [0, 0, 0], "{decoder}: row {row} should be a border");
+        }
+        for row in [40, 400, 759] {
+            assert!(white(row), "{decoder}: row {row} should be the frame");
+        }
     }
 
     #[test]
