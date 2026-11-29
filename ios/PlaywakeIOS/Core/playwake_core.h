@@ -114,7 +114,16 @@ enum {
     PW_ROUTE_KEY_NEXT = 1 << 3,
     PW_ROUTE_KEY_ACTIVATE = 1 << 4,
     PW_ROUTE_KEY_BACK = 1 << 5,
+    /* View+Menu+LB+RB ends the stream; View+LB+RB+X steps the statistics. */
+    PW_ROUTE_QUIT = 1 << 6,
+    PW_ROUTE_STATS = 1 << 7,
 };
+/* The wire bit of the button the core labels `label` ("A", "LB"…), 0 for none. */
+uint16_t pw_button_bit(const char *label);
+/* The chords: 0 opens the stream menu, 1 ends the stream, 2 steps the statistics. */
+uint16_t pw_route_chord(uint32_t chord);
+/* A chord's buttons as help names them; free with pw_free_string. */
+char *pw_chord_label(uint16_t mask);
 pw_route *pw_route_new(void);
 void pw_route_free(pw_route *route);
 /* Rewrites `pad` with what may reach the console; returns PW_ROUTE_* bits. */

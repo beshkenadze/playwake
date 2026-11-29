@@ -232,6 +232,14 @@ final class PlaywakeCore {
         pw_next_pc_bitrate(current, Int32(steps))
     }
 
+    /// A controller chord as help names it: 0 opens the stream menu, 1 ends
+    /// the stream, 2 steps the statistics.
+    static func chordLabel(_ chord: UInt32) -> String {
+        guard let raw = pw_chord_label(pw_route_chord(chord)) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
+    }
+
     /// The width and height of the Xbox stream `height` pixels high.
     static func xboxDimensions(height: UInt32) -> (width: UInt32, height: UInt32) {
         var width: UInt32 = 0, tall: UInt32 = 0

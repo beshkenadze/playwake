@@ -500,10 +500,12 @@ struct SettingsView: View {
                     }
                 }
                 #if targetEnvironment(macCatalyst)
-                LabeledContent("Stream menu", value: "View + Menu or ⌘K")
+                LabeledContent("Stream menu", value: "\(PlaywakeCore.chordLabel(0)) or ⌘K")
                 #else
-                LabeledContent("Stream menu", value: "View + Menu or tap")
+                LabeledContent("Stream menu", value: "\(PlaywakeCore.chordLabel(0)) or tap")
                 #endif
+                LabeledContent("End stream", value: PlaywakeCore.chordLabel(1))
+                LabeledContent("Statistics", value: PlaywakeCore.chordLabel(2))
                 if VirtualPad.supported {
                     Picker("On-screen controller", selection: $virtualPad) {
                         Text("Auto").tag(VirtualPad.Mode.auto)

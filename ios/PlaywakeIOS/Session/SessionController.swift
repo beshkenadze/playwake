@@ -572,6 +572,12 @@ final class SessionController: ObservableObject {
     }
 
     private func handleMenu(_ events: UInt32) {
+        // Moonlight's chords, from the controller whether the menu is open or not.
+        if events & UInt32(PW_ROUTE_QUIT) != 0 {
+            stop()
+            return
+        }
+        if events & UInt32(PW_ROUTE_STATS) != 0 { statsMode = statsMode.next }
         if events & UInt32(PW_ROUTE_MENU_OPENED) != 0 {
             menuOpen = true
             menuSelection = 0

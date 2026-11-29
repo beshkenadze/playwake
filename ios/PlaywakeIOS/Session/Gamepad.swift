@@ -11,24 +11,26 @@ final class Gamepad: ObservableObject {
         var rt: UInt16 = 0
     }
 
-    // Wire masks mirrored from media-worker/src/input.rs: X is 64 and Y 128,
-    // so the top face button (Y) is 128 and the left one (X) is 64.
+    /// The wire bits from the core's button table (`input::Button`), by the
+    /// core's labels: the top face button is Y, the left one X.
     enum Button {
-        static let south: UInt16 = 16
-        static let east: UInt16 = 32
-        static let north: UInt16 = 128
-        static let west: UInt16 = 64
-        static let view: UInt16 = 8
-        static let menu: UInt16 = 4
-        static let guide: UInt16 = 2
-        static let leftShoulder: UInt16 = 4096
-        static let rightShoulder: UInt16 = 8192
-        static let leftThumb: UInt16 = 16384
-        static let rightThumb: UInt16 = 32768
-        static let dpadUp: UInt16 = 256
-        static let dpadDown: UInt16 = 512
-        static let dpadLeft: UInt16 = 1024
-        static let dpadRight: UInt16 = 2048
+        static let south = bit("A")
+        static let east = bit("B")
+        static let north = bit("Y")
+        static let west = bit("X")
+        static let view = bit("View")
+        static let menu = bit("Menu")
+        static let guide = bit("Guide")
+        static let leftShoulder = bit("LB")
+        static let rightShoulder = bit("RB")
+        static let leftThumb = bit("LS")
+        static let rightThumb = bit("RS")
+        static let dpadUp = bit("Up")
+        static let dpadDown = bit("Down")
+        static let dpadLeft = bit("Left")
+        static let dpadRight = bit("Right")
+
+        private static func bit(_ label: String) -> UInt16 { pw_button_bit(label) }
     }
 
     /// The system on-screen pad (`GCVirtualController`) is `touch`; a
