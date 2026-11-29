@@ -116,6 +116,13 @@ final class TouchInputUITests: XCTestCase {
         }
         attach("keyboard")
         app.typeText("hi")
+        // With a keyboard GameController reports, the app leaves typing to it
+        // and drops the field's text, so that a physical key does not type
+        // twice. The simulator can report its Mac keyboard while it shows the
+        // on-screen keys, and its synthesized keys never reach GameController.
+        if waitForJournal(app, toContain: "dropped h: GameController keyboard", timeout: 2) {
+            throw XCTSkip("the simulator reports a GameController keyboard; the on-screen keys cannot be checked")
+        }
         XCTAssertTrue(waitForJournal(app, toContain: "text h\ntext i"), journal(app))
         app.typeText("\n")
         XCTAssertTrue(waitForJournal(app, toContain: "key 0x28 down"), journal(app))

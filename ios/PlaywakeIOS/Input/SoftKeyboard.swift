@@ -49,13 +49,19 @@ final class SoftKeyboard: ObservableObject {
     /// From the keyboard itself. A physical keyboard types through
     /// `KeyboardMouse`; its keys reaching this field too would type twice.
     func typed(_ text: String) {
-        guard GCKeyboard.coalesced == nil else { return }
+        guard GCKeyboard.coalesced == nil else { return dropped(text) }
         send(keys.type(text))
     }
 
     func deleteBackward() {
-        guard GCKeyboard.coalesced == nil else { return }
+        guard GCKeyboard.coalesced == nil else { return dropped("⌫") }
         send(keys.press(StickyKeys.backspace))
+    }
+
+    private func dropped(_ text: String) {
+        #if DEBUG
+        InputJournal.shared.write("dropped \(text): GameController keyboard")
+        #endif
     }
 
     /// From the bar over the keyboard.
