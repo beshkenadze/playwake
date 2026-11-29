@@ -162,6 +162,13 @@ fn selftest() -> i32 {
     if gst::ElementFactory::find("vapostproc").is_none() {
         println!("[warn] vapostproc missing: VA-API GPU path unavailable, software decode still works");
     }
+    // The core's decoder choice for this device, with what the hardware decoder does.
+    for codec in [gamestream::Codec::H264, gamestream::Codec::Hevc] {
+        match pipeline::choose_decoder(codec) {
+            Ok((decoder, _, hardware)) => println!("[ok]   {codec:?} decoder {decoder} (hardware: {hardware:?})"),
+            Err(error) => println!("[warn] {codec:?} decoder: {error}"),
+        }
+    }
     let devices = evdev::enumerate().count();
     if devices > 0 {
         println!("[ok]   evdev ({devices} input devices)");
