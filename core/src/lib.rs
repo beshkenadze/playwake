@@ -4,6 +4,7 @@
 
 pub mod cloud;
 pub mod covers;
+pub mod decoder;
 pub mod device;
 pub mod handshake;
 pub mod input;

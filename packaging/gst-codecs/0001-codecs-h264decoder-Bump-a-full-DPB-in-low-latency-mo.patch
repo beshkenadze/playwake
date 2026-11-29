@@ -1,0 +1,261 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aleksandr Beshkenadze <beshkenadze@gmail.com>
+Date: Sun, 29 Nov 2026 15:58:12 +0200
+Subject: [PATCH] codecs: h264decoder: Bump a full DPB in low-latency mode
+
+In low-latency mode, gst_h264_dpb_needs_bump() falls back to the normal
+C.4.5.3 rules as soon as the DPB has no empty frame buffer. After the
+current picture is stored, finish_picture() asks again with to_insert NULL,
+and the normal rules never bump in that case. With a DPB of one frame, which
+a stream without reordering signals through max_dec_frame_buffering 1 and
+num_reorder_frames 0, the DPB is full after every picture, so every picture
+is output only when the next one is decoded: one frame of extra latency.
+
+Check for a full DPB after the two rules that follow from the bitstream,
+POC type 2 and num_reorder_frames, so they also apply to a full DPB. The
+other low-latency rules still need a free frame buffer.
+---
+ .../gst-libs/gst/codecs/gsth264picture.c      |  31 ++--
+ .../tests/check/libs/h264picture.c            | 162 ++++++++++++++++++
+ .../gst-plugins-bad/tests/check/meson.build   |   1 +
+ 3 files changed, 180 insertions(+), 14 deletions(-)
+ create mode 100644 subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
+
+diff --git a/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c b/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
+index b49bfcd..97e09db 100644
+--- a/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
++++ b/subprojects/gst-plugins-bad/gst-libs/gst/codecs/gsth264picture.c
+@@ -722,26 +722,12 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
+     if (gst_h264_dpb_get_interlaced (dpb))
+       goto normal_bump;
+ 
+-    /* Equal to normal bump. */
+-    if (!gst_h264_dpb_has_empty_frame_buffer (dpb))
+-      goto normal_bump;
+-
+     /* In case of POC type 2, decoding order is equal to output order */
+     if (picture->pic_order_cnt_type == 2) {
+       GST_TRACE ("POC type == 2, bumping");
+       return TRUE;
+     }
+ 
+-    /* 7.4.1.2.2: The values of picture order count for the coded pictures
+-       in consecutive access units in decoding order containing non-reference
+-       pictures shall be non-decreasing. Safe. */
+-    if (dpb->last_output_non_ref && !is_ref_picture) {
+-      g_assert (dpb->last_output_poc < G_MAXINT32);
+-      GST_TRACE ("Continuous non-reference frame poc: %d -> %d,"
+-          " bumping for low-latency.", dpb->last_output_poc, lowest_poc);
+-      return TRUE;
+-    }
+-
+     /* num_reorder_frames indicates the maximum number of frames, that
+        precede any frame in the coded video sequence in decoding order
+        and follow it in output order. Safe. */
+@@ -763,6 +749,23 @@ gst_h264_dpb_needs_bump (GstH264Dpb * dpb, GstH264Picture * to_insert,
+       }
+     }
+ 
++    /* Equal to normal bump. The two rules above follow from the bitstream,
++       so they also apply to a full DPB: after the current picture is stored
++       the normal rules never bump, and with a DPB of one frame every picture
++       would wait for the next one. */
++    if (!gst_h264_dpb_has_empty_frame_buffer (dpb))
++      goto normal_bump;
++
++    /* 7.4.1.2.2: The values of picture order count for the coded pictures
++       in consecutive access units in decoding order containing non-reference
++       pictures shall be non-decreasing. Safe. */
++    if (dpb->last_output_non_ref && !is_ref_picture) {
++      g_assert (dpb->last_output_poc < G_MAXINT32);
++      GST_TRACE ("Continuous non-reference frame poc: %d -> %d,"
++          " bumping for low-latency.", dpb->last_output_poc, lowest_poc);
++      return TRUE;
++    }
++
+     /* Bump leading picture with the negative POC if already found positive
+        POC. It's even impossible to insert another negative POC after the
+        positive POCs. Almost safe. */
+diff --git a/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c b/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
+new file mode 100644
+index 0000000..10ac423
+--- /dev/null
++++ b/subprojects/gst-plugins-bad/tests/check/libs/h264picture.c
+@@ -0,0 +1,162 @@
++/* GStreamer
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Library General Public
++ * License as published by the Free Software Foundation; either
++ * version 2 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Library General Public License for more details.
++ *
++ * You should have received a copy of the GNU Library General Public
++ * License along with this library; if not, write to the
++ * Free Software Foundation, Inc., 51 Franklin St, Fifth Floor,
++ * Boston, MA 02110-1301, USA.
++ */
++
++#include <gst/check/gstcheck.h>
++#include <gst/codecs/gsth264picture.h>
++
++static GstH264Picture *
++new_frame (gint poc, gboolean reference)
++{
++  GstH264Picture *picture = gst_h264_picture_new ();
++
++  picture->pic_order_cnt = poc;
++  if (reference) {
++    picture->ref = GST_H264_PICTURE_REF_SHORT_TERM;
++    picture->ref_pic = TRUE;
++  }
++
++  return picture;
++}
++
++static GstH264Picture *
++new_reference_frame (gint poc)
++{
++  return new_frame (poc, TRUE);
++}
++
++/* A stream without reordering whose VUI says max_dec_frame_buffering 1 and
++ * num_reorder_frames 0, such as a game or camera stream: every stored frame
++ * fills the DPB. In low-latency mode each frame must be output as soon as it
++ * is stored, not when the next frame arrives. */
++GST_START_TEST (test_h264_dpb_low_latency_bump_full_dpb)
++{
++  GstH264Dpb *dpb = gst_h264_dpb_new ();
++  gint poc;
++
++  gst_h264_dpb_set_max_num_frames (dpb, 1);
++  gst_h264_dpb_set_max_num_reorder_frames (dpb, 0);
++
++  for (poc = 0; poc <= 8; poc += 2) {
++    GstH264Picture *picture = new_reference_frame (poc);
++    GstH264Picture *out;
++
++    /* Sliding window marking with num_ref_frames 1 frees the buffer */
++    gst_h264_dpb_mark_all_non_ref (dpb);
++    gst_h264_dpb_delete_unused (dpb);
++    fail_if (gst_h264_dpb_needs_bump (dpb, picture,
++            GST_H264_DPB_BUMP_LOW_LATENCY));
++
++    gst_h264_dpb_add (dpb, picture);
++    fail_if (gst_h264_dpb_has_empty_frame_buffer (dpb));
++
++    /* C.4.5.3 still waits in normal latency mode */
++    fail_if (gst_h264_dpb_needs_bump (dpb, NULL,
++            GST_H264_DPB_BUMP_NORMAL_LATENCY));
++
++    fail_unless (gst_h264_dpb_needs_bump (dpb, NULL,
++            GST_H264_DPB_BUMP_LOW_LATENCY));
++    out = gst_h264_dpb_bump (dpb, FALSE);
++    fail_unless (out != NULL);
++    fail_unless_equals_int (out->pic_order_cnt, poc);
++    gst_h264_picture_unref (out);
++
++    fail_if (gst_h264_dpb_needs_bump (dpb, NULL,
++            GST_H264_DPB_BUMP_LOW_LATENCY));
++  }
++
++  gst_h264_dpb_free (dpb);
++}
++
++GST_END_TEST;
++
++/* A stream that reorders one frame in a DPB of one frame: IDR 0, P 2, then
++ * a non-reference B 1, which the decoder outputs directly because it
++ * precedes P 2. P 2 must wait in the full DPB, also in very-low-latency
++ * mode, or it would come before B 1. */
++GST_START_TEST (test_h264_dpb_full_dpb_keeps_reorder)
++{
++  GstH264Dpb *dpb = gst_h264_dpb_new ();
++  GstH264Picture *out;
++
++  gst_h264_dpb_set_max_num_frames (dpb, 1);
++  gst_h264_dpb_set_max_num_reorder_frames (dpb, 1);
++
++  gst_h264_dpb_add (dpb, new_reference_frame (0));
++  gst_h264_dpb_mark_all_non_ref (dpb);
++  out = gst_h264_dpb_bump (dpb, FALSE);
++  fail_unless (out != NULL);
++  fail_unless_equals_int (out->pic_order_cnt, 0);
++  gst_h264_picture_unref (out);
++
++  gst_h264_dpb_add (dpb, new_reference_frame (2));
++  fail_if (gst_h264_dpb_needs_bump (dpb, NULL,
++          GST_H264_DPB_BUMP_VERY_LOW_LATENCY));
++
++  gst_h264_dpb_free (dpb);
++}
++
++GST_END_TEST;
++
++/* Decoding order I 0, P 8, b 1, b 5, B 2 (reference) with three frame
++ * buffers and two reordered frames. Once b 1 is out, I 0 (still a
++ * reference), P 8 and b 5 fill the DPB; b 5 must wait for B 2, although the
++ * last output picture was a non-reference one. */
++GST_START_TEST (test_h264_dpb_full_dpb_waits_after_non_reference)
++{
++  GstH264Dpb *dpb = gst_h264_dpb_new ();
++  GstH264Picture *out;
++  gint poc;
++
++  gst_h264_dpb_set_max_num_frames (dpb, 3);
++  gst_h264_dpb_set_max_num_reorder_frames (dpb, 2);
++
++  gst_h264_dpb_add (dpb, new_frame (0, TRUE));
++  gst_h264_dpb_add (dpb, new_frame (8, TRUE));
++  gst_h264_dpb_add (dpb, new_frame (1, FALSE));
++  for (poc = 0; poc <= 1; poc++) {
++    out = gst_h264_dpb_bump (dpb, FALSE);
++    fail_unless (out != NULL);
++    fail_unless_equals_int (out->pic_order_cnt, poc);
++    gst_h264_picture_unref (out);
++  }
++
++  gst_h264_dpb_add (dpb, new_frame (5, FALSE));
++  fail_if (gst_h264_dpb_has_empty_frame_buffer (dpb));
++  fail_if (gst_h264_dpb_needs_bump (dpb, NULL,
++          GST_H264_DPB_BUMP_LOW_LATENCY));
++
++  gst_h264_dpb_free (dpb);
++}
++
++GST_END_TEST;
++
++static Suite *
++h264picture_suite (void)
++{
++  Suite *s = suite_create ("H264 Picture");
++  TCase *tc_chain = tcase_create ("dpb");
++
++  suite_add_tcase (s, tc_chain);
++  tcase_add_test (tc_chain, test_h264_dpb_low_latency_bump_full_dpb);
++  tcase_add_test (tc_chain, test_h264_dpb_full_dpb_keeps_reorder);
++  tcase_add_test (tc_chain, test_h264_dpb_full_dpb_waits_after_non_reference);
++
++  return s;
++}
++
++GST_CHECK_MAIN (h264picture);
+diff --git a/subprojects/gst-plugins-bad/tests/check/meson.build b/subprojects/gst-plugins-bad/tests/check/meson.build
+index eddac3c..e90463c 100644
+--- a/subprojects/gst-plugins-bad/tests/check/meson.build
++++ b/subprojects/gst-plugins-bad/tests/check/meson.build
+@@ -93,6 +93,7 @@ base_tests = [
+   [['elements/wasapi.c'], host_machine.system() != 'windows', ],
+   [['elements/wasapi2.c'], host_machine.system() != 'windows', ],
+   [['libs/h264parser.c'], false, [gstcodecparsers_dep]],
++  [['libs/h264picture.c'], false, [gstcodecs_dep]],
+   [['libs/h265parser.c'], false, [gstcodecparsers_dep]],
+   [['libs/h266parser.c'], false, [gstcodecparsers_dep]],
+   [['libs/insertbin.c'], false, [gstinsertbin_dep]],
+-- 
+2.56.1
+

@@ -31,6 +31,8 @@ mod pc;
 #[cfg(target_os = "linux")]
 mod present;
 #[cfg(target_os = "linux")]
+mod probe;
+#[cfg(target_os = "linux")]
 mod scene;
 #[cfg(target_os = "linux")]
 mod webrtc;

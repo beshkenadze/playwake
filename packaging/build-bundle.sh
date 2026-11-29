@@ -4,7 +4,8 @@
 #
 # Default: build inside an ubuntu:22.04 Docker container (glibc 2.35, so the
 # binary runs on any newer SteamOS). On a Linux x86_64 host with cargo and the
-# build dependencies installed, pass --native to build directly.
+# build dependencies installed, pass --native to build directly. Both need
+# Docker for the patched libgstcodecs, built from SteamOS's own packages.
 set -euo pipefail
 
 repo_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
@@ -30,6 +31,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$out"
+"$repo_root/packaging/gst-codecs/build.sh" "$out/gst-codecs"
 
 # Shared build/package steps. SRC = repo, OUT = artifact directory.
 build_steps=$(cat <<'EOS'
@@ -65,6 +67,9 @@ find "$bundle/runtime/usr/lib/gstreamer-1.0" -name '*.so' \
     ! -name libgstwebrtc.so ! -name libgstdtls.so ! -name libgstsrtp.so \
     ! -name libgstsctp.so ! -name libgstva.so ! -name libgstlibav.so -delete
 rm -rf "$bundle/runtime/usr/include" "$bundle/runtime/usr/lib/pkgconfig"
+# SteamOS's libgstcodecs holds each H.264 frame until the next one arrives; the
+# worker loads this patched build from the runtime first (packaging/gst-codecs).
+install -m644 "$OUT/gst-codecs/libgstcodecs-1.0.so.0" "$bundle/runtime/usr/lib/"
 printf '%s\n' "$version" > "$bundle/VERSION"
 (cd "$bundle" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
 tar -czf "$OUT/$name.tar.gz" -C "$OUT" "$name"
