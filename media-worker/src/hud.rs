@@ -118,7 +118,7 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
                 if st.lsfg { "on" } else { "off" }),
             format!("Video {}", stats.bitrate()),
-            format!("RTT {} · jitter {} · RTP lost {}", ms(rtt), ms(jitter), loss),
+            transport_line(rtt.map(|_| ms(rtt)), &ms(jitter), &loss),
             latency_line,
             format!("Queue {} · queue drops ~{} · sink drops {}", depth, drops, sink_drops),
         ];
@@ -281,8 +281,21 @@ fn signed(structure: &gstreamer::Structure, key: &str) -> Option<i64> {
         .or_else(|| structure.get::<f64>(key).ok().map(|v| v as i64))
 }
 
+/// The detail line of the transport: a round trip not known is left out, as
+/// a SteamOS Xbox stream's WebRTC reports none.
+fn transport_line(rtt: Option<String>, jitter: &str, lost: &str) -> String {
+    [rtt.map(|rtt| format!("RTT {rtt}")), Some(format!("jitter {jitter} · RTP lost {lost}"))]
+        .into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_transport_line_leaves_an_unknown_round_trip_out() {
+        assert_eq!(super::transport_line(None, "0.40 ms", "0"), "jitter 0.40 ms · RTP lost 0");
+        assert_eq!(super::transport_line(Some("4 ms".into()), "—", "—"), "RTT 4 ms · jitter — · RTP lost —");
+    }
+
     #[test]
     fn the_compact_line_shows_what_the_iphone_shows() {
         // A PC stream: the core's loss and round trip.
@@ -298,7 +311,7 @@ mod tests {
         // An Xbox stream before its second sample: loss not known yet; its
         // codec from WebRTC, its picture from the decoder.
         let stats = super::hud_stats(None, (1, 20.0), (1280, 720), (60.0, 60.0), 10.0, None, None);
-        assert_eq!(stats.compact(), "H.264 · 1280×720@60 · 60 fps · RTT — · loss — · 10/20 Mb/s");
+        assert_eq!(stats.compact(), "H.264 · 1280×720@60 · 60 fps · loss — · 10/20 Mb/s");
     }
 
     #[test]
