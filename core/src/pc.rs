@@ -388,7 +388,8 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
     let info = host.info(&identity)?;
     if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
     if hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
-    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume), width, height,
+    let listed = |copy| host.apps(&identity).is_ok_and(|apps| apps.iter().any(|app| app.id == copy));
+    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume, listed), width, height,
         fps: request.fps, hdr, host_audio: false,
         end_other: request.end_other };
     let session = host.launch(&identity, &info, &launch)?;
@@ -558,7 +559,7 @@ fn listed(apps: Vec<(u32, String)>, current: u32) -> Vec<(u32, String, bool, Opt
     let ranked = |title: &str| title != title.trim_start();
     // Only the first ranked entry names a game: the controls ("  Resume") have no twin.
     // A copy only of the app the PC runs, or when it reports none.
-    let copy_of = |app: u32, title: &str| apps.iter().find(|(_, other)| ranked(other) && other.trim() == title)
+    let copy_of = |app: u32, title: &str| apps.iter().find(|(_, other)| ranked(other) && other.trim() == title.trim())
         .map(|&(copy, _)| copy).filter(|_| !ranked(title) && (current == 0 || current == app));
     let copies: Vec<u32> = apps.iter().filter_map(|(app, title)| copy_of(*app, title)).collect();
     apps.iter().filter(|(app, _)| !copies.contains(app))
@@ -570,9 +571,13 @@ fn listed(apps: Vec<(u32, String)>, current: u32) -> Vec<(u32, String, bool, Opt
 }
 
 /// The app to launch for `app`: its resume-only copy while the host reports
-/// no current app, as the configured app would start the game again.
-fn launch_app(current: u32, app: u32, resume: Option<u32>) -> u32 {
-    if current == 0 { resume.unwrap_or(app) } else { app }
+/// no current app and still lists the copy (`listed`), as the configured
+/// app would start the game again; once the game has ended, the app.
+fn launch_app(current: u32, app: u32, resume: Option<u32>, listed: impl FnOnce(u32) -> bool) -> u32 {
+    match resume {
+        Some(copy) if current == 0 && listed(copy) => copy,
+        _ => app,
+    }
 }
 
 /// A part of a PC's app grid, in the grid's order.
@@ -1052,6 +1057,9 @@ mod tests {
             "1748257908 Balatro", "1496653982 Desktop", "2147483516 Remote Input"];
         assert_eq!(names(0), expected);
         assert_eq!(names(506283281), expected);
+        // The host's title may end in a space too.
+        let spaced = listed(vec![(9, "  Hades".into()), (2, "Hades ".into())], 0);
+        assert_eq!(spaced, [(2, "Hades".into(), true, Some(9))]);
         // A host without copies: the current app runs.
         let plain = listed(vec![(1, "Desktop".into()), (2, "Hades".into())], 2);
         assert_eq!(plain, [(1, "Desktop".into(), false, None), (2, "Hades".into(), true, None)]);
@@ -1064,10 +1072,12 @@ mod tests {
     #[test]
     fn a_running_game_continues_by_its_copy_only_when_the_pc_reports_no_current_app() {
         // The configured app would start the game again; the copy continues it.
-        assert_eq!(launch_app(0, 506283281, Some(1580025105)), 1580025105);
+        assert_eq!(launch_app(0, 506283281, Some(1580025105), |_| true), 1580025105);
+        // Once the game has ended, its copy is gone and the configured app starts it.
+        assert_eq!(launch_app(0, 506283281, Some(1580025105), |_| false), 506283281);
         // With a current app, the host resumes the configured one; the copy would be another app to it.
-        assert_eq!(launch_app(506283281, 506283281, Some(1580025105)), 506283281);
-        assert_eq!(launch_app(0, 7, None), 7);
+        assert_eq!(launch_app(506283281, 506283281, Some(1580025105), |_| true), 506283281);
+        assert_eq!(launch_app(0, 7, None, |_| true), 7);
     }
 
     #[test]
