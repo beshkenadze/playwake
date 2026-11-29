@@ -235,6 +235,19 @@ pub fn pc_panel(prefs: &Preferences, lsfg: bool) -> crate::pc::Panel {
     crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(lsfg)
 }
 
+/// The worker's `start` for a PC stream; `pc` is what the stream asks the PC.
+#[allow(clippy::too_many_arguments)]
+fn pc_start(prefs: &Preferences, panel: crate::pc::Panel, bitrate: u32, vulkan: bool, lsfg: bool, windowed: bool,
+            console_name: &str, pc: Value) -> Value {
+    json!({"action":"start","bitrate":bitrate,"jitter_ms":crate::pc::AUDIO_JITTER_MS,"width":panel.width,
+        "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":lsfg,"interactive":true,
+        "lanczos_upscale":windowed && prefs.lanczos_upscale,
+        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
+        "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
+        "volume": if prefs.mute { 0 } else { prefs.volume },
+        "console_name":console_name,"pc":pc})
+}
+
 pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<AtomicBool>, prefs: Preferences,
                controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent)) -> Result<()> {
     let enable_lsfg = prefs.lsfg_enabled && window.is_some();
@@ -243,7 +256,7 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
     let panel = pc_panel(&prefs, enable_lsfg);
     let bitrate = crate::pc::bitrate_kbps(panel, prefs.pc_bitrate_mbps);
     journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": bitrate,
-        "jitter_ms": prefs.jitter_ms,
+        "jitter_ms": crate::pc::AUDIO_JITTER_MS,
         "width": panel.width, "height": panel.height, "fps": panel.fps}));
     let mut player = launch(window, lsfg.as_ref(), prefs, true)?;
     let output = player.0.stdout.take().ok_or("Missing GStreamer output pipe")?;
@@ -255,13 +268,8 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
             }
         }
     });
-    command(&mut player, json!({"action":"start","bitrate":bitrate,"jitter_ms":prefs.jitter_ms,"width":panel.width,
-        "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":enable_lsfg,"interactive":true,
-        "lanczos_upscale":window.is_some() && prefs.lanczos_upscale,
-        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
-        "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
-        "volume": if prefs.mute { 0 } else { prefs.volume },
-        "console_name":game.pc(),"pc":game.start(panel, prefs.pc_hdr)}))?;
+    command(&mut player, pc_start(&prefs, panel, bitrate, vulkan, enable_lsfg, window.is_some(), game.pc(),
+        json!(game.start(panel, prefs.pc_hdr))))?;
     let mut video = false;
     while !cancel.load(Ordering::Relaxed) {
         for control in controls.try_iter() { command(&mut player, control.message())?; }
@@ -781,6 +789,17 @@ mod tests {
 
     fn temp_dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("temp dir")
+    }
+
+    #[test]
+    fn a_pc_streams_sound_waits_its_own_time_whatever_the_xbox_smoothing() {
+        let panel = crate::pc::Panel { width: 1280, height: 800, fps: 60 };
+        for jitter_ms in [0, 10, 150] {
+            let mut prefs = Preferences::default();
+            prefs.jitter_ms = jitter_ms;
+            let start = pc_start(&prefs, panel, 20_000, false, false, true, "den", Value::Null);
+            assert_eq!(start["jitter_ms"], 20, "Smoothing {jitter_ms} ms");
+        }
     }
 
     #[test]
