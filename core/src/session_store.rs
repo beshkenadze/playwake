@@ -90,6 +90,9 @@ pub struct Preferences {
     /// The height of a PC stream, 0 for the screen's own. A smaller stream is
     /// scaled up to the screen by SteamOS, with the filter chosen there.
     pub pc_stream_height: u32,
+    /// Whether Xbox audio waits for the video it belongs to. Off, the audio
+    /// plays as it arrives, as in Moonlight: no wait, lips may lead or lag.
+    pub audio_video_sync: bool,
 }
 
 /// The stream heights besides the screen's that the settings offer for a PC.
@@ -117,11 +120,17 @@ impl Default for Preferences {
             lanczos_upscale: false,
             height: 1080, bitrate_mbps: 20, pc_bitrate_mbps: 20, compact_stats: false,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
-            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0 }
+            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false }
     }
 }
 
 impl Preferences {
+    /// The console's answer as the client applies it: with the audio in a
+    /// stream of its own unless audio waits for video.
+    pub fn xbox_answer(self, answer: &str) -> String {
+        if self.audio_video_sync { answer.to_string() } else { crate::sdp::separate_audio_stream(answer) }
+    }
+
     pub fn lsfg_flow_scale(self) -> &'static str {
         if self.lsfg_flow_percent == 75 { "0.75" } else { "1.0" }
     }
@@ -336,6 +345,16 @@ mod tests {
 
     const STATE: [&str; 4] = ["playwake-session.json", "playwake-session.preferences.json",
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
+
+    #[test]
+    fn audio_plays_on_its_own_unless_synchronized() {
+        let answer = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=msid:s a\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=msid:s v";
+        let saved: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!saved.audio_video_sync);
+        assert!(saved.xbox_answer(answer).contains("a=msid:playwake-audio a"));
+        let synchronized = Preferences { audio_video_sync: true, ..saved };
+        assert_eq!(synchronized.xbox_answer(answer), answer);
+    }
 
     #[test]
     fn migration_moves_the_state_files_privately_and_leaves_the_others() {

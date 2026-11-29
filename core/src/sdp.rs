@@ -46,6 +46,44 @@ pub fn munge_offer(text: &str, bitrate: Option<u32>, capture: bool) -> (String, 
     (out, extension)
 }
 
+/// The stream an answer's audio moves to when it plays on its own.
+pub const SEPARATE_AUDIO_STREAM: &str = "playwake-audio";
+
+/// The console's answer with its audio in a media stream of its own:
+/// libwebrtc synchronizes only the tracks of one stream, so the audio then
+/// plays as it arrives, as in Moonlight, instead of waiting for the video.
+pub fn separate_audio_stream(answer: &str) -> String {
+    let mut audio = false;
+    let lines: Vec<String> = answer.split("\r\n").map(|line| {
+        if line.starts_with("m=") { audio = line.starts_with("m=audio "); }
+        if !audio { return line.to_string(); }
+        if let Some(rest) = line.strip_prefix("a=msid:") {
+            return format!("a=msid:{SEPARATE_AUDIO_STREAM}{}", rest.find(' ').map_or("", |at| &rest[at..]));
+        }
+        match (line.starts_with("a=ssrc:"), line.find(" msid:")) {
+            (true, Some(at)) => {
+                let rest = &line[at + " msid:".len()..];
+                format!("{} msid:{SEPARATE_AUDIO_STREAM}{}", &line[..at], rest.find(' ').map_or("", |space| &rest[space..]))
+            }
+            _ => line.to_string(),
+        }
+    }).collect();
+    lines.join("\r\n")
+}
+
+/// The `msid` stream of each media section, for the journal: `audio:x video:x`.
+pub fn media_streams(sdp: &str) -> String {
+    let mut out = Vec::new();
+    let mut kind = None;
+    for line in sdp.lines() {
+        if let Some(rest) = line.strip_prefix("m=") { kind = rest.split(' ').next(); continue; }
+        if let (Some(kind), Some(rest)) = (kind, line.trim_end().strip_prefix("a=msid:")) {
+            out.push(format!("{kind}:{}", rest.split(' ').next().unwrap_or_default()));
+        }
+    }
+    if out.is_empty() { "no msid".into() } else { out.join(" ") }
+}
+
 /// The `a=mid` of each media section, in order: the `sdpMid` of a candidate
 /// on that m-line.
 pub fn media_ids(text: &str) -> Vec<String> {
@@ -108,6 +146,23 @@ mod tests {
         let (sdp, ext) = munge_offer(offer, None, true);
         assert_eq!(ext, Some(13));
         assert!(sdp.contains("m=video 0 UDP/TLS/RTP/SAVPF 103\r\na=extmap:13/recvonly "));
+    }
+
+    const ANSWER: &str = "v=0\r\na=msid-semantic: WMS s\r\nm=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=mid:0\r\na=msid:s a\r\na=ssrc:1 msid:s a\r\na=ssrc:1 cname:c\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=mid:1\r\na=msid:s v\r\na=ssrc:2 msid:s v\r\n";
+
+    #[test]
+    fn the_audio_gets_a_stream_of_its_own() {
+        let answer = separate_audio_stream(ANSWER);
+        assert_eq!(media_streams(&answer), "audio:playwake-audio video:s");
+        assert!(answer.contains("a=msid:playwake-audio a\r\na=ssrc:1 msid:playwake-audio a\r\na=ssrc:1 cname:c"));
+        assert!(answer.contains("a=msid:s v\r\na=ssrc:2 msid:s v\r\n"));
+        assert!(answer.contains("a=msid-semantic: WMS s\r\n"));
+    }
+
+    #[test]
+    fn an_answer_without_streams_stays_as_it_is() {
+        assert_eq!(separate_audio_stream(OFFER), OFFER);
+        assert_eq!(media_streams(OFFER), "no msid");
     }
 
     #[test]
