@@ -185,6 +185,9 @@ void pw_pc_add(pw_emit callback, const char *address);
 /// Pairs with the unpaired PC at `address`: emits `pcPin` with the PIN to
 /// enter in Sunshine, then `pcPaired` or `error`.
 void pw_pc_pair(pw_emit callback, const char *address);
+/// Ends the game `game_id` (`id` from `pcs`) on its PC, as the core decides,
+/// then emits `pcs` again; `pcError` if it cannot.
+void pw_pc_quit(pw_emit callback, const char *game_id);
 /// One encoded frame: `data` holds 4-byte length-prefixed NAL units; a key
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,
