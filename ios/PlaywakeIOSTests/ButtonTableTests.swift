@@ -11,6 +11,14 @@ struct ButtonTableTests {
                 == [256, 512, 1024, 2048, 4096, 8192, 16384, 32768])
     }
 
+    @Test func theChordsActUnlessThePadEditorIsOpen() {
+        typealias C = SessionController
+        #expect(C.chord(after: UInt32(PW_ROUTE_QUIT), editingPad: false) == .quit)
+        #expect(C.chord(after: UInt32(PW_ROUTE_STATS) | UInt32(PW_ROUTE_MENU_OPENED), editingPad: false) == .stats)
+        #expect(C.chord(after: UInt32(PW_ROUTE_QUIT), editingPad: true) == nil)
+        #expect(C.chord(after: UInt32(PW_ROUTE_KEY_NEXT), editingPad: false) == nil)
+    }
+
     @Test func theChordsReadAsOnSteamOS() {
         #expect(PlaywakeCore.chordLabel(0) == "View + Menu")
         #expect(PlaywakeCore.chordLabel(1) == "View + Menu + LB + RB")

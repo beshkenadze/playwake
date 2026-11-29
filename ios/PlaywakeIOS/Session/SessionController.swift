@@ -564,6 +564,17 @@ final class SessionController: ObservableObject {
         }
     }
 
+    enum Chord { case quit, stats }
+
+    /// Moonlight's chord in route `events`, whether the menu is open or not;
+    /// none while the pad editor is open, which would lose its unsaved layout.
+    nonisolated static func chord(after events: UInt32, editingPad: Bool) -> Chord? {
+        guard !editingPad else { return nil }
+        if events & UInt32(PW_ROUTE_QUIT) != 0 { return .quit }
+        if events & UInt32(PW_ROUTE_STATS) != 0 { return .stats }
+        return nil
+    }
+
     /// Whether the pad editor stays over the menu after route `events`:
     /// controller keys do not move the menu under it, Back closes it, and it
     /// goes with the menu.
@@ -572,12 +583,13 @@ final class SessionController: ObservableObject {
     }
 
     private func handleMenu(_ events: UInt32) {
-        // Moonlight's chords, from the controller whether the menu is open or not.
-        if events & UInt32(PW_ROUTE_QUIT) != 0 {
+        switch Self.chord(after: events, editingPad: editingPad) {
+        case .quit:
             stop()
             return
+        case .stats: statsMode = statsMode.next
+        case nil: break
         }
-        if events & UInt32(PW_ROUTE_STATS) != 0 { statsMode = statsMode.next }
         if events & UInt32(PW_ROUTE_MENU_OPENED) != 0 {
             menuOpen = true
             menuSelection = 0
