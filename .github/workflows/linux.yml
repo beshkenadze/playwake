@@ -83,6 +83,9 @@ jobs:
           flatpak install --user --noninteractive flathub \
             org.freedesktop.Sdk//26.08 org.freedesktop.Platform//26.08
 
+      - name: Build the patched libgstcodecs in the SDK
+        run: packaging/gst-codecs/build-flatpak.sh target/release
+
       - name: Package and smoke-test the Flatpak
         run: |
           mkdir -p dist
@@ -94,6 +97,7 @@ jobs:
             cat /tmp/playwake-ldd.txt
             if grep -q "not found" /tmp/playwake-ldd.txt; then exit 1; fi
             test -f /app/lib/libXRes.so.1
+            ldd /usr/lib/x86_64-linux-gnu/gstreamer-1.0/libgstva.so | grep -q "/app/lib/libgstcodecs-1.0.so.0"
             ldd /app/libexec/playwake/playwake-media > /tmp/media-ldd.txt
             if grep -q "not found" /tmp/media-ldd.txt; then exit 1; fi
             /app/libexec/playwake/playwake-media --selftest
