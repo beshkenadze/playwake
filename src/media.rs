@@ -591,7 +591,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             _ => None,
                         };
                         let conversion = match event.get("conversion").and_then(Value::as_str) {
-                            Some(name @ ("cpu_bgra" | "gpu_nv12")) => Some(name),
+                            Some(name @ ("cpu_bgra" | "gpu_nv12" | "cpu_scale" | "gpu_scale")) => Some(name),
                             _ => None,
                         };
                         journal::record("video_active", json!({"provider":provider,"width": width, "height": height, "decoder": decoder,

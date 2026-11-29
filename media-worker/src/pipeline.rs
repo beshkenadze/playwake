@@ -49,12 +49,21 @@ fn audio_output(rtp: bool, sink: &str) -> (&'static str, &'static str) {
     }
 }
 
-/// The chain into an X11 window. ximagesink does not scale, so videoscale
-/// fits the frame to the window: a 1080p Xbox stream on a 1280×800 screen,
-/// or a PC stream's window above the on-screen keyboard. It scales before
-/// the colour conversion, which then handles the smaller frame.
-fn window_output() -> &'static str {
-    "videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink"
+/// The chain from `decoder` into an X11 window, and where the frame is
+/// scaled. ximagesink does not scale, so the chain fits the frame to the
+/// window: a 1080p Xbox stream on a 1280×800 screen, or a PC stream's window
+/// above the on-screen keyboard. A VA decoder's frame stays on the GPU, where
+/// vapostproc scales it and converts its colour; only the small frame comes
+/// to memory. Otherwise videoscale scales before the colour conversion,
+/// which then handles the smaller frame.
+fn window_output(decoder: &str) -> (&'static str, &'static str) {
+    if decoder.starts_with("va") {
+        ("vapostproc ! video/x-raw,format=BGRx ! ximagesink", "gpu_scale")
+    } else if decoder == "vulkanh264dec" {
+        ("vulkandownload ! videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink", "cpu_scale")
+    } else {
+        ("videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink", "cpu_scale")
+    }
 }
 
 pub fn choose_decoder(codec: Codec) -> Result<(String, String), String> {
@@ -114,14 +123,9 @@ pub fn attach_video(
         };
         format!("{queue}{download}{chain}")
     } else if window_id.is_some() {
-        let download = if va {
-            "vapostproc ! video/x-raw,format=NV12 ! "
-        } else if decoder == "vulkanh264dec" {
-            "vulkandownload ! "
-        } else {
-            ""
-        };
-        format!("{download}{}", window_output())
+        let (chain, scaled) = window_output(&decoder);
+        conversion = Some(scaled.into());
+        chain.to_string()
     } else {
         "videoconvert ! autovideosink".to_string()
     };
@@ -539,7 +543,7 @@ mod tests {
     #[test]
     fn the_window_chain_fits_the_frame_to_the_window() {
         gst::init().unwrap();
-        let chain = super::window_output()
+        let chain = super::window_output("avdec_h264").0
             .replace("ximagesink", "capsfilter caps=\"video/x-raw,width=1280,height=720\" ! appsink name=out");
         let pipeline = gst::parse::launch(&format!(
             "videotestsrc num-buffers=1 ! capsfilter caps=\"video/x-raw,format=I420,width=1920,height=1080\" ! {chain}"))
@@ -551,6 +555,17 @@ mod tests {
         let caps = sample.caps().unwrap().structure(0).unwrap().to_owned();
         pipeline.set_state(gst::State::Null).unwrap();
         assert_eq!((caps.get::<i32>("width").unwrap(), caps.get::<i32>("height").unwrap()), (1280, 720));
+    }
+
+    /// The GPU scales a VA decoder's frame: no CPU scaler in its chain.
+    #[test]
+    fn a_va_frame_is_scaled_on_the_gpu() {
+        for decoder in ["vah264dec", "vah265dec"] {
+            let (chain, scaled) = super::window_output(decoder);
+            assert!(chain.starts_with("vapostproc ! ") && !chain.contains("videoscale"), "{chain}");
+            assert_eq!(scaled, "gpu_scale");
+        }
+        assert_eq!(super::window_output("avdec_h264").1, "cpu_scale");
     }
 
     use super::*;
