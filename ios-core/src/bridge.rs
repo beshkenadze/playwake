@@ -476,7 +476,8 @@ pub extern "C" fn pw_audio_video_sync() -> i32 {
 /// Saves the preference; 0 on success.
 #[unsafe(no_mangle)]
 pub extern "C" fn pw_set_audio_video_sync(on: i32) -> i32 {
-    let prefs = session_store::Preferences { audio_video_sync: on != 0, ..session_store::load_preferences() };
+    let mut prefs = session_store::load_preferences();
+    prefs.audio_video_sync = on != 0;
     session_store::save_preferences(prefs).map_or(-1, |()| 0)
 }
 
@@ -553,7 +554,8 @@ pub extern "C" fn pw_frame_pacing() -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn pw_set_frame_pacing(smoothest: i32) -> i32 {
     let frame_pacing = if smoothest != 0 { pacing::FramePacing::Smoothest } else { pacing::FramePacing::LowestLatency };
-    let prefs = session_store::Preferences { frame_pacing, ..session_store::load_preferences() };
+    let mut prefs = session_store::load_preferences();
+    prefs.frame_pacing = frame_pacing;
     session_store::save_preferences(prefs).map_or(-1, |()| 0)
 }
 
