@@ -37,6 +37,12 @@ media_binary="$(dirname -- "$binary")/playwake-media"
 install -Dm755 "$media_binary" "$build/files/libexec/playwake/playwake-media"
 strip --strip-debug "$build/files/libexec/playwake/playwake-media"
 install -Dm755 "$source/launch-steamos.sh" "$build/files/libexec/playwake/launch-steamos.sh"
+# The runtime's libgstcodecs holds each H.264 frame until the next one arrives;
+# /app/lib comes first for the runtime's plugins (packaging/gst-codecs/build-flatpak.sh).
+codecs="$(dirname -- "$binary")/libgstcodecs-1.0.so.0"
+[[ -f $codecs ]] || { echo "libgstcodecs-1.0.so.0 not found next to $binary" >&2; exit 1; }
+install -Dm644 "$codecs" "$build/files/lib/libgstcodecs-1.0.so.0"
+install -Dm644 "$(dirname -- "$binary")/COPYING" "$build/files/share/licenses/gst-plugins-bad/COPYING"
 install -Dm755 /usr/bin/xprop "$build/files/bin/xprop"
 install -Dm644 "$xres_library" "$build/files/lib/libXRes.so.1"
 install -Dm644 "$xres_license" "$build/files/share/licenses/libXres/COPYING"

@@ -37,6 +37,12 @@ pub(super) fn path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Application state directory unavailable"))
 }
 
+/// The directory of Playwake's state files, the session file's directory.
+pub fn state_dir() -> io::Result<PathBuf> {
+    path()?.parent().map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Application state directory unavailable"))
+}
+
 pub fn load(client_id: &str) -> io::Result<Option<Session>> {
     let path = path()?;
     let metadata = match fs::symlink_metadata(&path) {

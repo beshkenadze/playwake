@@ -5423,6 +5423,7 @@ dependencies = [
  "playwake-core",
  "serde",
  "serde_json",
+ "tempfile",
  "x11-dl",
  "x11rb",
  "xkeysym",
