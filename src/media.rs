@@ -583,8 +583,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             .then(Instant::now);
                         let decoder = event.get("decoder").and_then(Value::as_str).unwrap_or("GStreamer");
                         let decoder = match decoder {
-                            "vah264dec" | "avdec_h264" | "vah265dec" | "avdec_h265" | "vtdec" | "vtdec_hw" | "d3d11h264dec"
-                            | "d3d12h264dec" => decoder,
+                            "vah264dec" | "avdec_h264" | "vah265dec" | "avdec_h265" | "nvh264dec" | "nvh265dec" | "vtdec"
+                            | "vtdec_hw" | "d3d11h264dec" | "d3d12h264dec" => decoder,
                             _ => "unknown",
                         };
                         let sink = match event.get("renderer").and_then(Value::as_str) {
