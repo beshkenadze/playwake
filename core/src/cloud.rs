@@ -136,6 +136,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cover_keeps_its_proportions_at_another_width() {
+        let base = "https://store-images.s-microsoft.com/image/apps.1";
+        assert_eq!(cover_at(&format!("{base}?w=144&h=144"), 360).as_deref(), Some(format!("{base}?w=360&h=360").as_str()));
+        assert_eq!(cover_at(&format!("{base}?w=144&h=216"), 360).as_deref(), Some(format!("{base}?w=360&h=540").as_str()));
+        assert_eq!(cover_at(base, 360), None);
+    }
+
+    #[test]
     fn cloud_transfer_and_session_paths_are_bounded() {
         assert!(service_url("uks.core.gssv-play-prod.xboxlive.com").is_ok());
         assert!(service_url("https://xboxlive.com.example.org").is_err());
@@ -331,6 +339,24 @@ fn products(ids: &[&str], fetch: &mut impl FnMut(&[&str]) -> Result<Value>) -> R
         }
     }
     Ok(found)
+}
+
+/// `cover` at another width, its height in the same proportion; the store
+/// scales the image to the `w` and `h` it is asked for.
+pub fn cover_at(cover: &str, width: u64) -> Option<String> {
+    let mut url = Url::parse(cover).ok()?;
+    let size = |key: &str| url.query_pairs().find(|(name, _)| name == key)?.1.parse::<u64>().ok().filter(|value| *value > 0);
+    let (old_width, old_height) = (size("w")?, size("h")?);
+    url.set_query(Some(&format!("w={width}&h={}", width * old_height / old_width)));
+    Some(url.to_string())
+}
+
+/// Fetches the covers at `urls` into the cache and removes the others; with
+/// no URLs, as without a catalog, the cache stays as it is.
+pub fn fetch_covers(urls: &[&str], progress: impl Fn()) {
+    if urls.is_empty() { return; }
+    let Ok(client) = crate::xbox::client() else { return };
+    crate::covers::fetch(&COVERS, urls, |url| crate::covers::download(&client, url), progress);
 }
 
 /// The store's portrait poster, or else its square box art, sized for a card.

@@ -1,5 +1,4 @@
-//! X11 video window and event pump, mirroring the Python worker's Xlib
-//! architecture (media/gstreamer_player.py:54-274): one Xlib display owns the
+//! X11 video window and event pump: one Xlib display owns the
 //! video child, the overlay child and the button grab; x11rb is used only for
 //! XRes adoption and Gamescope focus queries.
 

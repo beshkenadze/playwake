@@ -3,12 +3,13 @@
 //! the call; the Swift layer copies it immediately.
 
 use crate::{cloud, handshake, library, sdp, session_store, wire, xbox};
+use playwake_core::covers;
 use serde_json::{Value, json};
 use std::ffi::{CStr, CString, c_char};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub type Emit = extern "C" fn(*const c_char);
 
@@ -16,7 +17,12 @@ struct Active {
     streaming: xbox::Streaming,
     path: String,
     cancel: Arc<AtomicBool>,
+    /// Tells this session's ICE calls from a replaced peer's late ones.
+    session: u64,
+    ice: xbox::IceGate,
 }
+
+static NEXT_SESSION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 static ACCOUNT: OnceLock<Mutex<Option<Arc<xbox::Xbox>>>> = OnceLock::new();
 static ACTIVE: OnceLock<Mutex<Option<Active>>> = OnceLock::new();
@@ -53,7 +59,7 @@ pub(crate) fn emit_error(callback: Emit, message: impl AsRef<str>) {
     emit_event(callback, json!({ "event": "error", "message": message.as_ref() }));
 }
 
-fn json_pointer(value: Value) -> *mut c_char {
+pub(crate) fn json_pointer(value: Value) -> *mut c_char {
     CString::new(value.to_string()).unwrap_or_default().into_raw()
 }
 
@@ -86,13 +92,37 @@ fn console_json(console: &xbox::Console) -> Value {
 
 /// The catalog in letter order, with what a tile shows while its cover is
 /// missing.
+/// The latest cloud catalog request: only it sends the list again as covers
+/// arrive, so an older one cannot bring back its list.
+static CLOUD_REQUEST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// A new request number: every earlier request stops being the latest.
+fn retire_cloud_requests(requests: &std::sync::atomic::AtomicU64) -> u64 {
+    requests.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+fn is_latest(requests: &std::sync::atomic::AtomicU64, request: u64) -> bool {
+    requests.load(Ordering::Relaxed) == request
+}
+
+/// Pixels: an iPhone shows a cloud cover up to about 120 points wide at 3x.
+const COVER_WIDTH: u64 = 360;
+
+/// The cover URL the iOS library loads, sized by the core.
+fn cover_url(game: &cloud::Game) -> Option<String> {
+    let url = game.cover.as_deref()?;
+    Some(cloud::cover_at(url, COVER_WIDTH).unwrap_or_else(|| url.to_owned()))
+}
+
 fn games_json(games: &[cloud::Game]) -> Value {
     let mut games: Vec<&cloud::Game> = games.iter().collect();
     games.sort_by_cached_key(|game| library::library_order(&game.name));
     Value::Array(games.into_iter().map(|game| json!({
         "id": game.id,
         "name": game.name,
-        "cover": game.cover,
+        "cover": cover_url(game),
+        "coverFile": cover_url(game).and_then(|url| covers::file(&cloud::COVERS, &url))
+            .map(|path| path.to_string_lossy().into_owned()),
         "letter": library::initial(&game.name).to_string(),
         "monogram": library::monogram(&game.name),
         "hue": library::hue(&game.name),
@@ -110,6 +140,22 @@ pub unsafe extern "C" fn pw_library_search(names_json: *const c_char, query: *co
     let query = unsafe { read_string(query) }.unwrap_or_default();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     json_pointer(json!(library::library_view(&names, &query)))
+}
+
+/// The position in `names_json` (a JSON array of names in letter order) of
+/// the first name of the next (`direction` 1) or previous (-1) letter after
+/// `position`; `position` when there is none.
+///
+/// # Safety
+/// `names_json` must be a valid C string, or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_library_letter_jump(names_json: *const c_char, position: usize, direction: i32) -> usize {
+    let names: Vec<String> = unsafe { read_string(names_json) }
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let view: Vec<usize> = (0..names.len()).collect();
+    library::letter_jump(&names, &view, position, direction as isize)
 }
 
 // MARK: - Lifecycle
@@ -220,6 +266,8 @@ pub extern "C" fn pw_sign_out(callback: Emit) {
         cancel.store(true, Ordering::Relaxed);
     }
     pw_stop();
+    // A catalog still fetching covers must not bring the old account's games back.
+    retire_cloud_requests(&CLOUD_REQUEST);
     *lock(account_slot()) = None;
     match session_store::clear() {
         Ok(()) => emit_event(callback, json!({ "event": "signedOut" })),
@@ -254,19 +302,44 @@ pub extern "C" fn pw_cloud_catalog(callback: Emit) {
         emit_error(callback, "Not signed in");
         return;
     };
+    let request = retire_cloud_requests(&CLOUD_REQUEST);
     thread::spawn(move || {
-        if let Some(games) = cloud::cached_catalog(&account) {
-            emit_event(callback, json!({ "event": "cloud", "cached": true, "games": games_json(&games) }));
+        let cached = cloud::cached_catalog(&account);
+        if let Some(games) = &cached {
+            emit_event(callback, json!({ "event": "cloud", "cached": true, "games": games_json(games) }));
         }
-        match cloud::catalog(&account) {
-            Ok(games) => emit_event(callback, json!({ "event": "cloud", "cached": false, "games": games_json(&games) })),
-            Err(message) => emit_error(callback, message),
-        }
+        let fresh = match cloud::catalog(&account) {
+            Ok(games) => {
+                emit_event(callback, json!({ "event": "cloud", "cached": false, "games": games_json(&games) }));
+                Some(games)
+            }
+            Err(message) => { emit_error(callback, message); None }
+        };
         emit_event(callback, json!({ "event": "done" }));
+        // Covers land on disk, and the list goes out again as they come.
+        let is_cached = fresh.is_none();
+        let games = fresh.or(cached).unwrap_or_default();
+        let urls: Vec<String> = games.iter().filter_map(cover_url).collect();
+        let urls: Vec<&str> = urls.iter().map(String::as_str).collect();
+        let resend = || if is_latest(&CLOUD_REQUEST, request) {
+            emit_event(callback, json!({ "event": "cloud", "cached": is_cached, "games": games_json(&games) }));
+        };
+        cloud::fetch_covers(&urls, resend);
+        // Covers an older request fetched meanwhile are on disk too.
+        resend();
     });
 }
 
 // MARK: - Streaming
+
+fn ready_event(config: &xbox::SessionConfig, session: u64) -> Value {
+    json!({
+        "event": "ready",
+        "session": session,
+        "iceServers": config.ice_servers(),
+        "heartbeatMs": config.heartbeat.as_millis() as u64,
+    })
+}
 
 fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -> Result<(xbox::Streaming, String, xbox::SessionConfig), String> + Send + 'static) {
     if lock(active_slot()).is_some() {
@@ -279,22 +352,19 @@ fn start_stream(callback: Emit, mut prepare: impl FnMut(Emit, Arc<AtomicBool>) -
         let result = prepare(callback, cancel.clone());
         match result {
             Ok((streaming, path, config)) => {
-                emit_event(callback, json!({
-                    "event": "ready",
-                    "stun": config.stun,
-                    "heartbeatMs": config.heartbeat.as_millis() as u64,
-                }));
-                *lock(active_slot()) = Some(Active { streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone() });
-                let heartbeat = config.heartbeat;
+                // Installed before `ready`, so the SDP and ICE calls it starts find the session.
+                let session = NEXT_SESSION.fetch_add(1, Ordering::Relaxed);
+                *lock(active_slot()) = Some(Active {
+                    streaming: streaming.clone(), path: path.clone(), cancel: cancel.clone(),
+                    session, ice: xbox::IceGate::default(),
+                });
+                emit_event(callback, ready_event(&config, session));
+                let mut heartbeat = xbox::Heartbeat::new(config.heartbeat);
                 thread::spawn(move || {
                     while !cancel.load(Ordering::Relaxed) {
-                        let mut waited = Duration::ZERO;
-                        while waited < heartbeat && !cancel.load(Ordering::Relaxed) {
-                            thread::sleep(Duration::from_millis(250));
-                            waited += Duration::from_millis(250);
-                        }
+                        thread::sleep(Duration::from_millis(250));
                         if cancel.load(Ordering::Relaxed) { break; }
-                        if streaming.keepalive(&path).is_err() { break; }
+                        if heartbeat.due(Instant::now()) && streaming.keepalive(&path).is_err() { break; }
                     }
                 });
                 emit_event(callback, json!({ "event": "done" }));
@@ -391,23 +461,46 @@ pub unsafe extern "C" fn pw_sdp(offer: *const c_char) -> *mut c_char {
     }
 }
 
-/// Send local candidates (`[{candidate,sdpMid,sdpMLineIndex}]`) and return any
-/// remote candidates the console produced.
+/// Steps the session's ICE gate; when it opens, sends the local candidates
+/// and returns the console's: `{"ok":true,"candidates":[…]}`. `{"ok":true}`
+/// alone means it is not time yet.
+fn ice_step(session: u64, step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> *mut c_char {
+    // The gate and the session it belongs to, under one lock.
+    let (ready, stream, path) = match lock(active_slot()).as_mut() {
+        Some(active) => (step_gate(&mut active.ice, active.session, session, step),
+            active.streaming.clone(), active.path.clone()),
+        None => return result_string(Err("No active stream".into())),
+    };
+    let Some(local) = ready else { return json_pointer(json!({ "ok": true })) };
+    match stream.ice(&path, local) {
+        Ok(reply) => json_pointer(json!({ "ok": true, "candidates": reply })),
+        Err(message) => result_string(Err(message)),
+    }
+}
+
+/// Steps the gate of the `current` session; a call from another session
+/// changes nothing.
+fn step_gate(gate: &mut xbox::IceGate, current: u64, session: u64,
+             step: impl FnOnce(&mut xbox::IceGate) -> Option<Value>) -> Option<Value> {
+    if current == session { step(gate) } else { None }
+}
+
+/// The console's answer is set.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pw_ice(candidates: *const c_char) -> *mut c_char {
+pub extern "C" fn pw_ice_answer_set(session: u64) -> *mut c_char {
+    ice_step(session, xbox::IceGate::answer_set)
+}
+
+/// Local gathering is complete (`[{candidate,sdpMid,sdpMLineIndex}]`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_ice_gathered(session: u64, candidates: *const c_char) -> *mut c_char {
     let Some(text) = (unsafe { read_string(candidates) }) else {
         return result_string(Err("Invalid ICE payload".into()));
     };
     let Ok(value) = serde_json::from_str::<Value>(&text) else {
         return result_string(Err("Invalid ICE JSON".into()));
     };
-    let Some((stream, path)) = active_stream() else {
-        return result_string(Err("No active stream".into()));
-    };
-    match stream.ice(&path, value) {
-        Ok(reply) => json_pointer(json!({ "ok": true, "candidates": reply })),
-        Err(message) => result_string(Err(message)),
-    }
+    ice_step(session, |gate| gate.gathered(value))
 }
 
 #[unsafe(no_mangle)]
@@ -419,11 +512,24 @@ pub extern "C" fn pw_keepalive() {
 
 // MARK: - Wire helpers
 
+/// The data channels (`[{label, protocol}]`) of an Xbox stream.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_xbox_channels() -> *mut c_char {
+    json_pointer(json!(xbox::DATA_CHANNELS.iter()
+        .map(|(label, protocol)| json!({ "label": label, "protocol": protocol })).collect::<Vec<_>>()))
+}
+
+/// 1 when an H.264 profile-level-id is the Baseline profile the console sends.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_is_h264_baseline(profile_level_id: *const c_char) -> i32 {
+    unsafe { read_string(profile_level_id) }.is_some_and(|id| xbox::is_h264_baseline(&id)) as i32
+}
+
 /// `b=AS`/abs-capture-time munging. Returns `{"sdp": "...", "captureExtension": n}`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_munge_offer(text: *const c_char, bitrate: u32, capture: bool) -> *mut c_char {
     let Some(text) = (unsafe { read_string(text) }) else { return std::ptr::null_mut() };
-    let (sdp, extension) = sdp::munge_offer(&text, bitrate, capture);
+    let (sdp, extension) = sdp::munge_offer(&text, Some(bitrate), capture);
     json_pointer(json!({ "sdp": sdp, "captureExtension": extension }))
 }
 
@@ -478,6 +584,22 @@ pub unsafe extern "C" fn pw_connect_packet(start_time: f64, out: *mut u8, capaci
 mod tests {
     use super::*;
 
+    #[test]
+    fn ready_lists_the_ice_servers() {
+        let config = xbox::SessionConfig { heartbeat: Duration::from_secs(20), stun: Some("stun://stun.example.org:3478".into()) };
+        assert_eq!(ready_event(&config, 7),
+            json!({"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}));
+    }
+
+    #[test]
+    fn a_replaced_sessions_ice_calls_leave_the_gate_alone() {
+        let mut gate = xbox::IceGate::default();
+        assert_eq!(step_gate(&mut gate, 2, 1, |gate| gate.gathered(json!(["old"]))), None);
+        assert_eq!(step_gate(&mut gate, 2, 1, xbox::IceGate::answer_set), None);
+        assert_eq!(step_gate(&mut gate, 2, 2, |gate| gate.gathered(json!(["new"]))), None);
+        assert_eq!(step_gate(&mut gate, 2, 2, xbox::IceGate::answer_set), Some(json!(["new"])));
+    }
+
     fn game(name: &str) -> cloud::Game {
         cloud::Game { id: format!("id-{name}"), name: name.into(), cover: None }
     }
@@ -500,6 +622,25 @@ mod tests {
     }
 
     #[test]
+    fn only_the_latest_catalog_request_is_latest() {
+        let requests = std::sync::atomic::AtomicU64::new(0);
+        let older = retire_cloud_requests(&requests);
+        let newer = retire_cloud_requests(&requests);
+        assert!(!is_latest(&requests, older));
+        assert!(is_latest(&requests, newer));
+        retire_cloud_requests(&requests);
+        assert!(!is_latest(&requests, newer), "a sign-out retires the newest request too");
+    }
+
+    #[test]
+    fn a_cloud_cover_is_sized_for_the_phone_in_its_own_proportions() {
+        let mut square = game("Square");
+        square.cover = Some("https://store-images.s-microsoft.com/image/apps.1?w=144&h=144".into());
+        let games = games_json(&[square]);
+        assert_eq!(games[0]["cover"], "https://store-images.s-microsoft.com/image/apps.1?w=360&h=360");
+    }
+
+    #[test]
     fn the_search_answers_positions_best_first() {
         let names = c"[\"Balatro\",\"No Man's Sky\",\"Diablo IV\",\"HxAxLxO\",\"Halo\"]";
         let search = |query: &std::ffi::CStr| {
@@ -513,5 +654,17 @@ mod tests {
         assert_eq!(search(c"halo"), "[4,3]");
         assert_eq!(search(c""), "[0,1,2,3,4]");
         assert_eq!(search(c"zzz"), "[]");
+    }
+
+    #[test]
+    fn a_letter_jump_lands_on_the_first_name_of_the_next_or_previous_letter() {
+        let names = c"[\"Avowed\",\"Alan Wake\",\"Balatro\",\"Bayonetta\",\"Celeste\"]";
+        let jump = |position, direction| unsafe { pw_library_letter_jump(names.as_ptr(), position, direction) };
+        assert_eq!(jump(1, 1), 2);
+        assert_eq!(jump(3, 1), 4);
+        assert_eq!(jump(4, 1), 4, "no letter after the last");
+        assert_eq!(jump(3, -1), 0);
+        assert_eq!(jump(4, -1), 2);
+        assert_eq!(jump(9, 1), 9, "a position past the names stays");
     }
 }

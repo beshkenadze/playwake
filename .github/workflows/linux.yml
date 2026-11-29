@@ -93,7 +93,7 @@ jobs:
             ldd /app/libexec/playwake/playwake > /tmp/playwake-ldd.txt
             cat /tmp/playwake-ldd.txt
             if grep -q "not found" /tmp/playwake-ldd.txt; then exit 1; fi
-            python3 -c "import ctypes, evdev, gi; ctypes.CDLL(\"libXRes.so.1\")"
+            test -f /app/lib/libXRes.so.1
             ldd /app/libexec/playwake/playwake-media > /tmp/media-ldd.txt
             if grep -q "not found" /tmp/media-ldd.txt; then exit 1; fi
             /app/libexec/playwake/playwake-media --selftest

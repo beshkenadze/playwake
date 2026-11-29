@@ -14,8 +14,6 @@ use std::time::{Duration, Instant};
 /// also brings its parameter sets (`count` of them). Valid for the call only.
 pub type VideoSink = extern "C" fn(data: *const u8, length: usize, sets: *const *const u8, set_lengths: *const usize,
     count: usize, hevc: bool, key: bool);
-/// One Opus packet, 48 kHz stereo. Valid for the call only.
-pub type AudioSink = extern "C" fn(data: *const u8, length: usize);
 
 static CATALOG: Mutex<Option<pc::Catalog>> = Mutex::new(None);
 static SLOT: Mutex<Slot> = Mutex::new(Slot { session: 0, active: false, stopping: false, stream: None });
@@ -238,10 +236,11 @@ pub unsafe extern "C" fn pw_pc_panel(options: *const PwPcOptions) -> PwPanel {
 /// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
 /// session, or 0 when it cannot start (then `pcError` says why). Emits
 /// `status`, `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`;
-/// frames and sound go to `video` and `audio` from the stream's own thread.
+/// frames go to `video` from the stream's own thread, and the speaker takes
+/// the sound with `pw_pc_sound`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, options: *const PwPcOptions,
-    end_other: u32, video: VideoSink, audio: AudioSink) -> u64
+    end_other: u32, video: VideoSink) -> u64
 {
     let id = unsafe { read_string(game) }.unwrap_or_default();
     let options = unsafe { read_options(options) };
@@ -264,7 +263,7 @@ pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, optio
                     emit_event(callback, json!({ "event": "pcStreaming", "session": session,
                         "hevc": codec == gamestream::Codec::Hevc, "hdr": hdr, "width": panel.width,
                         "height": panel.height, "fps": panel.fps, "bitrateKbps": bitrate_kbps }));
-                    play(callback, session, codec, events, video, audio).map_err(Into::into)
+                    play(callback, session, codec, events, video).map_err(Into::into)
                 } else {
                     // Stopped while the PC was launching the app.
                     stream.stop();
@@ -287,9 +286,9 @@ fn hdr_event(session: u64, display: Option<gamestream::HdrDisplay>) -> Value {
         "light": light })
 }
 
-/// Hands the stream's frames and sound to the player until it ends.
+/// Hands the stream's frames to the player until it ends.
 fn play(callback: Emit, session: u64, codec: gamestream::Codec, events: std::sync::mpsc::Receiver<gamestream::Event>,
-    video: VideoSink, audio: AudioSink) -> pc::Result<()>
+    video: VideoSink) -> pc::Result<()>
 {
     for event in events {
         match event {
@@ -300,7 +299,8 @@ fn play(callback: Emit, session: u64, codec: gamestream::Codec, events: std::syn
                 video(unit.data.as_ptr(), unit.data.len(), sets.as_ptr(), lengths.as_ptr(), sets.len(),
                     codec == gamestream::Codec::Hevc, frame.key);
             }
-            gamestream::Event::Audio(packet) => audio(packet.as_ptr(), packet.len()),
+            // The speaker pulls the sound in order through `pw_pc_sound`.
+            gamestream::Event::Audio(_) => {}
             gamestream::Event::Hdr(display) => emit_event(callback, hdr_event(session, display)),
             gamestream::Event::Rumble(..) => {}
             gamestream::Event::Ended(result) => return result,
@@ -323,6 +323,38 @@ pub unsafe extern "C" fn pw_pc_gamepad(pad: *const PwPad) {
     if let Some((_, stream)) = stream() { stream.gamepad(&pc::gamepad(&routed)); }
 }
 
+/// Writes the next 5 ms of the PC stream's sound for the speaker into
+/// `buffer`: returns the length of an Opus packet to decode and play, 0 when
+/// the decoder conceals a lost packet (decode no data), or -1 for 5 ms of
+/// silence (also without a stream). Call it each time the speaker has room
+/// for 5 ms more, from one thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_sound(buffer: *mut u8, capacity: usize) -> i32 {
+    let Some((_, stream)) = stream() else { return -1 };
+    if buffer.is_null() { return -1; }
+    write_sound(stream.sound(), unsafe { std::slice::from_raw_parts_mut(buffer, capacity) })
+}
+
+fn write_sound(sound: gamestream::Sound, out: &mut [u8]) -> i32 {
+    match sound {
+        gamestream::Sound::Play(packet) if packet.len() <= out.len() => {
+            out[..packet.len()].copy_from_slice(&packet);
+            packet.len() as i32
+        }
+        gamestream::Sound::Play(_) | gamestream::Sound::Conceal => 0,
+        gamestream::Sound::Silence => -1,
+    }
+}
+
+/// Fills `out` with the PC stream's numbers now; `decoded` and `shown` are
+/// the frames the player decoded and showed so far. False without a stream.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_stats(decoded: u64, shown: u64, out: *mut gamestream::StreamStats) -> bool {
+    let (Some((_, stream)), Some(out)) = (stream(), unsafe { out.as_mut() }) else { return false };
+    *out = stream.stats(decoded, shown);
+    true
+}
+
 /// Ends the PC stream, also one still launching, and waits up to 3 s for its
 /// thread to finish: after it returns, no frame or sound of it arrives.
 /// `pcEnded` follows.
@@ -338,7 +370,7 @@ pub extern "C" fn pw_pc_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{PwPanel, PwPcOptions, Slot, agreed, ended_event, hdr_event, pw_pc_panel};
+    use super::{PwPanel, PwPcOptions, Slot, agreed, ended_event, hdr_event, pw_pc_panel, write_sound};
 
     fn slot() -> Slot { Slot { session: 0, active: false, stopping: false, stream: None } }
 
@@ -346,6 +378,18 @@ mod tests {
     fn iphone() -> PwPcOptions {
         PwPcOptions { screen_width: 1179, screen_height: 2556, screen_fps: 120, hevc: true, hdr_screen: true,
             height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false }
+    }
+
+    #[test]
+    fn hands_the_speaker_a_packet_a_concealment_or_silence() {
+        use playwake_core::gamestream::Sound;
+        let mut out = [0u8; 4];
+        assert_eq!(write_sound(Sound::Play(vec![7, 8, 9]), &mut out), 3);
+        assert_eq!(out[..3], [7, 8, 9]);
+        assert_eq!(write_sound(Sound::Conceal, &mut out), 0);
+        assert_eq!(write_sound(Sound::Silence, &mut out), -1);
+        // A packet that does not fit is concealed rather than cut.
+        assert_eq!(write_sound(Sound::Play(vec![1; 5]), &mut out), 0);
     }
 
     #[test]

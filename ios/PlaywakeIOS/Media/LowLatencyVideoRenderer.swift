@@ -35,6 +35,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     }
 
     private var frameCount = 0
+    /// Frames handed to the screen since the renderer was made.
+    private var shownFrames: UInt64 = 0
     private var windowStart = CFAbsoluteTimeGetCurrent()
     private var frameFps = 0.0
     private var latencyMs = 0.0
@@ -140,6 +142,16 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.unlock()
         metal?.setSize(size)
         LabLog.write("renderer setSize \(Int(size.width))x\(Int(size.height))")
+    }
+
+    /// Frames shown since the renderer was made: handed to the screen, less
+    /// those the Metal layer had no drawable for.
+    func snapshotShown() -> UInt64 {
+        lock.lock()
+        let (handed, sink) = (shownFrames, caMetalSink)
+        lock.unlock()
+        let dropped = UInt64(max(sink?.droppedFrames ?? 0, 0))
+        return handed > dropped ? handed - dropped : 0
     }
 
     func snapshotFPS() -> Double {
@@ -309,6 +321,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         latencyMs = decodedLatency ?? (plausibleTimestamp ? timeStampLatency : 0)
         frameCount += 1
+        shownFrames += 1
         lastFrameAt = CFAbsoluteTimeGetCurrent()
         let now = lastFrameAt
         if now - windowStart >= 1.0 {

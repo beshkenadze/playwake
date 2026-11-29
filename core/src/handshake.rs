@@ -57,3 +57,31 @@ pub fn open_message() -> Value {
         "id": Uuid::new_v4().to_string(), "cv": "",
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ack_detection() {
+        assert!(is_ack(r#"{"type":"HandshakeAck"}"#));
+        assert!(!is_ack(r#"{"type":"Handshake"}"#));
+        assert!(!is_ack("garbage"));
+    }
+
+    #[test]
+    fn messages_authorize_then_describe_the_screen() {
+        let messages = messages(1280, 720);
+        let controls: Vec<_> = messages.iter().filter(|(label, _)| *label == "control")
+            .map(|(_, value)| value["message"].as_str().unwrap()).collect();
+        assert_eq!(controls, ["authorizationRequest", "gamepadChanged", "VideoPreference", "userRequestedResolutionUpdate"]);
+        assert_eq!(messages[2].1["dimensions"], json!({"width": 1280, "height": 720}));
+        assert_eq!(messages[3].1["resolutionAlias"], "720");
+        let targets: Vec<_> = messages[4..].iter().map(|(label, value)| {
+            assert_eq!(*label, "message");
+            value["target"].as_str().unwrap()
+        }).collect();
+        assert_eq!(targets.len(), 6);
+        assert_eq!(targets.last(), Some(&"/streaming/characteristics/dimensionschanged"));
+    }
+}

@@ -1,5 +1,4 @@
-//! Video/audio branch construction and pad probes, byte-parity with the
-//! Python worker's element chains (media/gstreamer_player.py link_track).
+//! Video/audio branch construction and pad probes.
 
 use crate::{clock, protocol, state::{State, Timing}};
 use gamestream::Codec;

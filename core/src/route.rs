@@ -1,5 +1,4 @@
-//! Pure port of the Python worker's StreamInput state machine
-//! (media/gstreamer_player.py:407-503). Events are returned, not emitted, so
+//! The stream's input routing state machine. Events are returned, not emitted, so
 //! the machine is unit-testable with an injected clock.
 
 pub const VIEW_MENU: u16 = 8 | 4;
