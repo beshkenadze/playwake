@@ -337,7 +337,8 @@ const ITEM_STEP: f64 = 58.0;
 /// The compact statistics' box, as wide as their lines: one line, or two
 /// for a preview.
 fn compact_size(first: &str, second: &str) -> (f64, f64) {
-    let wide = text_width(first, 13.0).max(text_width(second, 13.0)) + 20.0;
+    // In steps of 40, so the window does not resize each time a number grows a digit.
+    let wide = ((text_width(first, 13.0).max(text_width(second, 13.0)) + 20.0) / 40.0).ceil() * 40.0;
     (wide.max(490.0), if second.is_empty() { 28.0 } else { 49.0 })
 }
 
@@ -380,7 +381,9 @@ mod tests {
     #[test]
     fn the_compact_box_fits_its_line() {
         let line = "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 100/150 Mb/s";
-        assert_eq!(compact_size(line, ""), ((text_width(line, 13.0) + 20.0).max(490.0), 28.0));
+        let (width, height) = compact_size(line, "");
+        assert!(width >= text_width(line, 13.0) + 20.0 && width % 40.0 == 0.0 || width == 490.0, "{width}");
+        assert_eq!(height, 28.0);
         assert_eq!(compact_size("60 fps", "").1, 28.0);
         assert_eq!(compact_size(line, "A compare").1, 49.0);
     }

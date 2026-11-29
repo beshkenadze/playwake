@@ -466,6 +466,7 @@ final class XboxRTC: NSObject {
             guard let self else { return }
             var updated = self.stats
             updated.renderFps = self.renderer.snapshotFPS()
+            updated.requestedMbps = Double(self.options.bitrateKbps) / 1000
             updated.latencyMs = self.renderer.snapshotLatency()
             updated.submitMs = self.renderer.snapshotSubmit()
             updated.holdMs = self.renderer.snapshotHold()

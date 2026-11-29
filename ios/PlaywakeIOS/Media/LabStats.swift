@@ -10,6 +10,8 @@ struct LabStats: Equatable {
     var renderFps = 0.0
     var encodeFps = 0.0
     var bitrateMbps = 0.0
+    /// The bitrate the offer asked for (`b=AS`).
+    var requestedMbps = 0.0
     var jitterMs = 0.0
     var decodeMs = 0.0
     var encodeMs = 0.0
@@ -59,6 +61,7 @@ struct LabStats: Equatable {
         // frozen picture decodes nothing, so it shows nothing either.
         stats.shown_fps = decodeFps > 0 ? Float(renderFps) : 0
         stats.bitrate_mbps = Float(bitrateMbps)
+        stats.requested_mbps = Float(requestedMbps)
         stats.loss_percent = Float(lossPercent)
         stats.jitter_ms = Float(jitterMs)
         stats.rtt_ms = rttMs > 0 ? Float(rttMs) : -1

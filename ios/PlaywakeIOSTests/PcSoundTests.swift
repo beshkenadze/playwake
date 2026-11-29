@@ -94,6 +94,7 @@ struct StreamStatsTests {
         lab.width = 1920
         lab.height = 1080
         lab.codec = "video/H264"
+        lab.requestedMbps = 20
         lab.renderFps = 59.6
         lab.decodeFps = 60
         lab.network = "wifi"
@@ -109,7 +110,7 @@ struct StreamStatsTests {
         #expect(stats.network == 1)
         #expect(stats.host_ms < 0)
         #expect(PlaywakeCore.shared.statsPills(stats) == [
-            "H.264 · 1920×1080 · 60 fps", "Wi-Fi · RTT 3 ms", "18 Mb/s · loss 0.2%",
+            "H.264 · 1920×1080 · 60 fps", "Wi-Fi · RTT 3 ms", "18/20 Mb/s · loss 0.2%",
             "Jitter 2 ms · host — · client 12 ms", "Sound 40 ms · 3 gaps",
         ])
     }
