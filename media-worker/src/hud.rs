@@ -118,7 +118,9 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
                 if st.lsfg { "on" } else { "off" }),
             format!("Video {}", stats.bitrate()),
-            format!("RTT {} · jitter {} · RTP lost {}", ms(rtt), ms(jitter), loss),
+            // A round trip not known is left out: an Xbox stream's WebRTC reports none.
+            [rtt.map(|rtt| format!("RTT {}", ms(Some(rtt)))), Some(format!("jitter {} · RTP lost {}", ms(jitter), loss))]
+                .into_iter().flatten().collect::<Vec<_>>().join(" · "),
             latency_line,
             format!("Queue {} · queue drops ~{} · sink drops {}", depth, drops, sink_drops),
         ];
@@ -298,7 +300,7 @@ mod tests {
         // An Xbox stream before its second sample: loss not known yet; its
         // codec from WebRTC, its picture from the decoder.
         let stats = super::hud_stats(None, (1, 20.0), (1280, 720), (60.0, 60.0), 10.0, None, None);
-        assert_eq!(stats.compact(), "H.264 · 1280×720@60 · 60 fps · RTT — · loss — · 10/20 Mb/s");
+        assert_eq!(stats.compact(), "H.264 · 1280×720@60 · 60 fps · loss — · 10/20 Mb/s");
     }
 
     #[test]
