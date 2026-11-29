@@ -200,7 +200,14 @@ final class PlaywakeCore {
         let object = Self.object(raw)
         if let error = object?["error"] as? String { return .failure(.message(error)) }
         guard let sdp = object?["sdp"] as? String else { return .failure(.message("Malformed answer")) }
+        LabLog.write("answer streams: \(object?["consoleStreams"] as? String ?? "?") audio-video sync \(audioVideoSync ? "on" : "off")")
         return .success(sdp)
+    }
+
+    /// Whether Xbox audio waits for its video: the preference all clients share.
+    var audioVideoSync: Bool {
+        get { pw_audio_video_sync() == 1 }
+        set { _ = pw_set_audio_video_sync(newValue ? 1 : 0) }
     }
 
     /// A console candidate the core already cleaned: `candidate:…` alone.

@@ -27,3 +27,15 @@ extension XboxCoreTests {
         #expect(session == 7)
     }
 }
+
+extension XboxCoreTests {
+    @Test func audioVideoSyncIsTheCoresPreference() {
+        let core = PlaywakeCore.shared
+        let saved = core.audioVideoSync
+        defer { core.audioVideoSync = saved }
+        core.audioVideoSync = true
+        #expect(core.audioVideoSync)
+        core.audioVideoSync = false
+        #expect(!core.audioVideoSync)
+    }
+}

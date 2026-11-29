@@ -104,6 +104,8 @@ final class SessionController: ObservableObject {
     @Published var menuSelection = 0
     @Published var playoutMs: Int
     @Published var vsyncOn: Bool
+    /// The core's preference; a change applies to the next stream.
+    @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -295,6 +297,11 @@ final class SessionController: ObservableObject {
     }
 
     /// Applies live: CAMetalLayer.displaySyncEnabled can change mid-stream.
+    func setAudioVideoSync(_ on: Bool) {
+        core.audioVideoSync = on
+        audioVideoSync = core.audioVideoSync
+    }
+
     func setVsync(_ on: Bool) {
         vsyncOn = on
         UserDefaults.standard.set(on, forKey: "vsyncOn")

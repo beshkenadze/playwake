@@ -56,6 +56,8 @@ void pw_stream_cloud(pw_emit callback, const char *game_id, uint32_t height);
 void pw_stop(void);
 
 char *pw_sdp(const char *offer);
+int32_t pw_audio_video_sync(void);
+int32_t pw_set_audio_video_sync(int32_t on);
 char *pw_ice_answer_set(uint64_t session);
 char *pw_ice_gathered(uint64_t session, const char *candidates_json);
 void pw_keepalive(void);

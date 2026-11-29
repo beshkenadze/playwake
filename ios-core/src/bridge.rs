@@ -397,9 +397,27 @@ pub unsafe extern "C" fn pw_sdp(offer: *const c_char) -> *mut c_char {
         return result_string(Err("No active stream".into()));
     };
     match stream.sdp(&path, &offer) {
-        Ok(answer) => json_pointer(json!({ "ok": true, "sdp": answer })),
+        Ok(answer) => json_pointer(answer_json(&answer, session_store::load_preferences())),
         Err(message) => result_string(Err(message)),
     }
+}
+
+/// The answer to apply, and for the journal the streams the console sent.
+fn answer_json(answer: &str, prefs: session_store::Preferences) -> Value {
+    json!({ "ok": true, "sdp": prefs.xbox_answer(answer), "consoleStreams": sdp::media_streams(answer) })
+}
+
+/// 1 when Xbox audio waits for its video (the shared preference).
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_audio_video_sync() -> i32 {
+    session_store::load_preferences().audio_video_sync as i32
+}
+
+/// Saves the preference; 0 on success.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_set_audio_video_sync(on: i32) -> i32 {
+    let prefs = session_store::Preferences { audio_video_sync: on != 0, ..session_store::load_preferences() };
+    session_store::save_preferences(prefs).map_or(-1, |()| 0)
 }
 
 /// Steps the session's ICE gate; when it opens, sends the local candidates
@@ -524,6 +542,14 @@ pub unsafe extern "C" fn pw_connect_packet(start_time: f64, out: *mut u8, capaci
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_answer_goes_out_with_the_audio_on_its_own() {
+        let answer = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=msid:s a\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=msid:s v";
+        let reply = answer_json(answer, session_store::Preferences::default());
+        assert_eq!(reply["consoleStreams"], "audio:s video:s");
+        assert_eq!(sdp::media_streams(reply["sdp"].as_str().unwrap()), "audio:playwake-audio video:s");
+    }
 
     #[test]
     fn ready_lists_the_ice_servers() {
