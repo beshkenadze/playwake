@@ -110,7 +110,7 @@ struct StreamStatsTests {
         #expect(stats.network == 1)
         #expect(stats.host_ms < 0)
         #expect(PlaywakeCore.shared.statsPills(stats) == [
-            "H.264 · 1920×1080 · 60 fps", "Wi-Fi · RTT 3 ms", "18/20 Mb/s · loss 0.2%",
+            "H.264 · 1920×1080@60 · 60 fps", "Wi-Fi · RTT 3 ms", "18/20 Mb/s · loss 0.2%",
             "Jitter 2 ms · host — · client 12 ms", "Sound 40 ms · 3 gaps",
         ])
     }
@@ -203,6 +203,6 @@ struct StatsModeTests {
         lab.lossPercent = 0.25
         lab.bitrateMbps = 18.46
         #expect(StatsOverlay(lab.streamStats, core: .shared).compact
-            == "H.264 · 1280×720 · 60 fps · RTT 3 ms · loss 0.2% · 18 Mb/s")
+            == "H.264 · 1280×720@60 · 60 fps · RTT 3 ms · loss 0.2% · 18 Mb/s")
     }
 }

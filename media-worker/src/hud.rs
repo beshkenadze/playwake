@@ -188,7 +188,8 @@ fn limit_kbps() -> Option<u32> {
 pub fn hud_stats(pc: Option<gamestream::StreamStats>, (xbox_codec, xbox_requested): (u32, f32), size: (u32, u32), (decoded_fps, shown_fps): (f64, f64),
     mbps: f64, rtt: Option<f64>, loss: Option<f32>) -> gamestream::StreamStats
 {
-    let base = pc.unwrap_or(gamestream::StreamStats { codec: xbox_codec, requested_mbps: xbox_requested,
+    let base = pc.unwrap_or(gamestream::StreamStats { fps: playwake_core::pacing::XBOX_FPS, codec: xbox_codec,
+        requested_mbps: xbox_requested,
         rtt_ms: -1.0, loss_percent: -1.0,
         ..Default::default() });
     // The decoder's picture, once it has one.
@@ -297,7 +298,7 @@ mod tests {
         // An Xbox stream before its second sample: loss not known yet; its
         // codec from WebRTC, its picture from the decoder.
         let stats = super::hud_stats(None, (1, 20.0), (1280, 720), (60.0, 60.0), 10.0, None, None);
-        assert_eq!(stats.compact(), "H.264 · 1280×720 · 60 fps · RTT — · loss — · 10/20 Mb/s");
+        assert_eq!(stats.compact(), "H.264 · 1280×720@60 · 60 fps · RTT — · loss — · 10/20 Mb/s");
     }
 
     #[test]

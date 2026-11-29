@@ -382,7 +382,8 @@ mod tests {
     fn the_compact_box_fits_its_line() {
         let line = "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 100/150 Mb/s";
         let (width, height) = compact_size(line, "");
-        assert!(width >= text_width(line, 13.0) + 20.0 && width % 40.0 == 0.0 || width == 490.0, "{width}");
+        assert!(width >= text_width(line, 13.0) + 20.0, "{width}");
+        assert!(width == 490.0 || width % 40.0 == 0.0, "{width}");
         assert_eq!(height, 28.0);
         assert_eq!(compact_size("60 fps", "").1, 28.0);
         assert_eq!(compact_size(line, "A compare").1, 49.0);

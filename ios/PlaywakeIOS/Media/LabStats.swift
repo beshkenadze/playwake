@@ -55,6 +55,8 @@ struct LabStats: Equatable {
         stats.width = UInt32(max(width, 0))
         stats.height = UInt32(max(height, 0))
         stats.codec = pw_video_codec(codec)
+        // The frame rate the handshake asks the Xbox for.
+        stats.fps = pw_xbox_fps()
         stats.received_fps = Float(receivedFps)
         stats.decoded_fps = Float(decodeFps)
         // The renderer's rate holds its last value while no frame comes: a

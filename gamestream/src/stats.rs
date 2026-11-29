@@ -512,7 +512,7 @@ mod tests {
             requested_mbps: 45.0, ..StreamStats::default() };
         assert_eq!(pc.video(), "HEVC HDR · 2552×1178@120");
         assert_eq!(pc.bitrate(), "29/45 Mb/s");
-        // An Xbox stream: H.264 from WebRTC, no frame rate or bitrate asked.
+        // Without a frame rate or a bitrate asked for.
         let xbox = StreamStats { width: 1280, height: 720, codec: 1, bitrate_mbps: 9.46, ..StreamStats::default() };
         assert_eq!(xbox.video(), "H.264 · 1280×720");
         assert_eq!(xbox.bitrate(), "9.5 Mb/s");
