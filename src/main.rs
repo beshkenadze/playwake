@@ -107,7 +107,8 @@ struct RemotePlay {
     keyboard_focus: FocusHandle,
     /// The library grid's scroll, and the row it was last scrolled to.
     library_scroll: ScrollHandle,
-    library_scrolled: std::cell::Cell<Option<(&'static str, usize)>>,
+    /// The library, selected position and shelf the grid last scrolled to.
+    library_scrolled: std::cell::Cell<Option<(&'static str, usize, usize)>>,
     /// Fetches of covers under way; their tiles pulse until the covers come.
     covers_loading: u32,
     active_target: Option<media::Target>,

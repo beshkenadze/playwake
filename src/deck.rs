@@ -1747,10 +1747,11 @@ fn library(v: &RemotePlay, list: Library, accent: u32, unit: f32, cx: &mut Conte
     // grid's first two items.
     let lead = list.lead.min(view.len());
     let selected = list.selected.min(view.len() - 1);
-    if v.library_scrolled.get() != Some((list.id, selected)) {
+    // A shelf that comes or goes moves the selected row too.
+    if v.library_scrolled.get() != Some((list.id, selected, lead)) {
         let item = if selected < lead { 0 } else { (if lead > 0 { 2 } else { 0 }) + (selected - lead) / columns };
         v.library_scroll.scroll_to_item(item);
-        v.library_scrolled.set(Some((list.id, selected)));
+        v.library_scrolled.set(Some((list.id, selected, lead)));
     }
     let focused = v.menu.focused_tab.is_none();
     let chip = |label: String| div().px(s(8.)).py(s(3.)).rounded(s(7.)).bg(rgba(0x000000b3)).text_size(s(13.)).child(label);
