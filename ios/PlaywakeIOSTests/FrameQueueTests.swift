@@ -10,13 +10,27 @@ struct FrameQueueTests {
         return made!
     }
 
-    @Test func theLowestLatencyShowsTheNewestFrame() {
+    /// At the screen's own rate two bunched frames both go out, one a
+    /// refresh; a third is dropped.
+    @Test func theLowestLatencyShowsBunchedFramesOneARefresh() {
         let queue = FrameQueue<CVPixelBuffer>(limit: 3)
         let frames = (0..<3).map { _ in buffer() }
+        frames.prefix(2).forEach { queue.push($0) }
+        #expect(queue.take(smoothest: false, streamFps: 120, displayHz: 120) === frames[0])
+        #expect(queue.take(smoothest: false, streamFps: 120, displayHz: 120) === frames[1])
+        #expect(queue.snapshotLost() == 0)
         frames.forEach { queue.push($0) }
-        #expect(queue.take(smoothest: false, streamFps: 60, displayHz: 60) === frames[2])
-        #expect(queue.take(smoothest: false, streamFps: 60, displayHz: 60) == nil)
-        #expect(queue.snapshotLost() == 2)
+        #expect(queue.take(smoothest: false, streamFps: 120, displayHz: 120) === frames[1])
+        #expect(queue.snapshotLost() == 1)
+    }
+
+    /// On a screen slower than the stream only the newest frame is shown.
+    @Test func theLowestLatencyShowsTheNewestOnASlowScreen() {
+        let queue = FrameQueue<CVPixelBuffer>(limit: 3)
+        let frames = (0..<2).map { _ in buffer() }
+        frames.forEach { queue.push($0) }
+        #expect(queue.take(smoothest: false, streamFps: 120, displayHz: 60) === frames[1])
+        #expect(queue.snapshotLost() == 1)
     }
 
     @Test func smoothestKeepsOneFrameBack() {
