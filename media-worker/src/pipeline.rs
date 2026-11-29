@@ -29,11 +29,12 @@ fn elements(codec: Codec) -> Result<(&'static str, [&'static str; 2], &'static s
     }
 }
 
-/// The first hardware decoder this machine has, with what its frames need on
-/// the way to the screen: a VA frame goes through vapostproc, which a driver
-/// without video processing lacks. `has` says whether GStreamer has an element.
-fn hardware_decoder(candidates: [&'static str; 2], has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    candidates.into_iter().find(|name| has(name) && (!name.starts_with("va") || has("vapostproc")))
+/// The hardware decoders this machine has, best first, with what their frames
+/// need on the way to the screen: a VA frame goes through vapostproc, which a
+/// driver without video processing lacks. `has` says whether GStreamer has an
+/// element.
+fn hardware_decoders(candidates: [&'static str; 2], has: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    candidates.into_iter().filter(|name| has(name) && (!name.starts_with("va") || has("vapostproc"))).collect()
 }
 
 /// The decoders to try for a codec, best first, as the core's rule orders
@@ -92,8 +93,12 @@ fn window_output(decoder: &str) -> (&'static str, &'static str) {
 pub fn choose_decoder(codec: Codec) -> Result<(String, String, Hardware), String> {
     let (parser, candidates, _) = elements(codec)?;
     let started = std::time::Instant::now();
-    let hardware_decoder = hardware_decoder(candidates, |name| gst::ElementFactory::find(name).is_some());
-    let hardware = hardware_decoder.map_or(Hardware::Missing, |name| probe::hardware(codec, parser, name));
+    // The first one that decodes: a GPU the worker cannot reach probes as missing.
+    let (hardware_decoder, hardware) = hardware_decoders(candidates, |name| gst::ElementFactory::find(name).is_some())
+        .into_iter()
+        .map(|name| (Some(name), probe::hardware(codec, parser, name)))
+        .find(|(_, hardware)| *hardware != Hardware::Missing)
+        .unwrap_or((None, Hardware::Missing));
     eprintln!("decoder probe: {hardware_decoder:?} {hardware:?} in {} ms", started.elapsed().as_millis());
     let choices = decoders(codec, hardware_decoder, hardware, std::env::var("ALLY_DECODER").ok().as_deref())?;
     let name = choices.iter()
@@ -650,14 +655,17 @@ mod tests {
         let (_, hevc, _) = elements(Codec::Hevc).unwrap();
         // AMD or Intel: VA-API.
         let va = machine(&["vah264dec", "vah265dec", "vapostproc", "avdec_h264", "avdec_h265"]);
-        assert_eq!(hardware_decoder(h264, &va), Some("vah264dec"));
-        assert_eq!(hardware_decoder(hevc, &va), Some("vah265dec"));
+        assert_eq!(hardware_decoders(h264, &va), ["vah264dec"]);
+        assert_eq!(hardware_decoders(hevc, &va), ["vah265dec"]);
         let nvidia = machine(&["nvh264dec", "nvh265dec", "avdec_h264", "avdec_h265"]);
-        assert_eq!(hardware_decoder(h264, &nvidia), Some("nvh264dec"));
-        assert_eq!(hardware_decoder(hevc, &nvidia), Some("nvh265dec"));
+        assert_eq!(hardware_decoders(h264, &nvidia), ["nvh264dec"]);
+        assert_eq!(hardware_decoders(hevc, &nvidia), ["nvh265dec"]);
+        // Intel and NVIDIA in one laptop: NVDEC stays next in line.
+        let hybrid = machine(&["vah264dec", "vapostproc", "nvh264dec", "avdec_h264"]);
+        assert_eq!(hardware_decoders(h264, &hybrid), ["vah264dec", "nvh264dec"]);
         // VA decode without video processing cannot reach the screen.
-        assert_eq!(hardware_decoder(h264, machine(&["vah264dec", "avdec_h264"])), None);
-        assert_eq!(hardware_decoder(h264, machine(&["avdec_h264"])), None);
+        assert_eq!(hardware_decoders(h264, machine(&["vah264dec", "avdec_h264"])), Vec::<&str>::new());
+        assert_eq!(hardware_decoders(h264, machine(&["avdec_h264"])), Vec::<&str>::new());
     }
 
     #[test]
