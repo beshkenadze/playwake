@@ -161,13 +161,24 @@ faster, not slower).
 
 ### Low-latency decode tuning
 
-`ALLY_DECODER` forces an H.264 decoder and `ALLY_DECODER_OPTS` passes element
-properties to it, filtered to properties the decoder actually has. The
-VA-API decoder pipelines about one frame (~17 ms at 60 fps) and GStreamer
-1.28 exposes no low-latency knob for it. On a low-jitter LAN link,
-single-threaded software decode is synchronous and cuts the client path
-from ~23 ms to ~3 ms; `launch-steamos.sh` ships this as the default and
-falls back to VA-API where gst-libav is missing:
+The decoder follows one rule in the core (`core/src/decoder.rs`) for every
+client: the hardware decoder when it hands each frame on as soon as it is
+decoded, the software one otherwise. The media worker finds out what the
+VA-API decoder does by decoding a two-frame clip from a live source
+(`media-worker/src/probe.rs`) and records it as `hardware_decoder` in the
+`video_active` journal event. libav decodes on one thread (`max-threads=1`),
+which keeps its decode synchronous.
+
+GStreamer's H.264 decoder base class up to 1.28.5 holds each frame of a
+stream with a one-frame DPB until the next one arrives (~17 ms at 60 fps).
+The SteamOS bundle carries `libgstcodecs` with the fix from
+`packaging/gst-codecs/`, built by `packaging/gst-codecs/build.sh` on a Docker
+host; where that library is missing, the probe sees the held frame and the
+worker decodes in software.
+
+`ALLY_DECODER` forces a decoder and `ALLY_DECODER_OPTS` passes element
+properties to it, filtered to properties the decoder actually has, for
+debugging:
 
 ```sh
 ALLY_DECODER=avdec_h264 ALLY_DECODER_OPTS=max-threads=1
