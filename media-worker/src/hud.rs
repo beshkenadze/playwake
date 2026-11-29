@@ -93,17 +93,12 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         };
         let loss = lost.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
         let russian = st.russian;
-        let drops_word = if russian { "проп." } else { "drops" };
-        let video_label = if russian { "Видео" } else { "Video" };
-        let decode_label = if russian { "Декодер" } else { "Decode" };
-        let stream_size = match st.scaled_to {
-            Some(((_, screen_height), _)) => format!("{height}p→{screen_height}p"),
-            None => format!("{height}p"),
-        };
-        st.hud_compact_rate = format!("{} · {} {:.0} FPS · {} {}",
-            stream_size, decode_label, fps, drops_word, drops + sink_drops);
-        st.hud_compact = format!("{:.1} Mb/s · RTT {} · {} {}",
-            mbps, ms(rtt), video_label, ms(client_ms));
+        // The compact line is the core's, as on the iPhone.
+        let received = st.hud_transport.rtp_received;
+        let interval = interval_loss(lost, received, st.hud_loss_base);
+        st.hud_loss_base = lost.zip(received);
+        st.hud_compact_rate = compact_stats(st.pc_stats, height, fps, mbps, rtt, interval).compact();
+        st.hud_compact = String::new();
         let limit = crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed);
         // The worker's own presenter measures up to the present call.
         let latency_line = match (st.present_stages.is_empty(), russian) {
@@ -180,6 +175,31 @@ fn limit_kbps() -> u32 {
     crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// The compact line's numbers: a PC stream's from the core, an Xbox
+/// stream's from WebRTC (`loss` over the last interval), with the frames and
+/// bitrate the worker counts.
+pub fn compact_stats(pc: Option<gamestream::StreamStats>, height: u32, fps: f64, mbps: f64, rtt: Option<f64>,
+    loss: Option<f32>) -> gamestream::StreamStats
+{
+    let base = pc.unwrap_or(gamestream::StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..Default::default() });
+    gamestream::StreamStats {
+        height,
+        shown_fps: fps as f32,
+        decoded_fps: fps as f32,
+        bitrate_mbps: mbps as f32,
+        rtt_ms: rtt.map_or(base.rtt_ms, |rtt| rtt as f32),
+        loss_percent: loss.unwrap_or(base.loss_percent),
+        ..base
+    }
+}
+
+/// Packets lost of those sent since the last sample, from WebRTC's running
+/// counts; unknown without both counts now and before.
+pub fn interval_loss(lost: Option<i64>, received: Option<i64>, before: Option<(i64, i64)>) -> Option<f32> {
+    let ((lost, received), (lost_before, received_before)) = (lost.zip(received)?, before?);
+    Some(gamestream::loss_percent((lost - lost_before) as f64, (received - received_before) as f64))
+}
+
 /// HUD rtt/jitter/loss of a PC stream, from the numbers the core counts
 /// (`gamestream::StreamStats`, the model the iPhone shows too).
 pub fn pc_transport(transport: &mut crate::state::HudTransport, stats: &gamestream::StreamStats) {
@@ -224,6 +244,9 @@ pub fn request_hud_transport(state: &Arc<Mutex<State>>, webrtc: Option<&gstreame
             if let Some(lost) = signed(inbound, "packets-lost") {
                 st.hud_transport.rtp_lost = Some(lost);
             }
+            if let Some(received) = signed(inbound, "packets-received") {
+                st.hud_transport.rtp_received = Some(received);
+            }
         }
     });
     webrtc.emit_by_name::<()>("get-stats", &[&None::<gstreamer::Pad>, &promise]);
@@ -247,6 +270,24 @@ fn signed(structure: &gstreamer::Structure, key: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_compact_line_shows_what_the_iphone_shows() {
+        // A PC stream: the core's loss and round trip.
+        let pc = gamestream::StreamStats { rtt_ms: 4.0, loss_percent: 0.5, ..Default::default() };
+        let stats = super::compact_stats(Some(pc), 1080, 59.6, 18.46, Some(4.0), None);
+        assert_eq!(stats.compact(), "60 fps · RTT 4 ms · loss 0.5% · 18.5 Mb/s");
+        // An Xbox stream before its second sample: loss not known yet.
+        let stats = super::compact_stats(None, 720, 60.0, 10.0, None, None);
+        assert_eq!(stats.compact(), "60 fps · RTT — · loss — · 10.0 Mb/s");
+    }
+
+    #[test]
+    fn xbox_loss_comes_from_the_change_in_webrtcs_counts() {
+        assert_eq!(super::interval_loss(Some(11), Some(1099), Some((10, 1000))), Some(1.0));
+        assert_eq!(super::interval_loss(Some(11), Some(1099), None), None);
+        assert_eq!(super::interval_loss(Some(11), None, Some((10, 1000))), None);
+    }
+
     #[test]
     fn a_pc_stream_fills_the_transport_line_from_the_core() {
         let mut transport = crate::state::HudTransport::default();

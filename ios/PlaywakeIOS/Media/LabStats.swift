@@ -42,8 +42,7 @@ struct LabStats: Equatable {
     /// WebRTC's counts. A replaced stream can make the counts go back: that
     /// interval shows no loss.
     static func lossPercent(lost: Double, received: Double) -> Double {
-        guard lost > 0, received >= 0 else { return 0 }
-        return lost / (lost + received) * 100
+        Double(pw_loss_percent(lost, received))
     }
 
     /// These numbers in the model every stream shows (`pw_stream_stats`).

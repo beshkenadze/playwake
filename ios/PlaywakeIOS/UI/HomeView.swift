@@ -123,7 +123,7 @@ struct ConsolesView: View {
             HStack(spacing: 8) {
                 Chip(text: "\(controller.height)p")
                 Chip(text: controller.playoutMs == 0 ? "Smoothing off" : "Smoothing \(controller.playoutMs) ms")
-                Chip(text: controller.showStats ? "Stats on" : "Stats off")
+                Chip(text: "Stats \(controller.statsMode.title.lowercased())")
             }
         }
     }
@@ -388,7 +388,9 @@ struct SettingsView: View {
     var body: some View {
         Form {
             Section {
-                Toggle("Statistics overlay", isOn: $controller.showStats)
+                Picker("Statistics", selection: $controller.statsMode) {
+                    ForEach(StatsMode.allCases, id: \.self) { Text($0.title).tag($0) }
+                }
             } header: {
                 Text("All streams")
             } footer: {

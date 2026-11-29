@@ -92,8 +92,8 @@ final class SessionController: ObservableObject {
     @Published var height: UInt32 = 720 {
         didSet { UserDefaults.standard.set(Int(height), forKey: "streamHeight") }
     }
-    @Published var showStats: Bool {
-        didSet { if !fixture { UserDefaults.standard.set(showStats, forKey: "showStats") } }
+    @Published var statsMode: StatsMode {
+        didSet { if !fixture { UserDefaults.standard.set(statsMode.rawValue, forKey: StatsMode.key) } }
     }
     @Published private(set) var streamTitle = ""
     /// The stream is from a PC: taps and the pointer over the video go to it.
@@ -128,7 +128,7 @@ final class SessionController: ObservableObject {
     init() {
         let defaults = UserDefaults.standard
         playoutMs = WebRTCTrials.storedPlayoutMs
-        showStats = defaults.bool(forKey: "showStats")
+        statsMode = StatsMode.stored(defaults)
         vsyncOn = defaults.object(forKey: "vsyncOn") == nil
             ? true : defaults.bool(forKey: "vsyncOn")
         let requested = defaults.integer(forKey: "streamHeight")
@@ -427,7 +427,7 @@ final class SessionController: ObservableObject {
         switch item {
         case .resume: closeMenu()
         case .guide: closeMenu(guide: true)
-        case .statistics: showStats.toggle()
+        case .statistics: statsMode = statsMode.next
         case .mouse: KeyboardMouse.shared.toggleMode()
         case .touch: TouchInput.shared.toggleMode()
         case .keyboard:
@@ -689,7 +689,8 @@ final class SessionController: ObservableObject {
             streaming = true
             status = "Starting the Xbox session…"
             firstFrame = name != "connecting"
-            showStats = true
+            // `-statsMode compact` shows the compact overlay.
+            statsMode = StatsMode(rawValue: UserDefaults.standard.string(forKey: StatsMode.key) ?? "") ?? .detailed
             menuOpen = name == "menu"
             stats.width = 1280
             stats.height = 720
@@ -708,15 +709,48 @@ final class SessionController: ObservableObject {
     #endif
 }
 
-/// The statistics overlay: its pills from the core, and whether frames show.
+/// The statistics overlay: its pills and its compact line from the core,
+/// and whether frames show.
 struct StatsOverlay: Equatable {
     var pills: [String] = []
+    var compact = ""
     var live = false
 
     init() {}
 
     init(_ stats: pw_stream_stats, core: PlaywakeCore) {
         pills = core.statsPills(stats)
+        compact = core.statsCompact(stats)
         live = stats.shown_fps > 0 || stats.decoded_fps > 0
+    }
+}
+
+/// How much of the statistics a stream shows.
+enum StatsMode: String, CaseIterable {
+    case off, compact, detailed
+
+    static let key = "statsMode"
+
+    /// The mode saved; the earlier on/off switch reads as detailed.
+    static func stored(_ defaults: UserDefaults = .standard) -> StatsMode {
+        defaults.string(forKey: key).flatMap(StatsMode.init(rawValue:))
+            ?? (defaults.bool(forKey: "showStats") ? .detailed : .off)
+    }
+
+    /// The next mode the stream menu's Statistics row steps to.
+    var next: StatsMode {
+        switch self {
+        case .off: .compact
+        case .compact: .detailed
+        case .detailed: .off
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .compact: "Compact"
+        case .detailed: "Detailed"
+        }
     }
 }

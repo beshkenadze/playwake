@@ -167,3 +167,34 @@ struct XboxLossTests {
         #expect(LabStats.lossPercent(lost: 10, received: -10) == 0)
     }
 }
+
+struct StatsModeTests {
+    /// The old on/off switch becomes the detailed overlay; nothing set is off.
+    @Test func theOldSwitchCarriesOver() {
+        let defaults = UserDefaults(suiteName: "StatsModeTests")!
+        defer { defaults.removePersistentDomain(forName: "StatsModeTests") }
+        #expect(StatsMode.stored(defaults) == .off)
+        defaults.set(true, forKey: "showStats")
+        #expect(StatsMode.stored(defaults) == .detailed)
+        defaults.set(StatsMode.compact.rawValue, forKey: StatsMode.key)
+        #expect(StatsMode.stored(defaults) == .compact)
+    }
+
+    /// The stream menu's Statistics row steps through the three.
+    @Test func theMenuStepsOffCompactDetailed() {
+        #expect(StatsMode.off.next == .compact)
+        #expect(StatsMode.compact.next == .detailed)
+        #expect(StatsMode.detailed.next == .off)
+    }
+
+    /// The compact overlay's line comes from the core, for an Xbox stream too.
+    @Test func theCompactLineComesFromTheCore() {
+        var lab = LabStats()
+        lab.renderFps = 59.6
+        lab.decodeFps = 60
+        lab.rttMs = 3.2
+        lab.lossPercent = 0.25
+        lab.bitrateMbps = 18.46
+        #expect(StatsOverlay(lab.streamStats, core: .shared).compact == "60 fps · RTT 3 ms · loss 0.2% · 18.5 Mb/s")
+    }
+}

@@ -18,7 +18,8 @@ pub struct StreamStats {
     pub decoded_fps: f32,
     pub shown_fps: f32,
     pub bitrate_mbps: f32,
-    /// Packets lost on the network over the last second, of those sent.
+    /// Packets lost on the network over the last second, of those sent;
+    /// below zero when not known.
     pub loss_percent: f32,
     /// Variation in the packets' arrival, ms.
     pub jitter_ms: f32,
@@ -54,6 +55,16 @@ pub struct StreamStats {
     pub audio_skipped: u64,
 }
 
+/// Packets lost of those sent over an interval, from how many were lost and
+/// received in it. Counts that went back (a stream replaced) show no loss.
+pub fn loss_percent(lost: f64, received: f64) -> f32 {
+    if lost > 0.0 && received >= 0.0 { (lost / (lost + received) * 100.0) as f32 } else { 0.0 }
+}
+
+fn percent(value: f32) -> String {
+    if value < 0.0 { "—".to_owned() } else { format!("{value:.1}%") }
+}
+
 fn ms(value: f32) -> String {
     if value < 0.0 { "—".to_owned() } else { format!("{value:.0} ms") }
 }
@@ -73,10 +84,17 @@ impl StreamStats {
         vec![
             format!("{}p · {:.0} fps", self.height, self.shown_fps),
             format!("{network}RTT {}", ms(self.rtt_ms)),
-            format!("{:.1} Mb/s · loss {:.1}%", self.bitrate_mbps, self.loss_percent),
+            format!("{:.1} Mb/s · loss {}", self.bitrate_mbps, percent(self.loss_percent)),
             format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms())),
             format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed),
         ]
+    }
+
+    /// The compact overlay: one line with what matters most, for every
+    /// platform alike.
+    pub fn compact(&self) -> String {
+        format!("{:.0} fps · RTT {} · loss {} · {:.1} Mb/s", self.shown_fps, ms(self.rtt_ms), percent(self.loss_percent),
+            self.bitrate_mbps)
     }
 
     /// One log line: what changed since `before`, and the numbers now.
@@ -262,7 +280,7 @@ impl Tally {
             decoded_fps,
             shown_fps,
             bitrate_mbps: bytes * 8.0 / 1e6,
-            loss_percent: if lost_rate > 0.0 { lost_rate / (received_rate + lost_rate) * 100.0 } else { 0.0 },
+            loss_percent: loss_percent(lost_rate as f64, received_rate as f64),
             jitter_ms: self.jitter.ms(),
             rtt_ms: round_trip.map_or(-1.0, |round_trip| round_trip.as_secs_f32() * 1000.0),
             host_ms: self.host_ms.unwrap_or(-1.0),
@@ -413,6 +431,24 @@ mod tests {
             ..unknown };
         assert_eq!(all.client_ms(), 14.0);
         assert_eq!(StreamStats { decode_ms: 4.0, present_ms: 2.0, ..unknown }.client_ms(), 6.0);
+    }
+
+    #[test]
+    fn the_compact_overlay_is_one_line_with_the_main_numbers() {
+        let stats = StreamStats { shown_fps: 59.6, rtt_ms: 3.2, loss_percent: 0.25, bitrate_mbps: 18.46,
+            ..StreamStats::default() };
+        assert_eq!(stats.compact(), "60 fps · RTT 3 ms · loss 0.2% · 18.5 Mb/s");
+        let unknown = StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..StreamStats::default() };
+        assert_eq!(unknown.compact(), "0 fps · RTT — · loss — · 0.0 Mb/s");
+        assert_eq!(unknown.pills()[2], "0.0 Mb/s · loss —");
+    }
+
+    #[test]
+    fn loss_is_the_share_of_packets_sent_that_were_lost() {
+        assert_eq!(loss_percent(1.0, 99.0), 1.0);
+        assert_eq!(loss_percent(0.0, 100.0), 0.0);
+        // A replaced stream makes the received count go back.
+        assert_eq!(loss_percent(10.0, -10.0), 0.0);
     }
 
     #[test]

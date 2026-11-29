@@ -33,6 +33,20 @@ pub unsafe extern "C" fn pw_stats_pills(stats: *const StreamStats) -> *mut c_cha
     json_pointer(pills.into())
 }
 
+/// Packets lost of those sent over an interval (`gamestream::loss_percent`).
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_loss_percent(lost: f64, received: f64) -> f32 {
+    playwake_core::gamestream::loss_percent(lost, received)
+}
+
+/// The compact overlay's one line for `stats`. Free the result with
+/// `pw_free_string`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_stats_compact(stats: *const StreamStats) -> *mut c_char {
+    let line = unsafe { stats.as_ref() }.map(StreamStats::compact).unwrap_or_default();
+    std::ffi::CString::new(line).unwrap_or_default().into_raw()
+}
+
 /// One log line: what changed from `before` to `now`, and the numbers now.
 /// Free the result with `pw_free_string`.
 #[unsafe(no_mangle)]
@@ -61,6 +75,7 @@ mod tests {
             jitter_ms: -1.0, audio_buffer_ms: -1.0, ..StreamStats::default() };
         let pills: Vec<String> = serde_json::from_str(&taken(unsafe { pw_stats_pills(&stats) })).unwrap();
         assert_eq!(pills, stats.pills());
+        assert_eq!(taken(unsafe { pw_stats_compact(&stats) }), stats.compact());
         assert_eq!(taken(unsafe { pw_stats_log(&stats, &StreamStats::default()) }), stats.log_line(&StreamStats::default()));
     }
 }

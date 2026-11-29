@@ -191,6 +191,14 @@ final class PlaywakeCore {
         return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
     }
 
+    /// The compact statistics overlay's one line, the same for every stream.
+    func statsCompact(_ stats: pw_stream_stats) -> String {
+        var stats = stats
+        guard let raw = pw_stats_compact(&stats) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
+    }
+
     /// A log line: what changed since `before`, and the numbers now.
     func statsLog(_ now: pw_stream_stats, since before: pw_stream_stats) -> String {
         var (now, before) = (now, before)
