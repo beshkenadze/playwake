@@ -338,7 +338,7 @@ struct PadHelperTests {
 
     @Test func theTriggersJumpByTheCoresLetters() {
         let games = ["Avowed", "Alan Wake", "Balatro", "Celeste"].enumerated().map { index, name in
-            CloudGame(id: "\(index)", name: name, cover: nil, letter: String(name.prefix(1)), monogram: "", hue: 0)
+            CloudGame(id: "\(index)", name: name, cover: nil, coverFile: nil, letter: String(name.prefix(1)), monogram: "", hue: 0)
         }
         #expect(letterJump(games, from: "0", 1) == "2")
         #expect(letterJump(games, from: "3", -1) == "2")
