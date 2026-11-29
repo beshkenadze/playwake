@@ -63,10 +63,9 @@ done
 rm -rf "$pkgs"
 # Keep only the plugins SteamOS lacks. The other gst-plugins-bad plugins need
 # codec libraries this bundle does not carry, and GStreamer warns about each.
-# nvcodec loads NVIDIA's driver libraries itself when they are there.
 find "$bundle/runtime/usr/lib/gstreamer-1.0" -name '*.so' \
     ! -name libgstwebrtc.so ! -name libgstdtls.so ! -name libgstsrtp.so \
-    ! -name libgstsctp.so ! -name libgstva.so ! -name libgstnvcodec.so ! -name libgstlibav.so -delete
+    ! -name libgstsctp.so ! -name libgstva.so ! -name libgstlibav.so -delete
 rm -rf "$bundle/runtime/usr/include" "$bundle/runtime/usr/lib/pkgconfig"
 # SteamOS's libgstcodecs holds each H.264 frame until the next one arrives; the
 # worker loads this patched build from the runtime first (packaging/gst-codecs).
