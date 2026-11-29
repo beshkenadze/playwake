@@ -388,7 +388,8 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
     let info = host.info(&identity)?;
     if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
     if hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
-    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume, |copy| lists(&host, &identity, copy)),
+    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume,
+            |copy| lists(&host, &identity, copy).unwrap_or(false)),
         width, height,
         fps: request.fps, hdr, host_audio: false,
         end_other: request.end_other };
@@ -571,8 +572,8 @@ fn listed(apps: Vec<(u32, String)>, current: u32) -> Vec<(u32, String, bool, Opt
 }
 
 /// Whether the PC still lists the app `app`.
-fn lists(host: &Host, identity: &Identity, app: u32) -> bool {
-    host.apps(identity).is_ok_and(|apps| apps.iter().any(|listed| listed.id == app))
+fn lists(host: &Host, identity: &Identity, app: u32) -> Result<bool> {
+    Ok(host.apps(identity)?.iter().any(|listed| listed.id == app))
 }
 
 /// The app to launch for `app`: its resume-only copy while the host reports
@@ -728,11 +729,15 @@ pub fn quit(game: &Game) -> Result<()> {
 
 /// Whether quitting `app` ends what the PC runs: also when the PC reports no
 /// current app but still lists the app's resume-only copy (`listed`), as
-/// Vibeshine does while the game runs; nothing to end once the copy is gone;
-/// another app is not the one the user agreed to quit.
-fn ends(running: u32, app: u32, resume: Option<u32>, listed: impl FnOnce(u32) -> bool) -> Result<bool> {
+/// Vibeshine does while the game runs; nothing to end once the copy is gone,
+/// and an error when the PC does not say; another app is not the one the
+/// user agreed to quit.
+fn ends(running: u32, app: u32, resume: Option<u32>, listed: impl FnOnce(u32) -> Result<bool>) -> Result<bool> {
     match running {
-        0 => Ok(resume.is_some_and(listed)),
+        0 => match resume {
+            Some(copy) => listed(copy),
+            None => Ok(false),
+        },
         running if running == app => Ok(true),
         _ => Err("The PC runs another app now".into()),
     }
@@ -1017,17 +1022,19 @@ mod tests {
 
     #[test]
     fn quitting_ends_only_the_app_the_user_chose() {
-        assert_eq!(ends(7, 7, None, |_| true), Ok(true));
-        assert_eq!(ends(0, 7, None, |_| true), Ok(false));
-        assert!(ends(9, 7, Some(8), |_| true).is_err());
+        assert_eq!(ends(7, 7, None, |_| Ok(true)), Ok(true));
+        assert_eq!(ends(0, 7, None, |_| Ok(true)), Ok(false));
+        assert!(ends(9, 7, Some(8), |_| Ok(true)).is_err());
     }
 
     #[test]
     fn quitting_ends_a_game_the_pc_runs_without_reporting_it() {
         // Vibeshine reports no current app while its copy of the game runs.
-        assert_eq!(ends(0, 506283281, Some(1580025105), |copy| copy == 1580025105), Ok(true));
+        assert_eq!(ends(0, 506283281, Some(1580025105), |copy| Ok(copy == 1580025105)), Ok(true));
         // The copy is gone: the game has ended already.
-        assert_eq!(ends(0, 506283281, Some(1580025105), |_| false), Ok(false));
+        assert_eq!(ends(0, 506283281, Some(1580025105), |_| Ok(false)), Ok(false));
+        // The PC did not say: the game may still run, so quitting fails rather than ends nothing.
+        assert!(ends(0, 506283281, Some(1580025105), |_| Err("timed out".into())).is_err());
     }
 
     #[test]

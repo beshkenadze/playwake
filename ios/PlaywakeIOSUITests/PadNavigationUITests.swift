@@ -216,23 +216,23 @@ final class PadNavigationUITests: XCTestCase {
     /// size, and all of them keep their places (or move together when the
     /// grid scrolls).
     @MainActor
-    func testTheSelectionMovesWithoutResizingAnyCard() {
-        keepSizes("cloud", sideways: false, shots: "sizes-portrait")
+    func testTheSelectionMovesWithoutResizingAnyCard() throws {
+        try keepSizes("cloud", sideways: false, shots: "sizes-portrait")
     }
 
     @MainActor
-    func testTheSelectionMovesWithoutResizingAnyCardSideways() {
-        keepSizes("library", sideways: true, shots: "sizes-landscape")
+    func testTheSelectionMovesWithoutResizingAnyCardSideways() throws {
+        try keepSizes("library", sideways: true, shots: "sizes-landscape")
     }
 
     @MainActor
-    func testTheSelectionMovesWithoutResizingAnyConsole() {
-        keepSizes("consoles", sideways: true, shots: "sizes-consoles")
+    func testTheSelectionMovesWithoutResizingAnyConsole() throws {
+        try keepSizes("consoles", sideways: true, shots: "sizes-consoles")
     }
 
     @MainActor
     private func keepSizes(_ fixture: String, sideways: Bool, shots: String,
-                           file: StaticString = #filePath, line: UInt = #line) {
+                           file: StaticString = #filePath, line: UInt = #line) throws {
         let app = XCUIApplication()
         app.launchArguments = ["-uiFixture", fixture, "-padKeys"] + (sideways ? ["-uiLandscape"] : [])
         app.launch()
@@ -287,7 +287,7 @@ final class PadNavigationUITests: XCTestCase {
             let afterShot = XCUIScreen.main.screenshot()
             let entered = besideCover()
             if selectedKey() != was { moved += 1 }
-            if let edge = onCover(), let colour = try? Self.pixels(afterShot.image, [edge]).first {
+            if let edge = onCover(), let colour = try Self.pixels(afterShot.image, [edge]).first {
                 XCTAssertTrue(Self.close(colour, 0x8DDCB3, by: 40), "step \(step): the selected cover has no mint frame at \(edge)",
                               file: file, line: line)
             }
@@ -323,10 +323,9 @@ final class PadNavigationUITests: XCTestCase {
                 } + left + entered
                 let checked = points.filter { room.insetBy(dx: 1, dy: 1).contains($0) }
                 checkedBeside += (left + entered).filter { checked.contains($0) }.count
-                if let old = try? Self.pixels(beforeShot.image, checked), let new = try? Self.pixels(afterShot.image, checked) {
-                    let changed = zip(checked, zip(old, new)).filter { !Self.close($1.0, $1.1) }.map(\.0)
-                    XCTAssertTrue(changed.isEmpty, "step \(step): the selection drew outside its card at \(changed)", file: file, line: line)
-                }
+                let old = try Self.pixels(beforeShot.image, checked), new = try Self.pixels(afterShot.image, checked)
+                let changed = zip(checked, zip(old, new)).filter { !Self.close($1.0, $1.1) }.map(\.0)
+                XCTAssertTrue(changed.isEmpty, "step \(step): the selection drew outside its card at \(changed)", file: file, line: line)
             }
             before = after
             beforeShot = afterShot
