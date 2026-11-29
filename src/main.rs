@@ -898,9 +898,10 @@ impl RemotePlay {
                         self.use_overlay_item(*item);
                     },
                     media::OverlayKey::Back => self.control_stream(media::StreamCommand::CloseOverlay),
-                    // The worker's menu, the same core list.
-                    media::OverlayKey::Select(index) => if let Some(item) = items.get(index) {
-                        self.use_overlay_item(*item);
+                    media::OverlayKey::Select(index) => if let Some(item) =
+                        worker_choice(index, matches!(self.active_target, Some(media::Target::Pc(_))))
+                    {
+                        self.use_overlay_item(item);
                     },
                 }
                 if matches!(key, media::OverlayKey::Left | media::OverlayKey::Right) {
@@ -1070,6 +1071,25 @@ fn probe(run: media::Run) -> xbox::Result<()> {
         }));
     }
     Ok(())
+}
+
+/// The item chosen at `index` of the worker's own menu, whatever window the
+/// app has: the worker draws its menu on X11 even under XWayland.
+fn worker_choice(index: usize, pc: bool) -> Option<stream_menu::Item> {
+    stream_menu::items(stream_menu::Offers::steam_deck(true, pc)).get(index).copied()
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::{stream_menu::Item, worker_choice};
+
+    #[test]
+    fn a_choice_in_the_workers_menu_is_its_item() {
+        assert_eq!(worker_choice(2, false), Some(Item::Statistics));
+        assert_eq!(worker_choice(3, true), Some(Item::Mouse));
+        assert_eq!(worker_choice(5, true), Some(Item::End));
+        assert_eq!(worker_choice(5, false), None);
+    }
 }
 
 #[cfg(test)]
