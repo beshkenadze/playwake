@@ -513,6 +513,7 @@ final class XboxRTC: NSObject {
             if self.statsTicks % 5 == 0 {
                 self.logNetwork(report)
                 self.logAudio(report)
+                self.logSync(report)
             }
             self.stats = updated
             DispatchQueue.main.async { [weak self] in self?.onStats?(updated) }
@@ -584,6 +585,28 @@ final class XboxRTC: NSObject {
         let minimum = perSample("audioMinimum", "jitterBufferMinimumDelay")
         let packets = delta("audioPackets", inbound["packetsReceived"]) / 5
         LabLog.write("audio \(Int(packets)) pkt/s rx:\(Int(number(inbound["totalSamplesReceived"]))) concealed:\(Int(number(inbound["concealedSamples"]))) level:\(level) jb:\(jitterBuffer)ms target:\(target)ms minimum:\(minimum)ms")
+    }
+
+    /// Audio-video sync over the last 5 s. The lead compares the capture
+    /// times (sender NTP, ms) audio and video play now; positive, the audio
+    /// is ahead. Sync's own delay is target minus minimum: the minimum leaves
+    /// out what sync and other constraints add.
+    private func logSync(_ report: RTCStatisticsReport) {
+        let all = report.statistics.values
+        func inbound(_ kind: String) -> [String: NSObject]? {
+            all.first { $0.type == "inbound-rtp" && $0.values["kind"] as? String == kind }?.values
+        }
+        guard let audio = inbound("audio"), let video = inbound("video") else { return }
+        let audioAt = number(audio["estimatedPlayoutTimestamp"])
+        let videoAt = number(video["estimatedPlayoutTimestamp"])
+        let lead = audioAt > 0 && videoAt > 0 ? String(format: "%.0f", audioAt - videoAt) : "n/a"
+        func added(_ kind: String, _ values: [String: NSObject]) -> String {
+            let emitted = delta("\(kind)SyncEmitted", values["jitterBufferEmittedCount"])
+            let extra = delta("\(kind)SyncTarget", values["jitterBufferTargetDelay"])
+                - delta("\(kind)SyncMinimum", values["jitterBufferMinimumDelay"])
+            return String(format: "%.1f", emitted > 0 ? extra / emitted * 1000 : 0)
+        }
+        LabLog.write("av sync: audio leads video by \(lead) ms | sync adds audio \(added("audio", audio)) ms video \(added("video", video)) ms")
     }
 
     private func number(_ value: NSObject?) -> Double {
