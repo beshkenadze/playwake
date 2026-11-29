@@ -4,6 +4,8 @@ struct LabStats: Equatable {
     var state = "idle"
     var width = 0
     var height = 0
+    /// The video codec as WebRTC names it, as `video/H264`.
+    var codec = ""
     var decodeFps = 0.0
     var renderFps = 0.0
     var encodeFps = 0.0
@@ -50,6 +52,7 @@ struct LabStats: Equatable {
         var stats = pw_stream_stats()
         stats.width = UInt32(max(width, 0))
         stats.height = UInt32(max(height, 0))
+        stats.codec = pw_video_codec(codec)
         stats.received_fps = Float(receivedFps)
         stats.decoded_fps = Float(decodeFps)
         // The renderer's rate holds its last value while no frame comes: a

@@ -263,7 +263,8 @@ impl Stream {
         let (events, receiver) = mpsc::channel();
         let mut threads = Vec::new();
 
-        let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
+        let tally = Arc::new(Mutex::new(Tally::new(config)));
+        let (running, sender, link, counts) = (stop.clone(), events.clone(), control.clone(), tally.clone());
         threads.push(thread::spawn(move || {
             let mut next_ping = Instant::now();
             let mut ended = None;
@@ -292,9 +293,7 @@ impl Stream {
                             let motor = |at: usize| u16::from_le_bytes([motors[at], motors[at + 1]]);
                             let _ = sender.send(Event::Rumble(motor(6), motor(8)));
                         }
-                        Ok((control::HDR_MODE, mode)) => {
-                            if let Some(display) = control::hdr_mode(&mode) { let _ = sender.send(Event::Hdr(display)); }
-                        }
+                        Ok((control::HDR_MODE, mode)) => hdr_mode(&mode, &counts, &sender),
                         Ok(_) => {}
                         Err(error) => ended = Some(Err(error)),
                     }
@@ -306,7 +305,6 @@ impl Stream {
         }));
 
         let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
-        let tally = Arc::new(Mutex::new(Tally::new(config.width, config.height)));
         let counts = tally.clone();
         threads.push(thread::spawn(move || play_video(video, &link, &sender, &running, &counts)));
 
@@ -402,6 +400,14 @@ impl Stream {
 /// Turns the video datagrams into frames until `running` says stop, and asks
 /// the host for a key frame for as long as the picture needs one. `start`
 /// asked for the first.
+/// The host's HDR mode: the statistics take it, and the player gets it.
+fn hdr_mode(mode: &[u8], tally: &Mutex<Tally>, sender: &mpsc::Sender<Event>) {
+    if let Some(display) = control::hdr_mode(mode) {
+        tally.lock().unwrap().hdr_sent(display.is_some());
+        let _ = sender.send(Event::Hdr(display));
+    }
+}
+
 fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, running: &AtomicBool, tally: &Mutex<Tally>) {
     let mut assembler = Assembler::new();
     let mut buffer = vec![0u8; 2048];
@@ -665,6 +671,27 @@ mod tests {
         assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64 + 1, 0));
         drop(control);
         host.join().unwrap();
+    }
+
+    #[test]
+    fn the_hosts_hdr_mode_reaches_the_statistics_and_the_player() {
+        let config = Config { width: 2552, height: 1178, fps: 120, bitrate_kbps: 45_000, codec: Codec::Hevc, hdr: true,
+            full_range: false };
+        let tally = Mutex::new(Tally::new(&config));
+        let (sender, events) = mpsc::channel();
+        let hdr = |tally: &Mutex<Tally>| {
+            tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None).hdr
+        };
+        // The host's display has HDR on: the stream comes in HDR.
+        let mut on = vec![1u8];
+        on.extend([0u8; 26]);
+        hdr_mode(&on, &tally, &sender);
+        assert!(matches!(events.try_recv(), Ok(Event::Hdr(Some(_)))));
+        assert_eq!(hdr(&tally), 1);
+        // Turned off on the host: SDR.
+        hdr_mode(&[0], &tally, &sender);
+        assert_eq!(events.try_recv(), Ok(Event::Hdr(None)));
+        assert_eq!(hdr(&tally), 0);
     }
 
     #[test]

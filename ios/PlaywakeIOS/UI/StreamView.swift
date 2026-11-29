@@ -201,10 +201,13 @@ private struct CompactStatsHUD: View {
             Text(overlay.compact)
                 .font(.system(size: 10, weight: .medium).monospacedDigit())
                 .foregroundStyle(Color.white.opacity(0.85))
-                .fixedSize()
+                .multilineTextAlignment(.trailing)
+                // One line where it fits; a narrow screen wraps it rather than cut it off.
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(Color.black.opacity(0.35), in: Capsule())
+                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
     }
 }

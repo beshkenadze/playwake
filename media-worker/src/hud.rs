@@ -99,7 +99,10 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         let (now_lost, now_received) = (st.hud_transport.rtp_lost, st.hud_transport.rtp_received);
         let interval = interval_loss(now_lost, now_received, st.hud_loss_base);
         st.hud_loss_base = now_lost.zip(now_received);
-        st.hud_compact_rate = compact_stats(st.pc_stats, height, fps, shown, mbps, rtt, interval).compact();
+        // The decoder's picture once it has one, not the size the worker started with.
+        let size = st.last_video_dims.unwrap_or_default();
+        let stats = hud_stats(st.pc_stats, st.xbox_codec, size, (fps, shown), mbps, rtt, interval);
+        st.hud_compact_rate = stats.compact();
         st.hud_compact = String::new();
         // The worker's own presenter measures up to the present call.
         let latency_line = match (st.present_stages.is_empty(), russian) {
@@ -111,12 +114,13 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         let hdr = st.hdr_peak_nits.map(|nits| if russian { format!("HDR10 · пик кадра ~{nits:.0} нит") }
             else { format!("HDR10 · frame peak ~{nits:.0} nits") });
         st.hud_metrics = vec![
-            format!("Video {}×{} · {:.1} decoded FPS", width, height, fps),
+            format!("Video {} · {:.1} decoded FPS", stats.video(), fps),
             format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
                 if st.lsfg { "on" } else { "off" }),
-            match limit_kbps() {
-                Some(limit) => format!("Video {:.1} Mb/s · limit {} Mb/s", mbps, limit as f64 / 1000.0),
-                None => format!("Video {:.1} Mb/s", mbps),
+            // A PC stream's bitrate says what it asked for; an Xbox stream has a limit.
+            match limit_kbps().filter(|_| st.pc_stats.is_none()) {
+                Some(limit) => format!("Video {} · limit {} Mb/s", stats.bitrate(), limit as f64 / 1000.0),
+                None => format!("Video {}", stats.bitrate()),
             },
             format!("RTT {} · jitter {} · RTP lost {}", ms(rtt), ms(jitter), loss),
             latency_line,
@@ -180,14 +184,19 @@ fn limit_kbps() -> Option<u32> {
     Some(crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)).filter(|&limit| limit != 0)
 }
 
-/// The compact line's numbers: a PC stream's from the core, an Xbox
-/// stream's from WebRTC (`loss` over the last interval), with the frames and
-/// bitrate the worker counts.
-pub fn compact_stats(pc: Option<gamestream::StreamStats>, height: u32, decoded_fps: f64, shown_fps: f64, mbps: f64,
-    rtt: Option<f64>, loss: Option<f32>) -> gamestream::StreamStats
+/// The HUD's numbers: a PC stream's from the core, an Xbox stream's from
+/// WebRTC (its `xbox_codec`, `loss` over the last interval), with the
+/// picture `size`, the frames decoded and shown and the bitrate the worker
+/// counts.
+pub fn hud_stats(pc: Option<gamestream::StreamStats>, xbox_codec: u32, size: (u32, u32), (decoded_fps, shown_fps): (f64, f64),
+    mbps: f64, rtt: Option<f64>, loss: Option<f32>) -> gamestream::StreamStats
 {
-    let base = pc.unwrap_or(gamestream::StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..Default::default() });
+    let base = pc.unwrap_or(gamestream::StreamStats { codec: xbox_codec, rtt_ms: -1.0, loss_percent: -1.0,
+        ..Default::default() });
+    // The decoder's picture, once it has one.
+    let (width, height) = if size.0 > 0 && size.1 > 0 { size } else { (base.width, base.height) };
     gamestream::StreamStats {
+        width,
         height,
         shown_fps: shown_fps as f32,
         decoded_fps: decoded_fps as f32,
@@ -278,15 +287,19 @@ mod tests {
     #[test]
     fn the_compact_line_shows_what_the_iphone_shows() {
         // A PC stream: the core's loss and round trip.
-        let pc = gamestream::StreamStats { rtt_ms: 4.0, loss_percent: 0.5, ..Default::default() };
-        let stats = super::compact_stats(Some(pc), 1080, 60.0, 59.6, 18.46, Some(4.0), None);
-        assert_eq!(stats.compact(), "60 fps · RTT 4 ms · loss 0.5% · 18.5 Mb/s");
+        let pc = gamestream::StreamStats { width: 2552, height: 1178, fps: 120, codec: 2, hdr: 1, requested_mbps: 45.0,
+            rtt_ms: 4.0, loss_percent: 0.5, ..Default::default() };
+        let stats = super::hud_stats(Some(pc), 0, (2552, 1178), (60.0, 59.6), 29.4, Some(4.0), None);
+        assert_eq!(stats.compact(), "HEVC HDR · 2552×1178@120 · 60 fps · RTT 4 ms · loss 0.5% · 29/45 Mb/s");
+        // Before the decoder has a picture, the size the PC was asked for.
+        assert_eq!(super::hud_stats(Some(pc), 0, (0, 0), (0.0, 0.0), 0.0, None, None).video(), pc.video());
         // The frames shown, not those decoded: a sink that drops half shows 30.
-        let stats = super::compact_stats(Some(pc), 1080, 60.0, 30.0, 18.46, Some(4.0), None);
-        assert!(stats.compact().starts_with("30 fps"), "{}", stats.compact());
-        // An Xbox stream before its second sample: loss not known yet.
-        let stats = super::compact_stats(None, 720, 60.0, 60.0, 10.0, None, None);
-        assert_eq!(stats.compact(), "60 fps · RTT — · loss — · 10.0 Mb/s");
+        let stats = super::hud_stats(Some(pc), 0, (2552, 1178), (60.0, 30.0), 29.4, Some(4.0), None);
+        assert!(stats.compact().contains(" · 30 fps · "), "{}", stats.compact());
+        // An Xbox stream before its second sample: loss not known yet; its
+        // codec from WebRTC, its picture from the decoder.
+        let stats = super::hud_stats(None, 1, (1280, 720), (60.0, 60.0), 10.0, None, None);
+        assert_eq!(stats.compact(), "H.264 · 1280×720 · 60 fps · RTT — · loss — · 10 Mb/s");
     }
 
     #[test]

@@ -496,6 +496,10 @@ final class XboxRTC: NSObject {
                 updated.framesDropped = Int(self.number(values["framesDropped"]))
                 updated.width = Int(self.number(values["frameWidth"]))
                 updated.height = Int(self.number(values["frameHeight"]))
+                if let codecId = values["codecId"] as? String,
+                   let codec = report.statistics[codecId]?.values["mimeType"] as? String {
+                    updated.codec = codec
+                }
             }
             // Packets of both streams, and how the sound's jitter buffer copes.
             var received = 0.0

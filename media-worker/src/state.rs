@@ -50,6 +50,8 @@ pub struct State {
     pub hud_loss_base: Option<(i64, i64)>,
     /// A PC stream's numbers from the core, for the HUD.
     pub pc_stats: Option<gamestream::StreamStats>,
+    /// An Xbox stream's video codec as WebRTC negotiated it (`Codec::code`).
+    pub xbox_codec: u32,
     /// Time, frames decoded, bytes and frames rendered at the last HUD sample.
     pub hud_snapshot: Option<(f64, u64, u64, u64)>,
     pub benchmark: bool,
@@ -169,6 +171,7 @@ impl Default for State {
             hud_transport: HudTransport::default(),
             hud_loss_base: None,
             pc_stats: None,
+            xbox_codec: 0,
             hud_snapshot: None,
             benchmark: false,
             capture_diagnostics: false,
