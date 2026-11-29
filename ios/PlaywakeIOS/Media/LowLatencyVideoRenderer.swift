@@ -30,7 +30,6 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     private var smoothest = false
     private var shownCount = 0
     private var shownWindowStart = CACurrentMediaTime()
-    private var shownFps = 0.0
     private var lastNewFrameAt: CFTimeInterval = 0
     private var stallLogged = false
     private var formatDescription: CMVideoFormatDescription?
@@ -154,12 +153,17 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer setSize \(Int(size.width))x\(Int(size.height))")
     }
 
-    /// Frames a second that reached the screen; paced, the decoder's extra
-    /// frames do not count.
+    /// Frames a second that reached the screen since the last call; paced,
+    /// the decoder's extra frames do not count.
     func snapshotFPS() -> Double {
         lock.lock()
         defer { lock.unlock() }
-        return paced && targetLayer != nil ? shownFps : frameFps
+        guard paced, targetLayer != nil else { return frameFps }
+        let now = CACurrentMediaTime()
+        let shown = Double(shownCount) / max(now - shownWindowStart, 0.001)
+        shownCount = 0
+        shownWindowStart = now
+        return shown
     }
 
     func snapshotLatency() -> Double {
@@ -197,9 +201,12 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// waiting and the current pacing preference.
     func setStreamFps(_ fps: Double) {
         pending.clear()
+        let smoothest = PlaywakeCore.shared.smoothestPacing
         lock.lock()
         streamFpsValue = fps
-        smoothest = PlaywakeCore.shared.smoothestPacing
+        self.smoothest = smoothest
+        shownCount = 0
+        shownWindowStart = CACurrentMediaTime()
         lastNewFrameAt = 0
         stallLogged = false
         lock.unlock()
@@ -238,11 +245,6 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                 submitCount += 1
                 enqueuedAt = submittedAt
                 shownCount += 1
-                if submittedAt - shownWindowStart >= 1 {
-                    shownFps = Double(shownCount) / (submittedAt - shownWindowStart)
-                    shownCount = 0
-                    shownWindowStart = submittedAt
-                }
                 lock.unlock()
             }
         }

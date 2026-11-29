@@ -32,12 +32,12 @@ pub struct Tick {
 /// Smoothest keeps the newest frame back, as Moonlight does, but only while
 /// the screen refreshes at least at 90% of the stream's rate (a slower
 /// screen, in low power mode or a 60 Hz monitor for 120 fps, would fall
-/// further behind every frame) and while frames keep coming: a frame that
-/// waited a whole frame interval goes out, or a still picture, which a PC
-/// stops sending, would keep its last change off the screen.
+/// further behind every frame) and while frames keep coming: a lone frame
+/// that waited a whole frame interval goes out, or a still picture, which a
+/// PC stops sending, would keep its last change off the screen.
 pub fn tick(queued: usize, pacing: FramePacing, stream_fps: f64, display_hz: f64, waited_ms: f64) -> Tick {
-    let flowing = stream_fps > 0.0 && waited_ms < 1000.0 / stream_fps;
-    let reserve = pacing == FramePacing::Smoothest && display_hz >= stream_fps * 0.9 && flowing;
+    let stranded = queued == 1 && stream_fps > 0.0 && waited_ms >= 1000.0 / stream_fps;
+    let reserve = pacing == FramePacing::Smoothest && display_hz >= stream_fps * 0.9 && !stranded;
     let keep = usize::from(reserve);
     if queued <= keep { return Tick { drop: 0, show: false }; }
     Tick { drop: queued - keep - 1, show: true }
@@ -77,6 +77,8 @@ mod tests {
     fn a_reserve_frame_goes_out_once_no_newer_one_comes() {
         assert_eq!(tick(1, FramePacing::Smoothest, 60.0, 60.0, 16.0), Tick { drop: 0, show: false });
         assert_eq!(tick(1, FramePacing::Smoothest, 60.0, 60.0, 17.0), Tick { drop: 0, show: true });
+        // A late frame with a newer one behind it still keeps the reserve.
+        assert_eq!(tick(2, FramePacing::Smoothest, 60.0, 60.0, 17.0), Tick { drop: 0, show: true });
     }
 
     #[test]
