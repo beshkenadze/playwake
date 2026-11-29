@@ -40,7 +40,10 @@ final class NoAccountUITests: XCTestCase {
         XCTAssertTrue(app.buttons["xboxSignIn"].waitForExistence(timeout: 5), "Cloud did not offer the sign-in")
 
         app.tabBars.buttons["Settings"].tap()
-        XCTAssertTrue(app.buttons["settingsSignIn"].waitForExistence(timeout: 5), "Settings did not offer the sign-in")
+        // The Xbox section sits below the shared settings; a list makes rows as they scroll in.
+        let signIn = app.buttons["settingsSignIn"]
+        for _ in 0..<4 where !signIn.waitForExistence(timeout: 2) { app.swipeUp() }
+        XCTAssertTrue(signIn.exists, "Settings did not offer the sign-in")
         let account = NSPredicate(format: "label CONTAINS 'Not signed in' OR value CONTAINS 'Not signed in'")
         XCTAssertTrue(app.descendants(matching: .any).matching(account).firstMatch.exists,
                       "Settings did not say Microsoft is not signed in")
