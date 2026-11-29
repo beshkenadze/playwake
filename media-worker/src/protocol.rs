@@ -1,7 +1,6 @@
 //! JSON-lines stdio protocol shared with the host (`src/media.rs`).
 //! Commands arrive one object per line on stdin; events leave one object per
-//! line on stdout with a top-level `event` tag. Field names are byte-identical
-//! to the Python worker's protocol.
+//! line on stdout with a top-level `event` tag.
 
 use serde::Deserialize;
 pub use playwake_core::pc::StreamRequest as Pc;
@@ -12,7 +11,9 @@ use std::io::Write;
 #[serde(tag = "action", rename_all = "kebab-case")]
 pub enum Command {
     Start {
-        bitrate: u32,
+        /// The video limit in kbit/s; a cloud stream has none.
+        #[serde(default)]
+        bitrate: Option<u32>,
         #[serde(default = "default_width")]
         width: u32,
         #[serde(default = "default_height")]
@@ -40,6 +41,9 @@ pub enum Command {
         /// The jitter buffer the user chose; absent for measurement runs.
         #[serde(default)]
         jitter_ms: Option<u32>,
+        /// The cloud session's STUN server, `stun://host:port`.
+        #[serde(default)]
+        stun: Option<String>,
         /// Present for a stream from a PC instead of an Xbox.
         #[serde(default)]
         pc: Option<Pc>,
@@ -48,7 +52,7 @@ pub enum Command {
         sdp: String,
     },
     Ice {
-        candidates: Vec<Value>,
+        candidates: Vec<playwake_core::xbox::IceCandidate>,
     },
     Pulse {
         #[serde(default)]
@@ -164,8 +168,25 @@ mod tests {
         });
         let Command::Start { bitrate, width, height, interactive, compact_stats, volume, .. } =
             parse(&line.to_string()).expect("start parses") else { panic!("wrong variant") };
-        assert_eq!((bitrate, width, height, volume), (20000, 1920, 1080, 100));
+        assert_eq!((bitrate, width, height, volume), (Some(20000), 1920, 1080, 100));
         assert!(interactive && compact_stats);
+    }
+
+    #[test]
+    fn ice_command_carries_clean_candidates() {
+        let Some(Command::Ice { candidates }) = parse(r#"{"action":"ice","candidates":[{"candidate":"candidate:1 1 UDP 1 10.0.0.2 9002 typ host","sdpMLineIndex":1}]}"#)
+            else { panic!("ice parses") };
+        assert_eq!((candidates[0].candidate.as_str(), candidates[0].mline), ("candidate:1 1 UDP 1 10.0.0.2 9002 typ host", 1));
+    }
+
+    #[test]
+    fn cloud_start_command_parses_with_its_stun_server() {
+        // A cloud stream has no bitrate limit: src/media.rs sends null.
+        let line = r#"{"action":"start","bitrate":null,"cloud":true,"stun":"stun://stun.example.org:3478"}"#;
+        let Some(Command::Start { bitrate, stun, .. }) = parse(line) else { panic!("start parses") };
+        assert_eq!((bitrate, stun.as_deref()), (None, Some("stun://stun.example.org:3478")));
+        let Some(Command::Start { stun, .. }) = parse(r#"{"action":"start","bitrate":1,"stun":null}"#) else { panic!() };
+        assert_eq!(stun, None);
     }
 
     #[test]

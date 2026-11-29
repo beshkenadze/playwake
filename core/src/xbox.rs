@@ -1,6 +1,6 @@
 use crate::{journal, session_store};
 use reqwest::{Method, Url, blocking::{Client, RequestBuilder, Response}, redirect::Policy};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{io::Read, sync::{Mutex, atomic::{AtomicBool, Ordering}}, thread, time::{Duration, Instant}};
 
@@ -122,9 +122,79 @@ pub struct Streaming {
     client_id: String,
 }
 
+/// The data channels of an Xbox stream, `(label, protocol)`, in the order
+/// they are created.
+pub const DATA_CHANNELS: [(&str, &str); 4] =
+    [("input", "1.0"), ("control", "controlV1"), ("message", "messageV1"), ("chat", "chatV1")];
+
+/// The H.264 profile-level-id the stream asks for: Constrained Baseline 3.1.
+pub const H264_PROFILE_LEVEL_ID: &str = "42001f";
+
+/// Whether an H.264 profile-level-id is Baseline, the profile the console sends.
+pub fn is_h264_baseline(profile_level_id: &str) -> bool {
+    profile_level_id.get(..2).is_some_and(|profile| profile.eq_ignore_ascii_case("42"))
+}
+
+/// When a session sends its ICE candidates: once, after the console's
+/// answer is set and the local candidates are gathered, in either order.
+#[derive(Debug, Default)]
+pub struct IceGate {
+    answer_set: bool,
+    local: Option<Value>,
+    sent: bool,
+}
+
+impl IceGate {
+    /// The local candidates to send now, if this completes the pair.
+    pub fn answer_set(&mut self) -> Option<Value> {
+        self.answer_set = true;
+        self.ready()
+    }
+
+    pub fn gathered(&mut self, candidates: Value) -> Option<Value> {
+        if !self.sent { self.local = Some(candidates); }
+        self.ready()
+    }
+
+    fn ready(&mut self) -> Option<Value> {
+        if !self.answer_set || self.sent { return None; }
+        let local = self.local.take()?;
+        self.sent = true;
+        Some(local)
+    }
+}
+
+/// When a session sends its next keepalive.
+#[derive(Debug)]
+pub struct Heartbeat {
+    every: Duration,
+    last: Instant,
+}
+
+impl Heartbeat {
+    pub fn new(every: Duration) -> Self {
+        Self { every, last: Instant::now() }
+    }
+
+    /// True once per period; the next period starts at `now`.
+    pub fn due(&mut self, now: Instant) -> bool {
+        let due = now.duration_since(self.last) >= self.every;
+        if due { self.last = now; }
+        due
+    }
+}
+
 pub struct SessionConfig {
     pub heartbeat: Duration,
+    /// `stun://host:port`, the form webrtcbin's stun-server takes.
     pub stun: Option<String>,
+}
+
+impl SessionConfig {
+    /// The ICE servers in the W3C form (`stun:host:port`) that libwebrtc takes.
+    pub fn ice_servers(&self) -> Vec<String> {
+        self.stun.iter().map(|url| format!("stun:{}", url.strip_prefix("stun://").unwrap_or(url))).collect()
+    }
 }
 
 pub fn client() -> Result<Client> {
@@ -455,7 +525,8 @@ impl Streaming {
         field(&reply, "sdp", stage)
     }
 
-    pub fn ice(&self, path: &str, candidates: Value) -> Result<Value> {
+    /// Sends the local candidates and returns the console's, ready to add.
+    pub fn ice(&self, path: &str, candidates: Value) -> Result<Vec<IceCandidate>> {
         let cloud = self.cloud_route.is_some();
         let payload = if cloud { crate::cloud::ice_offer(&candidates)? }
             else { json!({"messageType":"iceCandidate","candidate":candidates}) };
@@ -464,7 +535,7 @@ impl Streaming {
         if cloud { crate::cloud::decode_ice(list)?; }
         let derived: Vec<_> = list.iter().flat_map(teredo_candidates).collect();
         list.extend(derived);
-        Ok(reply)
+        Ok(remote_candidates(list))
     }
 
     pub fn keepalive(&self, path: &str) -> Result<()> {
@@ -487,6 +558,35 @@ pub(super) fn session_path(reply: &Value, kind: &str, stage: &str) -> Result<Str
     Ok(format!("/{prefix}{id}"))
 }
 
+/// A remote ICE candidate as WebRTC stacks take it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct IceCandidate {
+    /// `candidate:…`, without the `a=` prefix.
+    pub candidate: String,
+    #[serde(rename = "sdpMLineIndex")]
+    pub mline: u32,
+    #[serde(rename = "sdpMid", default, skip_serializing_if = "Option::is_none")]
+    pub mid: Option<String>,
+}
+
+/// The `candidate:` lines of the console's reply: without `a=` prefixes and
+/// end-of-candidates, one per line, fields joined by single spaces (libnice
+/// splits on single spaces, and Xbox Cloud pads some candidates).
+pub fn remote_candidates(list: &[Value]) -> Vec<IceCandidate> {
+    list.iter().flat_map(|entry| {
+        let text = entry.get("candidate").and_then(Value::as_str).unwrap_or_default();
+        let mline = entry.get("sdpMLineIndex").and_then(Value::as_u64).unwrap_or(0) as u32;
+        let mid = entry.get("sdpMid").and_then(Value::as_str).map(str::to_string);
+        text.lines().filter_map(move |line| {
+            let mut line = line.trim();
+            while let Some(rest) = line.strip_prefix("a=") { line = rest; }
+            line.starts_with("candidate:").then(|| IceCandidate {
+                candidate: line.split_whitespace().collect::<Vec<_>>().join(" "), mline, mid: mid.clone(),
+            })
+        }).collect::<Vec<_>>()
+    }).collect()
+}
+
 fn teredo_candidates(value: &Value) -> Vec<Value> {
     let Some(address) = value.get("candidate").and_then(Value::as_str)
         .and_then(|line| line.split_whitespace().nth(4))
@@ -504,6 +604,66 @@ fn teredo_candidates(value: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn remote_candidates_are_clean_lines() {
+        let list = [
+            json!({"candidate":"a=a=candidate:1 1 UDP 100 10.0.0.2  9002 typ host  ","sdpMLineIndex":1,"sdpMid":"1"}),
+            json!({"candidate":"candidate:2 1 UDP 90 10.0.0.3 9002 typ host\r\na=candidate:3 1 UDP 80 10.0.0.4 9002 typ host"}),
+            json!({"candidate":"a=end-of-candidates"}),
+            json!({"sdpMLineIndex":0}),
+        ];
+        let line = |text: &str, mline, mid: Option<&str>| IceCandidate { candidate: text.into(), mline, mid: mid.map(Into::into) };
+        assert_eq!(remote_candidates(&list), vec![
+            line("candidate:1 1 UDP 100 10.0.0.2 9002 typ host", 1, Some("1")),
+            line("candidate:2 1 UDP 90 10.0.0.3 9002 typ host", 0, None),
+            line("candidate:3 1 UDP 80 10.0.0.4 9002 typ host", 0, None),
+        ]);
+    }
+
+    #[test]
+    fn ice_servers_take_the_w3c_form() {
+        let config = SessionConfig { heartbeat: Duration::ZERO, stun: Some("stun://stun.example.org:3478".into()) };
+        assert_eq!(config.ice_servers(), ["stun:stun.example.org:3478"]);
+        assert!(SessionConfig { heartbeat: Duration::ZERO, stun: None }.ice_servers().is_empty());
+    }
+
+    #[test]
+    fn ice_goes_once_after_the_answer_and_the_candidates() {
+        let mut gate = IceGate::default();
+        assert_eq!(gate.gathered(json!(["a"])), None);
+        assert_eq!(gate.answer_set(), Some(json!(["a"])));
+        assert_eq!(gate.gathered(json!(["b"])), None);
+        assert_eq!(gate.answer_set(), None);
+
+        let mut gate = IceGate::default();
+        assert_eq!(gate.answer_set(), None);
+        assert_eq!(gate.gathered(json!(["c"])), Some(json!(["c"])));
+    }
+
+    #[test]
+    fn heartbeat_is_due_once_per_period() {
+        let start = Instant::now();
+        let mut heartbeat = Heartbeat { every: Duration::from_secs(10), last: start };
+        assert!(!heartbeat.due(start + Duration::from_secs(9)));
+        assert!(heartbeat.due(start + Duration::from_secs(10)));
+        assert!(!heartbeat.due(start + Duration::from_secs(19)));
+        assert!(heartbeat.due(start + Duration::from_secs(20)));
+    }
+
+    #[test]
+    fn baseline_is_profile_0x42() {
+        assert!(is_h264_baseline(H264_PROFILE_LEVEL_ID));
+        assert!(is_h264_baseline("42e01f"));
+        assert!(!is_h264_baseline("640c1f"));
+        assert!(!is_h264_baseline(""));
+    }
+
+    #[test]
+    fn ice_candidates_keep_the_webrtc_field_names() {
+        let candidate = IceCandidate { candidate: "candidate:1".into(), mline: 0, mid: None };
+        assert_eq!(serde_json::to_value(&candidate).unwrap(), json!({"candidate":"candidate:1","sdpMLineIndex":0}));
+    }
+
     #[test]
     fn rejects_foreign_token_endpoints() {
         assert!(xbox_region("https://uks.core.gssv-play-prodxhome.xboxlive.com").is_ok());

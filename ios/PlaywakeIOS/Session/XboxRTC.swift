@@ -11,6 +11,8 @@ import WebRTC
 final class XboxRTC: NSObject {
     struct Options {
         var stun: String?
+        /// The core's session, which the ICE calls name.
+        var session: UInt64 = 0
         var bitrateKbps: UInt32 = 20_000
         var width: UInt32 = 1280
         var height: UInt32 = 720
@@ -45,9 +47,7 @@ final class XboxRTC: NSObject {
     private var rendererAttached = false
 
     private var localCandidates: [[String: Any]] = []
-    private var localGatheringDone = false
     private var remoteDescriptionSet = false
-    private var exchanged = false
     private var pendingRemote: [RTCIceCandidate] = []
 
     /// Owned by `inputQueue`, like everything the input loop touches.
@@ -171,8 +171,7 @@ final class XboxRTC: NSObject {
     }
 
     private func createChannels(on pc: RTCPeerConnection) {
-        for (label, proto) in [("input", "1.0"), ("control", "controlV1"),
-                               ("message", "messageV1"), ("chat", "chatV1")] {
+        for (label, proto) in core.xboxChannels() {
             let configuration = RTCDataChannelConfiguration()
             configuration.isOrdered = true
             configuration.protocol = proto
@@ -202,8 +201,8 @@ final class XboxRTC: NSObject {
     private func preferH264(_ transceiver: RTCRtpTransceiver) {
         let capabilities = factory.rtpReceiverCapabilities(forKind: kRTCMediaStreamTrackKindVideo)
         let h264 = capabilities.codecs.filter { $0.mimeType == "video/H264" }.sorted { a, b in
-            let aBaseline = (a.parameters["profile-level-id"] ?? "").hasPrefix("42")
-            let bBaseline = (b.parameters["profile-level-id"] ?? "").hasPrefix("42")
+            let aBaseline = core.isH264Baseline(profileLevelId: a.parameters["profile-level-id"] ?? "")
+            let bBaseline = core.isH264Baseline(profileLevelId: b.parameters["profile-level-id"] ?? "")
             return aBaseline && !bBaseline
         }
         guard !h264.isEmpty else { return }
@@ -233,7 +232,9 @@ final class XboxRTC: NSObject {
                         self.remoteDescriptionSet = true
                         self.flushRemote()
                         self.emit(.state("answer set"))
-                        self.exchangeCandidatesIfReady()
+                        // A replaced peer must not step the new session's ICE gate.
+                        guard self.pc === pc else { return }
+                        self.exchangeCandidates { [session = self.options.session] in $0.iceAnswerSet(session: session) }
                     }
                 }
             } catch {
@@ -242,23 +243,21 @@ final class XboxRTC: NSObject {
         }
     }
 
-    private func exchangeCandidatesIfReady() {
-        guard remoteDescriptionSet, localGatheringDone, !exchanged else { return }
-        exchanged = true
-        let local = localCandidates
+    /// Steps the core's ICE gate; it exchanges the candidates once, after
+    /// both the answer and the local candidates.
+    private func exchangeCandidates(_ step: @escaping (PlaywakeCore) -> Result<[PlaywakeCore.RemoteCandidate]?, CoreError>) {
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            switch self.core.exchange(candidates: local) {
-            case .success(let remote):
+            switch step(self.core) {
+            case .success(nil):
+                break
+            case .success(let remote?):
                 DispatchQueue.main.async {
-                    let candidates = remote.compactMap { entry -> RTCIceCandidate? in
-                        var text = entry.candidate
-                        while text.hasPrefix("a=") { text.removeFirst(2) }
-                        guard text.hasPrefix("candidate:"), !text.contains("end-of-candidates") else { return nil }
-                        return RTCIceCandidate(sdp: text, sdpMLineIndex: Int32(entry.line ?? 0), sdpMid: entry.mid)
+                    let candidates = remote.map {
+                        RTCIceCandidate(sdp: $0.candidate, sdpMLineIndex: Int32($0.line), sdpMid: $0.mid)
                     }
                     for candidate in candidates { self.add(candidate) }
-                    self.emit(.state("candidates exchanged (\(local.count) → \(candidates.count))"))
+                    self.emit(.state("candidates exchanged (→ \(candidates.count))"))
                 }
             case .failure(let error):
                 self.emit(.state("ICE exchange: \(error)"))
@@ -488,6 +487,7 @@ final class XboxRTC: NSObject {
                     updated.decodeFps = decoded / dt
                     updated.bitrateMbps = (bytes - previous.bytes) * 8 / dt / 1_000_000
                 }
+                updated.receivedFps = max(self.delta("statsFramesReceived", values["framesReceived"]) / dt, 0)
                 updated.decodeMs = decoded > 0 ? (decode - previous.decode) / decoded * 1000 : 0
                 updated.jitterBufferMs = released > 0 ? (delay - previous.jbDelay) / released * 1000 : 0
                 self.lastInbound = (frames, bytes, decode, delay, emitted, now)
@@ -496,6 +496,26 @@ final class XboxRTC: NSObject {
                 updated.width = Int(self.number(values["frameWidth"]))
                 updated.height = Int(self.number(values["frameHeight"]))
             }
+            // Packets of both streams, and how the sound's jitter buffer copes.
+            var received = 0.0
+            var lost = 0.0
+            for (_, stat) in report.statistics where stat.type == "inbound-rtp" {
+                let values = stat.values
+                received += self.number(values["packetsReceived"])
+                lost += max(self.number(values["packetsLost"]), 0)
+                guard values["kind"] as? String == "audio" else { continue }
+                // In 48 kHz samples: 240 make one 5 ms slot.
+                updated.audioConcealed = Int(self.number(values["concealedSamples"]) / 240)
+                updated.audioSkipped = Int(self.number(values["removedSamplesForAcceleration"]) / 240)
+                let emitted = self.delta("statsAudioEmitted", values["jitterBufferEmittedCount"])
+                let delay = self.delta("statsAudioDelay", values["jitterBufferDelay"])
+                updated.audioBufferMs = emitted > 0 ? delay / emitted * 1000 : 0
+            }
+            updated.packets = Int(received)
+            updated.packetsLost = Int(lost)
+            let newlyLost = self.delta("statsLost", NSNumber(value: lost))
+            let newlyReceived = self.delta("statsReceived", NSNumber(value: received))
+            updated.lossPercent = LabStats.lossPercent(lost: newlyLost, received: newlyReceived)
             // RTT and network type of the pair the transport actually uses.
             if let pairId = report.statistics.values.first(where: { $0.type == "transport" })?
                 .values["selectedCandidatePairId"] as? String,
@@ -616,9 +636,9 @@ extension XboxRTC: RTCPeerConnectionDelegate {
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceGatheringState) {
         emit(.state("gathering \(newState.rawValue)"))
-        if newState == .complete {
-            localGatheringDone = true
-            exchangeCandidatesIfReady()
+        if newState == .complete, peerConnection === pc {
+            let local = localCandidates
+            exchangeCandidates { [session = options.session] in $0.iceGathered(local, session: session) }
         }
     }
 

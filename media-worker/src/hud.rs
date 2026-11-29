@@ -104,7 +104,6 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             stream_size, decode_label, fps, drops_word, drops + sink_drops);
         st.hud_compact = format!("{:.1} Mb/s · RTT {} · {} {}",
             mbps, ms(rtt), video_label, ms(client_ms));
-        let limit = crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed);
         // The worker's own presenter measures up to the present call.
         let latency_line = match (st.present_stages.is_empty(), russian) {
             (true, true) => format!("Видео: после джиттер-буфера → вход видеовывода {}", ms(client_ms)),
@@ -118,7 +117,10 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             format!("Video {}×{} · {:.1} decoded FPS", width, height, fps),
             format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
                 if st.lsfg { "on" } else { "off" }),
-            format!("Video {:.1} Mb/s · limit {} Mb/s", mbps, limit as f64 / 1000.0),
+            match limit_kbps() {
+                Some(limit) => format!("Video {:.1} Mb/s · limit {} Mb/s", mbps, limit as f64 / 1000.0),
+                None => format!("Video {:.1} Mb/s", mbps),
+            },
             format!("RTT {} · jitter {} · RTP lost {}", ms(rtt), ms(jitter), loss),
             latency_line,
             format!("Queue {} · queue drops ~{} · sink drops {}", depth, drops, sink_drops),
@@ -176,8 +178,17 @@ fn median(samples: impl Iterator<Item = f64>) -> Option<f64> {
     Some(if values.len() % 2 == 0 { (values[mid - 1] + values[mid]) / 2.0 } else { values[mid] })
 }
 
-fn limit_kbps() -> u32 {
-    crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)
+/// `None` for a stream without a limit.
+fn limit_kbps() -> Option<u32> {
+    Some(crate::LIMIT_KBPS.load(std::sync::atomic::Ordering::Relaxed)).filter(|&limit| limit != 0)
+}
+
+/// HUD rtt/jitter/loss of a PC stream, from the numbers the core counts
+/// (`gamestream::StreamStats`, the model the iPhone shows too).
+pub fn pc_transport(transport: &mut crate::state::HudTransport, stats: &gamestream::StreamStats) {
+    transport.rtt_ms = (stats.rtt_ms >= 0.0).then_some(stats.rtt_ms as f64);
+    transport.jitter_ms = Some(stats.jitter_ms as f64);
+    transport.rtp_lost = Some(stats.packets_lost as i64);
 }
 
 /// HUD rtt/jitter/loss from get-stats (Python hud_transport_reply). Report
@@ -239,6 +250,17 @@ fn signed(structure: &gstreamer::Structure, key: &str) -> Option<i64> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pc_stream_fills_the_transport_line_from_the_core() {
+        let mut transport = crate::state::HudTransport::default();
+        let stats = gamestream::StreamStats { rtt_ms: 4.5, jitter_ms: 1.25, packets_lost: 7, ..Default::default() };
+        super::pc_transport(&mut transport, &stats);
+        assert_eq!((transport.rtt_ms, transport.jitter_ms, transport.rtp_lost), (Some(4.5), Some(1.25), Some(7)));
+        // A round trip not measured yet shows as unknown.
+        super::pc_transport(&mut transport, &gamestream::StreamStats { rtt_ms: -1.0, ..Default::default() });
+        assert_eq!(transport.rtt_ms, None);
+    }
+
     #[test]
     fn median_handles_empty_odd_even_and_invalid() {
         assert_eq!(super::median(std::iter::empty()), None);

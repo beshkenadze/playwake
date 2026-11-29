@@ -1,4 +1,3 @@
-import GameController
 import SwiftUI
 
 /// Consoles, Xbox Cloud and Settings: a tab bar on iPhone, a sidebar on iPad
@@ -10,16 +9,16 @@ struct HomeView: View {
     var body: some View {
         if sizeClass == .compact {
             TabView(selection: $controller.section) {
-                NavigationStack { ConsolesView(controller: controller) }
+                NavigationStack { ConsolesView(controller: controller).controllerBadge() }
                     .tabItem { Label("Consoles", systemImage: "gamecontroller.fill") }
                     .tag(SessionController.Section.consoles)
-                NavigationStack { CloudView(controller: controller) }
+                NavigationStack { CloudView(controller: controller).controllerBadge() }
                     .tabItem { Label("Cloud", systemImage: "cloud.fill") }
                     .tag(SessionController.Section.cloud)
-                NavigationStack { PcView(controller: controller) }
+                NavigationStack { PcView(controller: controller).controllerBadge() }
                     .tabItem { Label("PC", systemImage: "desktopcomputer") }
                     .tag(SessionController.Section.pcs)
-                NavigationStack { SettingsView(controller: controller) }
+                NavigationStack { SettingsView(controller: controller).controllerBadge() }
                     .tabItem { Label("Settings", systemImage: "gearshape.fill") }
                     .tag(SessionController.Section.settings)
             }
@@ -41,15 +40,28 @@ struct HomeView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             } detail: {
                 NavigationStack {
-                    switch controller.section {
-                    case .consoles: ConsolesView(controller: controller)
-                    case .cloud: CloudView(controller: controller)
-                    case .pcs: PcView(controller: controller)
-                    case .settings: SettingsView(controller: controller)
+                    Group {
+                        switch controller.section {
+                        case .consoles: ConsolesView(controller: controller)
+                        case .cloud: CloudView(controller: controller)
+                        case .pcs: PcView(controller: controller)
+                        case .settings: SettingsView(controller: controller)
+                        }
                     }
+                    .controllerBadge()
                 }
             }
         }
+    }
+}
+
+private extension View {
+    /// The controller mark, and a bar that hides what scrolls under it up to
+    /// the top of the screen.
+    func controllerBadge() -> some View {
+        toolbar { ToolbarItem(placement: .topBarLeading) { ControllerBadge() } }
+            .toolbarBackground(Theme.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
     }
 }
 
@@ -96,6 +108,7 @@ struct ConsolesView: View {
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(controller.consoles) { console in
                         ConsoleCard(console: console) { controller.startHome(console) }
+                            .padFocus("console:\(console.id)", cornerRadius: 22)
                     }
                 }
                 streamSummary.padding(.top, 12)
@@ -103,13 +116,30 @@ struct ConsolesView: View {
             .padding(.horizontal, 20)
             .padding(.vertical, 8)
         }
+        .padScroll()
         .background(Theme.canvas)
         .navigationTitle("Consoles")
+        .padPage(.section(.consoles), page)
         .toolbar {
             Button { controller.refreshConsoles() } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
             }
         }
+    }
+
+    /// The consoles, an offline one selectable but not started, then Edit.
+    /// A press reads the console as it is then: its power may have changed.
+    private var page: PadNavigator.Page {
+        let controller = controller
+        let consoles = controller.consoles.map { console in
+            PadNavigator.Item(id: "console:\(console.id)") {
+                if let now = SessionController.playable(controller.consoles, id: console.id) { controller.startHome(now) }
+            }
+        }
+        return PadNavigator.Page(groups: [
+            PadNavigator.Group(items: consoles, columns: columns.count),
+            PadNavigator.Group(items: [.init(id: "editStream") { controller.section = .settings }]),
+        ], refresh: { controller.refreshConsoles() })
     }
 
     private var streamSummary: some View {
@@ -118,6 +148,7 @@ struct ConsolesView: View {
                 Text("Stream").foregroundStyle(Theme.muted)
                 Spacer()
                 Button("Edit") { controller.section = .settings }
+                    .padFocus("editStream", cornerRadius: 8)
             }
             .font(.system(size: 15))
             HStack(spacing: 8) {
@@ -222,6 +253,7 @@ private struct XboxSignIn: View {
                     Button("Sign in with Microsoft") { controller.signIn() }
                         .buttonStyle(.playwake)
                         .accessibilityIdentifier("xboxSignIn")
+                        .padFocus("xboxSignIn")
                         .padding(.top, 8)
                 }
                 Text("Streams from a PC need no account.")
@@ -238,6 +270,10 @@ private struct XboxSignIn: View {
         }
         .background(Theme.canvas)
         .navigationTitle(cloud ? "Xbox Cloud" : "Consoles")
+        .padPage(.section(cloud ? .cloud : .consoles), PadNavigator.Page(groups: [
+            PadNavigator.Group(items: controller.account == .restoring ? []
+                               : [.init(id: "xboxSignIn") { controller.signIn() }]),
+        ]))
     }
 }
 
@@ -246,6 +282,8 @@ private struct XboxSignIn: View {
 struct CloudView: View {
     @ObservedObject var controller: SessionController
     @State private var query = ""
+    @State private var searching = false
+    @State private var columns = 1
 
     var body: some View {
         if controller.account == .signedIn {
@@ -265,12 +303,16 @@ struct CloudView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LibraryGrid(games: games, query: query) { controller.startCloud($0) }
+                LibraryGrid(games: games, query: query, columns: $columns) { controller.startCloud($0) }
             }
         }
         .background(Theme.canvas)
         .navigationTitle("Xbox Cloud")
-        .searchable(text: $query, prompt: "Search \(controller.cloud.count) games")
+        .searchable(text: $query, isPresented: $searching, prompt: "Search \(controller.cloud.count) games")
+        .padPage(.section(.cloud), libraryPage(
+            groups: [PadNavigator.Group(items: games.map { game in .init(id: game.id) { controller.startCloud(game) } },
+                                        columns: columns)],
+            games: games, query: $query, searching: $searching, refresh: { controller.refreshConsoles() }))
     }
 }
 
@@ -281,12 +323,22 @@ struct CloudView: View {
 struct PcView: View {
     @ObservedObject var controller: SessionController
     @State private var query = ""
+    @State private var searching = false
+    @State private var columns = 1
     @State private var adding = false
     @State private var address = ""
+    /// The pairing whose PIN alert was closed; the PC still waits for the PIN.
+    @State private var pinClosed: SessionController.Pairing?
+
+    private var pinShown: Binding<Bool> {
+        Binding(get: { controller.pairing != nil && controller.pairing != pinClosed },
+                set: { if !$0 { pinClosed = controller.pairing } })
+    }
 
     var body: some View {
         let games = searched(controller.pcGames, query)
         let others = controller.pcs.filter { $0.state != .paired }
+        let unpaired = others.filter { $0.state == .unpaired }
         VStack(alignment: .leading, spacing: 0) {
             if !others.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -297,6 +349,7 @@ struct PcView: View {
                                     .buttonStyle(.borderedProminent)
                                     .tint(Theme.mint)
                                     .foregroundStyle(Theme.onMint)
+                                    .padFocus("pair:\(computer.id)", cornerRadius: 10)
                             } else {
                                 Chip(text: "\(computer.name) · offline")
                             }
@@ -305,6 +358,7 @@ struct PcView: View {
                     .padding(.horizontal, 20)
                     .padding(.vertical, 10)
                 }
+                .padScroll()
             }
             if !controller.pcStatus.isEmpty {
                 Text(controller.pcStatus)
@@ -326,12 +380,23 @@ struct PcView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LibraryGrid(games: games, query: query) { controller.startPc($0) }
+                LibraryGrid(games: games, query: query, columns: $columns) { controller.startPc($0) }
             }
         }
         .background(Theme.canvas)
         .navigationTitle("PC")
-        .searchable(text: $query, prompt: "Search \(controller.pcGames.count) apps")
+        .searchable(text: $query, isPresented: $searching, prompt: "Search \(controller.pcGames.count) apps")
+        .padPage(.section(.pcs), libraryPage(
+            groups: [
+                PadNavigator.Group(items: unpaired.map { computer in
+                    .init(id: "pair:\(computer.id)") { [controller] in
+                        if let now = controller.pcs.first(where: { $0.id == computer.id }) { controller.pair(now) }
+                    }
+                }, columns: max(unpaired.count, 1)),
+                PadNavigator.Group(items: games.map { game in .init(id: game.id) { controller.startPc(game) } },
+                                   columns: columns),
+            ],
+            games: games, query: $query, searching: $searching, refresh: { controller.refreshPcs() }))
         .toolbar {
             Button { adding = true } label: { Image(systemName: "plus") }
                 .help("Add a PC by its address")
@@ -346,21 +411,30 @@ struct PcView: View {
         } message: {
             Text("The address of a PC with Sunshine that the search does not find.")
         }
-        .alert("Enter the PIN in Sunshine", isPresented: .constant(controller.pairing != nil)) {
+        .padDialog("addPc", isPresented: $adding, accept: { controller.addPc(address: address) })
+        .alert("Enter the PIN in Sunshine", isPresented: pinShown) {
         } message: {
             if let pairing = controller.pairing {
                 Text("Open Sunshine on \(pairing.name), go to PIN and enter \(pairing.pin).")
             }
         }
+        // B closes it as OK does, as on SteamOS; a late PIN still pairs.
+        .padDialog("pin", isPresented: pinShown, accept: nil)
         .alert(controller.pcReplace.map(Self.replaceTitle) ?? "",
-               isPresented: Binding(get: { controller.pcReplace != nil },
-                                    set: { if !$0 { controller.cancelReplace() } }),
+               isPresented: replaceShown,
                presenting: controller.pcReplace) { replace in
             Button("Close it and start \(replace.game.name)", role: .destructive) { controller.confirmReplace(replace) }
             Button("Cancel", role: .cancel) { controller.cancelReplace() }
         } message: { replace in
             Text("Starting \(replace.game.name) closes it. Unsaved progress in it can be lost.")
         }
+        .padDialog("pcReplace", isPresented: replaceShown, accept: { [controller] in
+            if let replace = controller.pcReplace { controller.confirmReplace(replace) }
+        }, guarded: true)
+    }
+
+    private var replaceShown: Binding<Bool> {
+        Binding(get: { controller.pcReplace != nil }, set: { if !$0 { controller.cancelReplace() } })
     }
 
     private static func replaceTitle(_ replace: SessionController.PcReplace) -> String {
@@ -368,11 +442,26 @@ struct PcView: View {
     }
 }
 
+/// A library's page: View searches, B leaves the search, the triggers jump
+/// letters while the whole library is on show, Y refreshes.
+private func libraryPage<Item: LibraryItem>(groups: [PadNavigator.Group], games: [Item], query: Binding<String>,
+                                             searching: Binding<Bool>, refresh: @escaping () -> Void) -> PadNavigator.Page {
+    PadNavigator.Page(
+        groups: groups,
+        back: {
+            query.wrappedValue = ""
+            searching.wrappedValue = false
+        },
+        search: { searching.wrappedValue = true },
+        refresh: refresh,
+        letter: { id, direction in query.wrappedValue.isEmpty ? letterJump(games, from: id, direction) : nil })
+}
+
 // MARK: - Settings
 
 struct SettingsView: View {
     @ObservedObject var controller: SessionController
-    @State private var controllerName = GCController.current?.vendorName
+    @ObservedObject private var gamepad = Gamepad.shared
     @State private var confirmSignOut = false
     @AppStorage(VirtualPad.Mode.key) private var virtualPad = VirtualPad.Mode.auto
     @AppStorage(VirtualPad.Style.key) private var virtualPadStyle = VirtualPad.Style.custom
@@ -389,6 +478,7 @@ struct SettingsView: View {
         Form {
             Section {
                 Toggle("Statistics overlay", isOn: $controller.showStats)
+                    .padRow("stats")
             } header: {
                 Text("All streams")
             } footer: {
@@ -397,8 +487,8 @@ struct SettingsView: View {
             Section {
                 LabeledContent("Controller") {
                     HStack(spacing: 6) {
-                        StatusDot(color: controllerName == nil ? Color(hex: 0x6B6E6E) : Theme.mint)
-                        Text(controllerName ?? "Not connected")
+                        StatusDot(color: gamepad.connected == nil ? Color(hex: 0x6B6E6E) : Theme.mint)
+                        Text(gamepad.connected?.name ?? "Not connected")
                     }
                 }
                 #if targetEnvironment(macCatalyst)
@@ -412,13 +502,16 @@ struct SettingsView: View {
                         Text("Always").tag(VirtualPad.Mode.always)
                         Text("Never").tag(VirtualPad.Mode.never)
                     }
+                    .padRow("virtualPad")
                     if virtualPad != .never {
                         Picker("Style", selection: $virtualPadStyle) {
                             Text("Playwake").tag(VirtualPad.Style.custom)
                             Text("System").tag(VirtualPad.Style.system)
                         }
+                        .padRow("virtualPadStyle")
                         if virtualPadStyle == .custom {
                             Button("Edit on-screen controller") { editingPad = true }
+                                .padRow("editPad")
                         }
                     }
                 }
@@ -442,14 +535,17 @@ struct SettingsView: View {
                     .labelsHidden()
                     .fixedSize()
                 }
+                .padRow("resolution")
                 Picker("Smoothing", selection: Binding(get: { controller.playoutMs },
                                                        set: { controller.setPlayoutMs($0) })) {
                     Text("Off").tag(0)
-                    ForEach([5, 10, 20, 50, 100, 150], id: \.self) { Text("\($0) ms").tag($0) }
+                    ForEach(Self.smoothing.dropFirst(), id: \.self) { Text("\($0) ms").tag($0) }
                 }
+                .padRow("smoothing")
                 #if targetEnvironment(macCatalyst)
                 Toggle("Sync to display refresh (V-Sync)", isOn: Binding(get: { controller.vsyncOn },
                                                                        set: { controller.setVsync($0) }))
+                    .padRow("vsync")
                 #endif
                 LabeledContent("Microsoft account",
                                value: SessionController.accountSummary(controller.account,
@@ -457,9 +553,11 @@ struct SettingsView: View {
                 switch controller.account {
                 case .signedIn:
                     Button("Sign out of Microsoft", role: .destructive) { confirmSignOut = true }
+                        .padRow("signOut")
                 case .signedOut:
                     Button("Sign in") { controller.signIn() }
                         .accessibilityIdentifier("settingsSignIn")
+                        .padRow("settingsSignIn")
                 case .restoring, .signingIn:
                     EmptyView()
                 }
@@ -481,6 +579,7 @@ struct SettingsView: View {
                     .fixedSize()
                     .accessibilityIdentifier("pcResolution")
                 }
+                .padRow("pcResolution")
                 LabeledContent("Frame rate") {
                     Picker("Frame rate", selection: $pcFps) {
                         Text("Auto").tag(0)
@@ -492,6 +591,7 @@ struct SettingsView: View {
                     .fixedSize()
                     .accessibilityIdentifier("pcFrameRate")
                 }
+                .padRow("pcFrameRate")
                 LabeledContent("Paired PCs", value: "\(controller.pcs.filter { $0.state == .paired }.count)")
             } header: {
                 Text("PC")
@@ -506,16 +606,57 @@ struct SettingsView: View {
         }
         .scrollContentBackground(.hidden)
         .background(Theme.canvas)
+        .padScroll()
         .navigationTitle("Settings")
+        .padPage(.section(.settings), page)
         .fullScreenCover(isPresented: $editingPad) { TouchPadEditor(game: nil) }
+        // The editor is for touches; the controller leaves it alone.
+        .padDialog("padEditor", isPresented: $editingPad, accept: nil, cancel: nil)
         .confirmationDialog("Sign out of Microsoft?", isPresented: $confirmSignOut, titleVisibility: .visible) {
             Button("Sign out", role: .destructive) { controller.signOut() }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
-            controllerName = GCController.current?.vendorName
+        .padDialog("signOut", isPresented: $confirmSignOut, accept: { controller.signOut() }, guarded: true)
+    }
+
+    private static let heights: [UInt32] = [720, 1080, 1440]
+    private static let smoothing = [0, 5, 10, 20, 50, 100, 150]
+
+    /// The rows in order: a picker moves its value with Left and Right and
+    /// on to the next one with A, a switch flips with A.
+    private var page: PadNavigator.Page {
+        let controller = controller
+        var rows: [PadNavigator.Item] = [.init(id: "stats") { controller.showStats.toggle() }]
+        if VirtualPad.supported {
+            let modes: [VirtualPad.Mode] = [.auto, .always, .never]
+            let styles: [VirtualPad.Style] = [.custom, .system]
+            rows.append(.init(id: "virtualPad", activate: { virtualPad = padCycle(modes, virtualPad, 1, wraps: true) },
+                              adjust: { virtualPad = padCycle(modes, virtualPad, $0) }))
+            if virtualPad != .never {
+                rows.append(.init(id: "virtualPadStyle", activate: { virtualPadStyle = padCycle(styles, virtualPadStyle, 1, wraps: true) },
+                                  adjust: { virtualPadStyle = padCycle(styles, virtualPadStyle, $0) }))
+                if virtualPadStyle == .custom {
+                    rows.append(.init(id: "editPad") { editingPad = true })
+                }
+            }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
-            controllerName = GCController.current?.vendorName
+        rows.append(.init(id: "resolution", activate: { controller.height = padCycle(Self.heights, controller.height, 1, wraps: true) },
+                          adjust: { controller.height = padCycle(Self.heights, controller.height, $0) }))
+        rows.append(.init(id: "smoothing",
+                          activate: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, 1, wraps: true)) },
+                          adjust: { controller.setPlayoutMs(padCycle(Self.smoothing, controller.playoutMs, $0)) }))
+        #if targetEnvironment(macCatalyst)
+        rows.append(.init(id: "vsync") { controller.setVsync(!controller.vsyncOn) })
+        #endif
+        switch controller.account {
+        case .signedIn: rows.append(.init(id: "signOut") { confirmSignOut = true })
+        case .signedOut: rows.append(.init(id: "settingsSignIn") { controller.signIn() })
+        case .restoring, .signingIn: break
         }
+        let pcHeights = [0, 720, 1080, 1440], pcRates = [0, 60, 120]
+        rows.append(.init(id: "pcResolution", activate: { pcHeight = padCycle(pcHeights, pcHeight, 1, wraps: true) },
+                          adjust: { pcHeight = padCycle(pcHeights, pcHeight, $0) }))
+        rows.append(.init(id: "pcFrameRate", activate: { pcFps = padCycle(pcRates, pcFps, 1, wraps: true) },
+                          adjust: { pcFps = padCycle(pcRates, pcFps, $0) }))
+        return PadNavigator.Page(groups: [PadNavigator.Group(items: rows)])
     }
 }

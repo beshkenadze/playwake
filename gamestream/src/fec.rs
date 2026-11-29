@@ -1,7 +1,8 @@
-//! Rebuilds lost video packets from parity packets. The host's code is a
-//! systematic Cauchy Reed-Solomon code over GF(2^8) with the polynomial
-//! 0x11D: the parity shard of row `j` is the sum over the data shards `i` of
-//! `shard_i / ((parity_count + i) ^ j)`.
+//! Rebuilds lost packets from parity packets. The host's code is a
+//! systematic Reed-Solomon code over GF(2^8) with the polynomial 0x11D. For
+//! video it is a Cauchy code: the parity shard of row `j` is the sum over the
+//! data shards `i` of `shard_i / ((parity_count + i) ^ j)`. Sound uses a
+//! fixed matrix of its own.
 
 use std::sync::LazyLock;
 
@@ -46,10 +47,18 @@ fn scale(target: &mut [u8], factor: u8) {
     for byte in target { *byte = products[*byte as usize]; }
 }
 
-/// Fills in the missing data shards. `shards` holds the data shards and then
-/// the parity shards, `None` where the packet is lost, all of one length and
-/// 255 at most. Returns false when too few shards arrived.
+/// Fills in the missing data shards of a video block. `shards` holds the
+/// data shards and then the parity shards, `None` where the packet is lost,
+/// all of one length and 255 at most. Returns false when too few shards
+/// arrived.
 pub(crate) fn recover(shards: &mut [Option<Vec<u8>>], data_count: usize) -> bool {
+    let parity_count = shards.len() - data_count;
+    recover_with(shards, data_count, |row, data| factor(parity_count, row, data))
+}
+
+/// As `recover`, for a code whose parity shard `row` holds data shard `data`
+/// times `factor(row, data)`.
+pub(crate) fn recover_with(shards: &mut [Option<Vec<u8>>], data_count: usize, factor: impl Fn(usize, usize) -> u8) -> bool {
     let parity_count = shards.len() - data_count;
     let missing: Vec<usize> = (0..data_count).filter(|&index| shards[index].is_none()).collect();
     let rows: Vec<usize> = (0..parity_count).filter(|&row| shards[data_count + row].is_some())
@@ -61,12 +70,12 @@ pub(crate) fn recover(shards: &mut [Option<Vec<u8>>], data_count: usize) -> bool
     let mut sums: Vec<Vec<u8>> = rows.iter().map(|&row| {
         let mut sum = shards[data_count + row].clone().unwrap();
         for (index, shard) in shards[..data_count].iter().enumerate() {
-            if let Some(shard) = shard { add_scaled(&mut sum, shard, factor(parity_count, row, index)); }
+            if let Some(shard) = shard { add_scaled(&mut sum, shard, factor(row, index)); }
         }
         sum
     }).collect();
     let mut matrix: Vec<Vec<u8>> = rows.iter()
-        .map(|&row| missing.iter().map(|&index| factor(parity_count, row, index)).collect())
+        .map(|&row| missing.iter().map(|&index| factor(row, index)).collect())
         .collect();
 
     // Gauss-Jordan elimination. Every square part of a Cauchy matrix can be

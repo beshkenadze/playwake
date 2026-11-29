@@ -63,6 +63,8 @@ struct State {
     unacknowledged: Vec<Unacknowledged>,
     /// Smoothed time from a send to its acknowledgement.
     round_trip: Duration,
+    /// Whether `round_trip` was measured, not assumed.
+    round_trip_measured: bool,
 }
 
 impl State {
@@ -99,6 +101,12 @@ impl State {
     /// Takes one measured round trip into the smoothed value.
     fn measured(&mut self, round_trip: Duration) {
         self.round_trip = (self.round_trip * 7 + round_trip) / 8;
+        self.round_trip_measured = true;
+    }
+
+    /// The smoothed round trip, once one was measured.
+    fn known_round_trip(&self) -> Option<Duration> {
+        self.round_trip_measured.then_some(self.round_trip)
     }
 }
 
@@ -215,7 +223,7 @@ impl Enet {
             socket,
             started: Instant::now(),
             state: Mutex::new(State { peer: 0x0fff, incoming_session: 0, sent: HashMap::new(),
-                delivered: HashMap::new(), early: HashMap::new(), unacknowledged: Vec::new(), round_trip: FIRST_ROUND_TRIP }),
+                delivered: HashMap::new(), early: HashMap::new(), unacknowledged: Vec::new(), round_trip: FIRST_ROUND_TRIP, round_trip_measured: false }),
         };
         let connect_id: [u8; 4] = rand::random();
         // Our peer slot 0, both session IDs unset, MTU 900, window 65536, no
@@ -262,6 +270,11 @@ impl Enet {
         self.transmit(state.peer, &command, true);
         let now = Instant::now();
         state.unacknowledged.push(Unacknowledged { channel, sequence, command, first_sent: now, last_sent: now, resent: 0 });
+    }
+
+    /// The round trip to the host, once an acknowledgement measured it.
+    pub(crate) fn round_trip(&self) -> Option<Duration> {
+        self.state.lock().unwrap().known_round_trip()
     }
 
     /// How many packets of `channel` the host has not acknowledged yet.
@@ -353,7 +366,7 @@ pub(crate) mod tests {
 
     fn state() -> State {
         State { peer: 0, incoming_session: 0, sent: HashMap::new(), delivered: HashMap::new(), early: HashMap::new(),
-            unacknowledged: Vec::new(), round_trip: FIRST_ROUND_TRIP }
+            unacknowledged: Vec::new(), round_trip: FIRST_ROUND_TRIP, round_trip_measured: false }
     }
 
     #[test]
@@ -393,6 +406,14 @@ pub(crate) mod tests {
         assert_eq!(state.resend_after(), Duration::from_millis(20));
         for _ in 0..64 { state.measured(Duration::from_millis(900)); }
         assert_eq!(state.resend_after(), HANDSHAKE_RESEND);
+    }
+
+    #[test]
+    fn tells_the_round_trip_only_once_it_was_measured() {
+        let mut state = state();
+        assert_eq!(state.known_round_trip(), None);
+        state.measured(FIRST_ROUND_TRIP + Duration::from_millis(80));
+        assert_eq!(state.known_round_trip(), Some(FIRST_ROUND_TRIP + Duration::from_millis(10)));
     }
 
     #[test]
