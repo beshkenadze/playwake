@@ -145,6 +145,19 @@ size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uin
  * `counts[i]` items in rows of `columns[i]`. */
 void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
 
+/* The stream menu: what the client and the stream offer, the item codes
+ * shown in order (returns how many, at most `capacity`), and an item's
+ * English title (free with pw_free_string). */
+typedef struct pw_menu_offers {
+    bool pc;
+    bool statistics;
+    bool mouse;
+    bool touch;
+    bool controls;
+} pw_menu_offers;
+size_t pw_stream_menu(pw_menu_offers offers, uint32_t *out, size_t capacity);
+char *pw_stream_menu_title(uint32_t item, bool pc);
+
 /* PCs with Sunshine (GameStream), from the same core as on SteamOS. */
 
 /// Emits `pcs` with the PCs (`state`: paired, unpaired or offline) and the

@@ -5,6 +5,41 @@
 use crate::input_route::PwPad;
 use playwake_core::menu::{Focus, Group, Key, PadKeys};
 use playwake_core::route::Routed;
+use playwake_core::stream_menu::{self, Item, Offers};
+use std::ffi::{CString, c_char};
+
+/// What the client and the stream offer in the stream menu (`stream_menu::Offers`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PwMenuOffers {
+    pub pc: bool,
+    pub statistics: bool,
+    pub mouse: bool,
+    pub touch: bool,
+    pub controls: bool,
+}
+
+/// Writes the stream menu's item codes, in order, into `out` (at most
+/// `capacity`) and returns how many.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_stream_menu(offers: PwMenuOffers, out: *mut u32, capacity: usize) -> usize {
+    let offers = Offers { pc: offers.pc, statistics: offers.statistics, mouse: offers.mouse, touch: offers.touch,
+        controls: offers.controls };
+    let items = stream_menu::items(offers);
+    if out.is_null() { return 0; }
+    let count = items.len().min(capacity);
+    for (index, item) in items.into_iter().take(count).enumerate() {
+        unsafe { *out.add(index) = item as u32 };
+    }
+    count
+}
+
+/// An item's English title; free with `pw_free_string`. Null for an unknown code.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_stream_menu_title(item: u32, pc: bool) -> *mut c_char {
+    Item::from_code(item).map_or(std::ptr::null_mut(),
+        |item| CString::new(stream_menu::title(item, pc, false)).unwrap_or_default().into_raw())
+}
 
 /// Where the selection is: item `index` of group `group`.
 #[repr(C)]

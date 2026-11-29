@@ -56,13 +56,25 @@ final class SessionController: ObservableObject {
     }
 
     /// In the order the menu shows them.
-    enum MenuItem: CaseIterable {
+    /// The core's stream menu items; the raw values are its codes.
+    enum MenuItem: UInt32, CaseIterable {
         case resume, guide, statistics, mouse, touch, keyboard, controls, reconnect, end
 
-        /// The rows shown: Touch and Keyboard only while the stream takes
-        /// touches, the on-screen pad's editor only with Playwake's pad.
-        static func shown(touches: Bool, customPad: Bool = false) -> [MenuItem] {
-            allCases.filter { (touches || ($0 != .touch && $0 != .keyboard)) && (customPad || $0 != .controls) }
+        /// The rows shown, in the core's order: Touch and Keyboard only while
+        /// the stream takes touches, the on-screen pad's editor only with
+        /// Playwake's pad.
+        static func shown(touches: Bool, customPad: Bool = false, pc: Bool = false) -> [MenuItem] {
+            let offers = pw_menu_offers(pc: pc, statistics: true, mouse: true, touch: touches, controls: customPad)
+            var codes = [UInt32](repeating: 0, count: allCases.count)
+            let count = pw_stream_menu(offers, &codes, codes.count)
+            return codes.prefix(count).compactMap(MenuItem.init(rawValue:))
+        }
+
+        /// The core's title; a row adds the state it shows.
+        func title(pc: Bool) -> String {
+            guard let raw = pw_stream_menu_title(rawValue, pc) else { return "" }
+            defer { pw_free_string(raw) }
+            return String(cString: raw)
         }
     }
 
@@ -521,7 +533,7 @@ final class SessionController: ObservableObject {
 
     var menuItems: [MenuItem] {
         MenuItem.shown(touches: streamTakesTouches,
-                       customPad: VirtualPad.editable(style: .stored(), mode: .stored()))
+                       customPad: VirtualPad.editable(style: .stored(), mode: .stored()), pc: pcStream)
     }
 
     /// The game a pad layout of its own is kept for: a home console's stream

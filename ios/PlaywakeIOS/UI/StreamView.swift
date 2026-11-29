@@ -237,39 +237,34 @@ private struct StreamMenu: View {
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.1)))
     }
 
+    /// The core's items in its order; a row adds the state it shows.
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            row(.resume, "Resume")
-            row(.guide, "Xbox Guide")
-            row(.statistics, "Statistics") {
-                Text(controller.statsMode.title).foregroundStyle(Theme.muted)
+        let items = controller.menuItems
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                if item == .end { Spacer(minLength: 12) }
+                row(item, selected: index == controller.menuSelection)
             }
-            row(.mouse, "Mouse") {
-                Text(keyboardMouse.mode == .game ? "Game" : "Desktop").foregroundStyle(Theme.muted)
-            }
-            if controller.streamTakesTouches {
-                row(.touch, "Touch") {
-                    Text(touch.mode == .trackpad ? "Trackpad" : "Direct").foregroundStyle(Theme.muted)
-                }
-                row(.keyboard, "Keyboard")
-            }
-            if controller.menuItems.contains(.controls) {
-                row(.controls, "On-screen controller")
-            }
-            row(.reconnect, "Reconnect")
-            Spacer(minLength: 12)
-            row(.end, "End stream", danger: true)
         }
     }
 
-    private func row(_ item: SessionController.MenuItem, _ title: String, danger: Bool = false,
-                     @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
-        let selected = controller.menuItems.firstIndex(of: item) == controller.menuSelection
+    /// What a row shows besides its title: the mode it switches.
+    private func state(_ item: SessionController.MenuItem) -> String? {
+        switch item {
+        case .statistics: controller.statsMode.title
+        case .mouse: keyboardMouse.mode == .game ? "Game" : "Desktop"
+        case .touch: touch.mode == .trackpad ? "Trackpad" : "Direct"
+        default: nil
+        }
+    }
+
+    private func row(_ item: SessionController.MenuItem, selected: Bool) -> some View {
+        let danger = item == .end
         return Button { controller.perform(item) } label: {
             HStack {
-                Text(title)
+                Text(item.title(pc: controller.pcStream))
                 Spacer()
-                trailing()
+                if let state = state(item) { Text(state).foregroundStyle(Theme.muted) }
             }
             .font(.system(size: 16, weight: .medium))
             .foregroundStyle(selected ? Theme.onMint : (danger ? Theme.danger : Theme.text))
