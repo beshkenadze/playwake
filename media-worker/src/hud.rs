@@ -59,14 +59,15 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
     let snapshot = {
         let mut st = state.lock().unwrap();
         match st.hud_snapshot {
-            Some((prev_t, prev_dec, prev_bytes)) => {
+            Some((prev_t, prev_dec, prev_bytes, prev_rendered)) => {
                 let dt = (now - prev_t).max(1e-3);
                 let fps = (st.decoded_frames.saturating_sub(prev_dec)) as f64 * 1000.0 / dt;
+                let shown = (st.rendered_frames.saturating_sub(prev_rendered)) as f64 * 1000.0 / dt;
                 let mbps = (st.encoded_bytes.saturating_sub(prev_bytes)) as f64 * 8.0 / dt / 1e3;
-                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes));
+                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes, st.rendered_frames));
                 let depth = st.queue_depth(queue);
                 let client_ms = median(st.hud_video_latency.iter().copied());
-                Some((fps, mbps, st.encoded_bytes, st.encoded_frames, (st.width, st.height, st.viewport,
+                Some((fps, shown, mbps, st.encoded_bytes, st.encoded_frames, (st.width, st.height, st.viewport,
                     depth, st.queue_drops(depth), st.sink_dropped,
                     st.hud_transport.rtt_ms, st.hud_transport.jitter_ms, st.hud_transport.rtp_lost,
                     st.decoder_name.clone(), client_ms)))
@@ -74,12 +75,12 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             None => {
                 // First sample after the HUD was enabled: remember the
                 // counters so the next tick measures a real interval.
-                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes));
+                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes, st.rendered_frames));
                 None
             }
         }
     };
-    let Some((fps, mbps, bytes, frames,
+    let Some((fps, shown, mbps, bytes, frames,
         (width, height, viewport, depth, drops, sink_drops, rtt, jitter, lost, decoder, client_ms))) = snapshot else {
         request_hud_transport(state, webrtc);
         return;
@@ -94,10 +95,11 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         let loss = lost.map(|v| v.to_string()).unwrap_or_else(|| "—".to_string());
         let russian = st.russian;
         // The compact line is the core's, as on the iPhone.
-        let received = st.hud_transport.rtp_received;
-        let interval = interval_loss(lost, received, st.hud_loss_base);
-        st.hud_loss_base = lost.zip(received);
-        st.hud_compact_rate = compact_stats(st.pc_stats, height, fps, mbps, rtt, interval).compact();
+        // Both counts of one WebRTC report: a reply between two reads would pair counts of two.
+        let (now_lost, now_received) = (st.hud_transport.rtp_lost, st.hud_transport.rtp_received);
+        let interval = interval_loss(now_lost, now_received, st.hud_loss_base);
+        st.hud_loss_base = now_lost.zip(now_received);
+        st.hud_compact_rate = compact_stats(st.pc_stats, height, fps, shown, mbps, rtt, interval).compact();
         st.hud_compact = String::new();
         // The worker's own presenter measures up to the present call.
         let latency_line = match (st.present_stages.is_empty(), russian) {
@@ -181,14 +183,14 @@ fn limit_kbps() -> Option<u32> {
 /// The compact line's numbers: a PC stream's from the core, an Xbox
 /// stream's from WebRTC (`loss` over the last interval), with the frames and
 /// bitrate the worker counts.
-pub fn compact_stats(pc: Option<gamestream::StreamStats>, height: u32, fps: f64, mbps: f64, rtt: Option<f64>,
-    loss: Option<f32>) -> gamestream::StreamStats
+pub fn compact_stats(pc: Option<gamestream::StreamStats>, height: u32, decoded_fps: f64, shown_fps: f64, mbps: f64,
+    rtt: Option<f64>, loss: Option<f32>) -> gamestream::StreamStats
 {
     let base = pc.unwrap_or(gamestream::StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..Default::default() });
     gamestream::StreamStats {
         height,
-        shown_fps: fps as f32,
-        decoded_fps: fps as f32,
+        shown_fps: shown_fps as f32,
+        decoded_fps: decoded_fps as f32,
         bitrate_mbps: mbps as f32,
         rtt_ms: rtt.map_or(base.rtt_ms, |rtt| rtt as f32),
         loss_percent: loss.unwrap_or(base.loss_percent),
@@ -277,10 +279,13 @@ mod tests {
     fn the_compact_line_shows_what_the_iphone_shows() {
         // A PC stream: the core's loss and round trip.
         let pc = gamestream::StreamStats { rtt_ms: 4.0, loss_percent: 0.5, ..Default::default() };
-        let stats = super::compact_stats(Some(pc), 1080, 59.6, 18.46, Some(4.0), None);
+        let stats = super::compact_stats(Some(pc), 1080, 60.0, 59.6, 18.46, Some(4.0), None);
         assert_eq!(stats.compact(), "60 fps · RTT 4 ms · loss 0.5% · 18.5 Mb/s");
+        // The frames shown, not those decoded: a sink that drops half shows 30.
+        let stats = super::compact_stats(Some(pc), 1080, 60.0, 30.0, 18.46, Some(4.0), None);
+        assert!(stats.compact().starts_with("30 fps"), "{}", stats.compact());
         // An Xbox stream before its second sample: loss not known yet.
-        let stats = super::compact_stats(None, 720, 60.0, 10.0, None, None);
+        let stats = super::compact_stats(None, 720, 60.0, 60.0, 10.0, None, None);
         assert_eq!(stats.compact(), "60 fps · RTT — · loss — · 10.0 Mb/s");
     }
 

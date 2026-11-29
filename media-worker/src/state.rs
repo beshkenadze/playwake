@@ -50,7 +50,8 @@ pub struct State {
     pub hud_loss_base: Option<(i64, i64)>,
     /// A PC stream's numbers from the core, for the HUD.
     pub pc_stats: Option<gamestream::StreamStats>,
-    pub hud_snapshot: Option<(f64, u64, u64)>,
+    /// Time, frames decoded, bytes and frames rendered at the last HUD sample.
+    pub hud_snapshot: Option<(f64, u64, u64, u64)>,
     pub benchmark: bool,
     pub capture_diagnostics: bool,
     pub decoder_name: String,

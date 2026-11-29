@@ -720,6 +720,7 @@ final class SessionController: ObservableObject {
             stats.height = 720
             stats.decodeFps = 60
             stats.renderFps = 60
+            stats.bitrateMbps = 18.5
             stats.rttMs = 3
             stats.network = "wifi"
             stats.decodeMs = 3.9
