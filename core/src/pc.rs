@@ -83,6 +83,9 @@ pub struct Game {
     hevc: bool,
     /// The other app the user agreed to end if its PC still runs it.
     end_other: Option<u32>,
+    /// The host's resume-only copy of this running game, which continues
+    /// it when the host reports no current app.
+    resume: Option<u32>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -219,7 +222,8 @@ impl Game {
         StreamRequest {
             address: self.pc.address.clone(), certificate: self.pc.certificate.clone(),
             client_key: saved.key, client_certificate: saved.certificate,
-            app: self.app, fps: panel.fps, end_other: self.end_other, hdr: hdr && self.hdr, hevc: self.hevc,
+            app: self.app, resume: self.resume.filter(|_| self.running), fps: panel.fps, end_other: self.end_other,
+            hdr: hdr && self.hdr, hevc: self.hevc,
             // Only a smaller stream is left to SteamOS to scale up.
             scaled: panel.height < Panel::of(crate::device::current()).height,
         }
@@ -236,6 +240,9 @@ pub struct StreamRequest {
     pub client_key: String,
     pub client_certificate: String,
     pub app: u32,
+    /// The host's resume-only copy of the running app, if it lists one.
+    #[serde(default)]
+    pub resume: Option<u32>,
     pub fps: u32,
     /// The other app the user agreed to end if the PC still runs it.
     #[serde(default)]
@@ -381,7 +388,8 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
     let info = host.info(&identity)?;
     if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
     if hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
-    let launch = Launch { app: request.app, width, height, fps: request.fps, hdr, host_audio: false,
+    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume), width, height,
+        fps: request.fps, hdr, host_audio: false,
         end_other: request.end_other };
     let session = host.launch(&identity, &info, &launch)?;
     let config = Config { width, height, fps: request.fps, bitrate_kbps, codec, hdr, full_range };
@@ -479,7 +487,7 @@ impl Catalog {
     pub fn one_pc(name: &str, apps: &[&str]) -> Self {
         let pc = Pc { id: name.into(), name: name.into(), address: String::new(), certificate: String::new() };
         let games = apps.iter().zip(1..).map(|(title, app)| Game { name: (*title).into(), pc: pc.clone(), app,
-            running: false, hdr: false, hevc: false, end_other: None }).collect();
+            running: false, hdr: false, hevc: false, end_other: None, resume: None }).collect();
         Self { games, pcs: vec![Computer::Paired(pc)] }
     }
 }
@@ -533,32 +541,38 @@ fn ask(address: &str, paired: &[Pc], identity: &Identity) -> Option<std::result:
     let pc = Pc { name: info.name, address: address.to_owned(), ..known.clone() };
     let apps = host.apps(identity).ok()?.into_iter().map(|app| (app.id, app.title)).collect();
     let games = listed(apps, state.current_app).into_iter()
-        .map(|(app, name, running)| Game { name, pc: pc.clone(), running, app,
-            hdr: state.encodes_hdr(), hevc: state.encodes_hevc(), end_other: None })
+        .map(|(app, name, running, resume)| Game { name, pc: pc.clone(), running, app,
+            hdr: state.encodes_hdr(), hevc: state.encodes_hevc(), end_other: None, resume })
         .collect();
     Some(Ok((pc, games)))
 }
 
-/// A PC's apps as the library lists them: `(id, name, running)`, with the
-/// names free of the leading spaces a host ranks apps with, and a running
-/// game once. A Vibeshine host lists a running game twice: a resume-only
-/// copy ranked first ("     BALL x PIT", an ID of its own) and the
-/// configured app. The configured app stays, as the PC's current app is
-/// its ID, which quitting checks; the copy goes, and marks it running even
-/// when the PC reports no current app.
-fn listed(apps: Vec<(u32, String)>, current: u32) -> Vec<(u32, String, bool)> {
+/// A PC's apps as the library lists them: `(id, name, running, resume)`,
+/// with the names free of the leading spaces a host ranks apps with, and a
+/// running game once. A Vibeshine host lists a running game twice: a
+/// resume-only copy ranked first ("     BALL x PIT", an ID of its own) and
+/// the configured app. The configured app stays, as the PC's current app
+/// is its ID, which quitting checks; the copy goes, marks it running even
+/// when the PC reports no current app, and is kept as its `resume`.
+fn listed(apps: Vec<(u32, String)>, current: u32) -> Vec<(u32, String, bool, Option<u32>)> {
     let ranked = |title: &str| title != title.trim_start();
-    let copied: Vec<String> = apps.iter().filter(|(_, title)| ranked(title))
-        .filter(|(_, title)| apps.iter().any(|(_, other)| !ranked(other) && other.trim() == title.trim()))
-        .map(|(_, title)| title.trim().to_owned()).collect();
-    apps.into_iter()
-        .filter(|(_, title)| !(ranked(title) && copied.iter().any(|copy| copy == title.trim())))
+    // Only the first ranked entry names a game: the controls ("  Resume") have no twin.
+    // A copy only of the app the PC runs, or when it reports none.
+    let copy_of = |app: u32, title: &str| apps.iter().find(|(_, other)| ranked(other) && other.trim() == title)
+        .map(|&(copy, _)| copy).filter(|_| !ranked(title) && (current == 0 || current == app));
+    let copies: Vec<u32> = apps.iter().filter_map(|(app, title)| copy_of(*app, title)).collect();
+    apps.iter().filter(|(app, _)| !copies.contains(app))
         .map(|(app, title)| {
-            let name = title.trim().to_owned();
-            let running = app == current || copied.contains(&name);
-            (app, name, running)
+            let resume = copy_of(*app, title);
+            (*app, title.trim().to_owned(), *app == current || resume.is_some(), resume)
         })
         .collect()
+}
+
+/// The app to launch for `app`: its resume-only copy while the host reports
+/// no current app, as the configured app would start the game again.
+fn launch_app(current: u32, app: u32, resume: Option<u32>) -> u32 {
+    if current == 0 { resume.unwrap_or(app) } else { app }
 }
 
 /// A part of a PC's app grid, in the grid's order.
@@ -873,7 +887,7 @@ mod tests {
 
     fn game(name: &str, pc: &str) -> Game {
         Game { name: name.into(), pc: paired(pc, "10.0.0.1"), app: 1, running: false, hdr: false, hevc: false,
-            end_other: None }
+            end_other: None, resume: None }
     }
 
     #[test]
@@ -1031,22 +1045,36 @@ mod tests {
     #[test]
     fn a_running_game_is_listed_once_without_the_hosts_ranking_spaces() {
         let names = |current| listed(vibeshine(), current).into_iter()
-            .map(|(app, name, running)| format!("{app} {name}{}", if running { " *" } else { "" })).collect::<Vec<_>>();
-        // The copy goes; the configured app, whose ID the PC reports, runs.
-        let expected = ["2147483511 Resume", "2147483514 Terminate", "506283281 BALL x PIT *", "1748257908 Balatro",
-            "1496653982 Desktop", "2147483516 Remote Input"];
+            .map(|(app, name, running, resume)| format!("{app} {name}{}{}", if running { " *" } else { "" },
+                resume.map(|copy| format!(" resumes {copy}")).unwrap_or_default())).collect::<Vec<_>>();
+        // The copy goes; the configured app, whose ID the PC reports, runs, and the copy resumes it.
+        let expected = ["2147483511 Resume", "2147483514 Terminate", "506283281 BALL x PIT * resumes 1580025105",
+            "1748257908 Balatro", "1496653982 Desktop", "2147483516 Remote Input"];
         assert_eq!(names(0), expected);
         assert_eq!(names(506283281), expected);
         // A host without copies: the current app runs.
         let plain = listed(vec![(1, "Desktop".into()), (2, "Hades".into())], 2);
-        assert_eq!(plain, [(1, "Desktop".into(), false), (2, "Hades".into(), true)]);
+        assert_eq!(plain, [(1, "Desktop".into(), false, None), (2, "Hades".into(), true, None)]);
+        // An app named with a leading space is no copy while the PC runs a third app.
+        let third = listed(vec![(1, " Desktop".into()), (2, "Desktop".into()), (3, "Hades".into())], 3);
+        assert_eq!(third, [(1, "Desktop".into(), false, None), (2, "Desktop".into(), false, None),
+            (3, "Hades".into(), true, None)]);
+    }
+
+    #[test]
+    fn a_running_game_continues_by_its_copy_only_when_the_pc_reports_no_current_app() {
+        // The configured app would start the game again; the copy continues it.
+        assert_eq!(launch_app(0, 506283281, Some(1580025105)), 1580025105);
+        // With a current app, the host resumes the configured one; the copy would be another app to it.
+        assert_eq!(launch_app(506283281, 506283281, Some(1580025105)), 506283281);
+        assert_eq!(launch_app(0, 7, None), 7);
     }
 
     #[test]
     fn the_running_game_has_a_shelf_of_its_own_above_all_the_others() {
         let den = paired("den", "10.0.0.1");
-        let mut games: Vec<Game> = listed(vibeshine(), 0).into_iter().map(|(app, name, running)|
-            Game { name, pc: den.clone(), app, running, hdr: false, hevc: false, end_other: None }).collect();
+        let mut games: Vec<Game> = listed(vibeshine(), 0).into_iter().map(|(app, name, running, _)|
+            Game { name, pc: den.clone(), app, running, hdr: false, hevc: false, end_other: None, resume: None }).collect();
         games.sort_by_cached_key(|game| crate::library::library_order(&game.name));
         let catalog = Catalog { games, pcs: vec![Computer::Paired(den)] };
         let names: Vec<&str> = catalog.apps("id-den").iter().map(|game| game.name.as_str()).collect();
