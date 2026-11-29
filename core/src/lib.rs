@@ -13,6 +13,7 @@ pub mod menu;
 pub mod nal;
 pub mod pacing;
 pub mod pc;
+pub mod retry;
 pub mod route;
 pub mod sdp;
 pub mod session_store;

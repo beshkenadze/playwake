@@ -3,7 +3,7 @@ mod input;
 mod lsfg;
 mod media;
 
-use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, session_store, xbox};
+use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, xbox};
 
 use deck::{Action, Key, Menu, Tab};
 use session_store::{Language, Preferences};
@@ -37,26 +37,11 @@ enum Event {
     RetryStream,
 }
 
-/// How many times a PC stream that broke off is started again before the
-/// error is shown, and the pause before each try: a Wi-Fi link that drops
-/// for a few seconds comes back by then, and the game still runs on the PC.
-const STREAM_RETRIES: u32 = 3;
-const STREAM_RETRY_PAUSE: Duration = Duration::from_secs(3);
-/// A stream that played this long broke off rather than failed to start, so
-/// it gets its tries anew.
-const STREAM_STABLE: Duration = Duration::from_secs(30);
 
 /// A catalog in the order of its names, for the library and its letters.
 fn by_name<T>(mut items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
     items.sort_by_cached_key(|item| deck::library_order(name(item)));
     items
-}
-
-/// Whether a PC stream that ended with an error is started again: not one
-/// the user stopped, and only one that played or is already being retried.
-/// `asks`: the PC refused to end another app; the user is asked instead.
-fn tries_again(cancelled: bool, had_video: bool, retries: u32, asks: bool) -> bool {
-    !cancelled && !asks && (had_video || retries > 0) && retries < STREAM_RETRIES
 }
 
 /// The game and the app to ask about ending when the PC refused to end the
@@ -912,7 +897,9 @@ impl RemotePlay {
             Event::StreamEnded(result) => {
                 journal::record("stream_ended", json!({"success": result.is_ok()}));
                 let had_video = self.video_ready;
-                if self.video_at.take().is_some_and(|at| at.elapsed() >= STREAM_STABLE) { self.retries = 0; }
+                if self.video_at.take().is_some_and(|at| at.elapsed() >= Duration::from_millis(retry::STABLE_MS)) {
+                    self.retries = 0;
+                }
                 // A stream the user stopped is not tried again, whatever error came with it.
                 let cancelled = self.stream.take().is_some_and(|cancel| cancel.load(Ordering::Relaxed));
                 self.stream_commands = None;
@@ -937,16 +924,18 @@ impl RemotePlay {
                 // failed, is started again: the game still runs on the PC.
                 let asked = replace_asked(other, cancelled, self.active_target.as_ref(), &self.pc_catalog);
                 if let (Err(error), Some(media::Target::Pc(game))) = (&result, &self.active_target)
-                    && tries_again(cancelled, had_video, self.retries, asked.is_some())
+                    && retry::tries_again(cancelled, had_video, self.retries, asked.is_some())
                 {
                     self.retries += 1;
                     journal::record("stream_retry", json!({"attempt": self.retries, "error": error}));
                     self.retry = Some(media::Target::Pc(game.clone().asking_again()));
                     self.active_target = None;
-                    self.status = deck::Text(self.prefs.russian()).t("Связь с ПК прервалась · переподключение", "Lost the PC · reconnecting")
-                        .to_string() + &format!(" {}/{STREAM_RETRIES}…", self.retries);
+                    self.status = retry::status(self.retries, self.prefs.russian());
                     let tx = self.tx.clone();
-                    thread::spawn(move || { thread::sleep(STREAM_RETRY_PAUSE); let _ = tx.send(Event::RetryStream); });
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(retry::PAUSE_MS));
+                        let _ = tx.send(Event::RetryStream);
+                    });
                     cx.notify();
                     return;
                 }
@@ -1088,25 +1077,6 @@ mod overlay_tests {
 
 #[cfg(test)]
 mod retry_tests {
-    use super::{STREAM_RETRIES, tries_again};
-
-    #[test]
-    fn a_stream_the_user_stopped_is_not_tried_again() {
-        assert!(tries_again(false, true, 0, false));
-        assert!(!tries_again(true, true, 0, false));
-        assert!(!tries_again(true, false, 1, false));
-        // A stream that never played is not retried, and tries run out.
-        assert!(!tries_again(false, false, 0, false));
-        assert!(!tries_again(false, true, STREAM_RETRIES, false));
-    }
-
-    #[test]
-    fn a_pc_that_asks_to_end_another_app_is_not_tried_again() {
-        // A second launch would confirm the end on a Vibeshine PC.
-        assert!(!tries_again(false, true, 0, true));
-        assert!(!tries_again(false, false, 1, true));
-    }
-
     #[test]
     fn a_pc_that_runs_another_app_asks_instead_of_trying_again() {
         use super::{media::Target, pc, replace_asked};
