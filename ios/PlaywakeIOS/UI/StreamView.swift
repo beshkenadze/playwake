@@ -23,10 +23,15 @@ struct StreamView: View {
             }
             if !controller.firstFrame {
                 ConnectingView(title: controller.streamTitle, status: controller.status) { controller.stop() }
-            } else if controller.showStats {
+            } else if controller.statsMode == .detailed {
                 StatsHUD(overlay: controller.overlay)
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
                     .padding(20)
+                    .allowsHitTesting(false)
+            } else if controller.statsMode == .compact {
+                CompactStatsHUD(overlay: controller.overlay)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .padding(8)
                     .allowsHitTesting(false)
             }
             VirtualPadButtons()
@@ -60,14 +65,6 @@ struct StreamView: View {
         }, including: tapsTaken ? .subviews : .all)
         .background { shortcuts }
         .onAppear {
-            #if DEBUG && !targetEnvironment(macCatalyst)
-            // `-uiLandscape`: UI tests turn the stream sideways; the simulator
-            // does not follow `XCUIDevice.orientation` here.
-            if ProcessInfo.processInfo.arguments.contains("-uiLandscape") {
-                let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-                scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeRight))
-            }
-            #endif
             TouchPad.shared.load(game: controller.padGame)
             VirtualPad.shared.setActive(padActive)
             keyboardMouse.setStreamActive(padActive)
@@ -186,6 +183,27 @@ private struct StatsHUD: View {
     }
 }
 
+/// One small, see-through line in the corner, so it does not cover the game.
+/// The core writes it, so every platform shows the same.
+private struct CompactStatsHUD: View {
+    let overlay: StatsOverlay
+
+    var body: some View {
+        if !overlay.compact.isEmpty {
+            Text(overlay.compact)
+                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.85))
+                .multilineTextAlignment(.trailing)
+                // One line where it fits; a narrow screen wraps it rather than cut it off.
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(Color.black.opacity(0.35), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+    }
+}
+
 private struct StreamMenu: View {
     @ObservedObject var controller: SessionController
     @ObservedObject private var keyboardMouse = KeyboardMouse.shared
@@ -214,40 +232,34 @@ private struct StreamMenu: View {
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.1)))
     }
 
+    /// The core's items in its order; a row adds the state it shows.
     private var rows: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            row(.resume, "Resume")
-            row(.guide, "Xbox Guide")
-            row(.statistics, "Statistics") {
-                Image(systemName: controller.showStats ? "checkmark.circle.fill" : "circle")
-                    .foregroundStyle(controller.showStats ? Theme.mint : Theme.muted)
+        let items = controller.menuItems
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(items.enumerated()), id: \.element) { index, item in
+                if item == .end { Spacer(minLength: 12) }
+                row(item, selected: index == controller.menuSelection)
             }
-            row(.mouse, "Mouse") {
-                Text(keyboardMouse.mode == .game ? "Game" : "Desktop").foregroundStyle(Theme.muted)
-            }
-            if controller.streamTakesTouches {
-                row(.touch, "Touch") {
-                    Text(touch.mode == .trackpad ? "Trackpad" : "Direct").foregroundStyle(Theme.muted)
-                }
-                row(.keyboard, "Keyboard")
-            }
-            if controller.menuItems.contains(.controls) {
-                row(.controls, "On-screen controller")
-            }
-            row(.reconnect, "Reconnect")
-            Spacer(minLength: 12)
-            row(.end, "End stream", danger: true)
         }
     }
 
-    private func row(_ item: SessionController.MenuItem, _ title: String, danger: Bool = false,
-                     @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
-        let selected = controller.menuItems.firstIndex(of: item) == controller.menuSelection
+    /// What a row shows besides its title: the mode it switches.
+    private func state(_ item: SessionController.MenuItem) -> String? {
+        switch item {
+        case .statistics: controller.statsMode.title
+        case .mouse: keyboardMouse.mode == .game ? "Game" : "Desktop"
+        case .touch: touch.mode == .trackpad ? "Trackpad" : "Direct"
+        default: nil
+        }
+    }
+
+    private func row(_ item: SessionController.MenuItem, selected: Bool) -> some View {
+        let danger = item == .end
         return Button { controller.perform(item) } label: {
             HStack {
-                Text(title)
+                Text(item.title(pc: controller.pcStream))
                 Spacer()
-                trailing()
+                if let state = state(item) { Text(state).foregroundStyle(Theme.muted) }
             }
             .font(.system(size: 16, weight: .medium))
             .foregroundStyle(selected ? Theme.onMint : (danger ? Theme.danger : Theme.text))

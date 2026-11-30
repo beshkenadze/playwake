@@ -1,6 +1,6 @@
 [package]
 name = "playwake-media"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 description = "Native GStreamer media worker for Playwake (replaces the PyGObject worker)"
 
@@ -22,5 +22,8 @@ libc = "0.2"
 gamestream = { version = "0.1.0", path = "../gamestream" }
 gstreamer-app = { version = "0.23", features = ["v1_20"] }
 ash = "0.38"
-playwake-core = { version = "0.2.0", path = "../core" }
+playwake-core = { version = "0.3.0", path = "../core" }
 xkeysym = "0.2.1"
+
+[dev-dependencies]
+tempfile = "3"

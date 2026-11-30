@@ -3,7 +3,7 @@ mod input;
 mod lsfg;
 mod media;
 
-use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, session_store, xbox};
+use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, stream_menu, xbox};
 
 use deck::{Action, Key, Menu, Tab};
 use session_store::{Language, Preferences};
@@ -37,26 +37,11 @@ enum Event {
     RetryStream,
 }
 
-/// How many times a PC stream that broke off is started again before the
-/// error is shown, and the pause before each try: a Wi-Fi link that drops
-/// for a few seconds comes back by then, and the game still runs on the PC.
-const STREAM_RETRIES: u32 = 3;
-const STREAM_RETRY_PAUSE: Duration = Duration::from_secs(3);
-/// A stream that played this long broke off rather than failed to start, so
-/// it gets its tries anew.
-const STREAM_STABLE: Duration = Duration::from_secs(30);
 
 /// A catalog in the order of its names, for the library and its letters.
 fn by_name<T>(mut items: Vec<T>, name: impl Fn(&T) -> &str) -> Vec<T> {
     items.sort_by_cached_key(|item| deck::library_order(name(item)));
     items
-}
-
-/// Whether a PC stream that ended with an error is started again: not one
-/// the user stopped, and only one that played or is already being retried.
-/// `asks`: the PC refused to end another app; the user is asked instead.
-fn tries_again(cancelled: bool, had_video: bool, retries: u32, asks: bool) -> bool {
-    !cancelled && !asks && (had_video || retries > 0) && retries < STREAM_RETRIES
 }
 
 /// The game and the app to ask about ending when the PC refused to end the
@@ -122,7 +107,8 @@ struct RemotePlay {
     keyboard_focus: FocusHandle,
     /// The library grid's scroll, and the row it was last scrolled to.
     library_scroll: ScrollHandle,
-    library_scrolled: std::cell::Cell<Option<(&'static str, usize)>>,
+    /// The library, selected position and shelf the grid last scrolled to.
+    library_scrolled: std::cell::Cell<Option<(&'static str, usize, usize)>>,
     /// Fetches of covers under way; their tiles pulse until the covers come.
     covers_loading: u32,
     active_target: Option<media::Target>,
@@ -290,15 +276,21 @@ impl RemotePlay {
         self.status = "Stopping stream…".into();
     }
 
-    fn use_overlay_action(&mut self, index: usize) {
-        match index {
-            0 => self.control_stream(media::StreamCommand::CloseOverlay),
-            1 => self.control_stream(media::StreamCommand::XboxGuide),
-            2 => self.control_stream(media::StreamCommand::ToggleDiagnostics),
-            3 => { self.reconnect = true; self.stop_stream(); }
-            4 => self.stop_stream(),
-            5 => self.control_stream(media::StreamCommand::ToggleMouseMode),
-            _ => {}
+    /// The stream menu's items: the worker's own (`native`) or the app's.
+    fn overlay_items(&self, native: bool) -> Vec<stream_menu::Item> {
+        stream_menu::items(stream_menu::Offers::steam_deck(native, matches!(self.active_target, Some(media::Target::Pc(_)))))
+    }
+
+    fn use_overlay_item(&mut self, item: stream_menu::Item) {
+        use stream_menu::Item;
+        match item {
+            Item::Resume => self.control_stream(media::StreamCommand::CloseOverlay),
+            Item::Guide => self.control_stream(media::StreamCommand::XboxGuide),
+            Item::Statistics => self.control_stream(media::StreamCommand::ToggleDiagnostics),
+            Item::Reconnect => { self.reconnect = true; self.stop_stream(); }
+            Item::End => self.stop_stream(),
+            Item::Mouse => self.control_stream(media::StreamCommand::ToggleMouseMode),
+            Item::Touch | Item::Keyboard | Item::Controls => {}
         }
     }
 
@@ -567,9 +559,11 @@ impl RemotePlay {
             Action::VideoTarget => { self.menu.switch_video_target(); false }
             Action::Search => { self.start_search(); false }
             Action::Letter(letter) => {
+                let lead = deck::library_lead(self);
                 if let Some(names) = deck::library_names(self) {
                     let view = deck::library_view(&names, &self.menu.search);
-                    let found = deck::letter_position(&names, &view, letter);
+                    // The letters file All, below the running app's shelf.
+                    let found = deck::letter_position(&names, &view[lead.min(view.len())..], letter).map(|at| at + lead);
                     if let (Some(found), Some(position)) = (found, self.menu.library_position()) { *position = found; }
                 }
                 false
@@ -632,7 +626,7 @@ impl RemotePlay {
                 journal::record("resolution_selected", json!({"height": self.prefs.height}));
                 true
             }
-            Action::Bitrate => { self.prefs.bitrate_mbps = (self.prefs.bitrate_mbps as isize + 5 * direction).clamp(5,40) as u32; true }
+            Action::Bitrate => { self.prefs.bitrate_mbps = session_store::next_xbox_bitrate(self.prefs.bitrate_mbps, direction); true }
             Action::Jitter => { self.prefs.jitter_ms = session_store::next_jitter(self.prefs.jitter_ms, direction); true }
             Action::Upscale => { self.prefs.lanczos_upscale = !self.prefs.lanczos_upscale; true }
             Action::PcBitrate => { self.prefs.pc_bitrate_mbps = session_store::next_pc_bitrate(self.prefs.pc_bitrate_mbps, direction); true }
@@ -661,7 +655,14 @@ impl RemotePlay {
             Action::LsfgPreview => { self.start_preview(self.prefs, window); false }
             Action::Volume => { self.prefs.volume = (self.prefs.volume as isize + 10 * direction).clamp(0,100) as u32; true }
             Action::Mute => { self.prefs.mute = !self.prefs.mute; true }
-            Action::Compact => { self.prefs.compact_stats = !self.prefs.compact_stats; true }
+            Action::Compact => {
+                self.prefs.stats = if self.prefs.stats == session_store::StatsMode::Off {
+                    session_store::StatsMode::Compact
+                } else {
+                    session_store::StatsMode::Off
+                };
+                true
+            }
             Action::AutoConnect => { self.prefs.auto_connect = !self.prefs.auto_connect; true }
             Action::Palette => { self.prefs.xbox_palette = !self.prefs.xbox_palette; true }
             Action::Language => {
@@ -738,8 +739,14 @@ impl RemotePlay {
                 Key::PreviousLetter | Key::NextLetter if self.menu.search.is_empty() => {
                     let view = deck::library_view(&names, "");
                     let direction = if key == Key::NextLetter { 1 } else { -1 };
+                    let lead = deck::library_lead(self).min(view.len());
                     if let Some(position) = self.menu.library_position() {
-                        *position = deck::letter_jump(&names, &view, *position, direction);
+                        // From the running app's shelf, the next letter is All's first.
+                        *position = match position.checked_sub(lead) {
+                            Some(at) => lead + deck::letter_jump(&names, &view[lead..], at, direction),
+                            None if direction > 0 => lead.min(view.len().saturating_sub(1)),
+                            None => *position,
+                        };
                     }
                     return;
                 }
@@ -748,6 +755,7 @@ impl RemotePlay {
         }
         let actions = deck::setting_actions(self);
         let order = deck::order(self);
+        self.menu.lead = deck::library_lead(self);
         if let Some((action, direction)) = self.menu.navigate(key, &actions, &order) {
             self.activate(action, direction, window, cx);
         }
@@ -891,15 +899,20 @@ impl RemotePlay {
                 self.overlay_index = 0;
             }
             Event::Stream(media::StreamEvent::OverlayKey(key)) if self.overlay_open => {
-                let native = x11_window(window).is_some();
-                let count = overlay_count(native, matches!(self.active_target, Some(media::Target::Pc(_))));
+                let items = self.overlay_items(x11_window(window).is_some());
+                let count = items.len();
                 match key {
                     media::OverlayKey::Left => self.overlay_index = (self.overlay_index + count - 1) % count,
                     media::OverlayKey::Right => self.overlay_index = (self.overlay_index + 1) % count,
-                    media::OverlayKey::Activate => self.use_overlay_action(
-                        if !native && self.overlay_index >= 2 { self.overlay_index + 1 } else { self.overlay_index }),
+                    media::OverlayKey::Activate => if let Some(item) = items.get(self.overlay_index) {
+                        self.use_overlay_item(*item);
+                    },
                     media::OverlayKey::Back => self.control_stream(media::StreamCommand::CloseOverlay),
-                    media::OverlayKey::Select(index) => self.use_overlay_action(index),
+                    media::OverlayKey::Select(index) => if let Some(item) =
+                        worker_choice(index, matches!(self.active_target, Some(media::Target::Pc(_))))
+                    {
+                        self.use_overlay_item(item);
+                    },
                 }
                 if matches!(key, media::OverlayKey::Left | media::OverlayKey::Right) {
                     journal::record("stream_overlay_focus", json!({"index":self.overlay_index}));
@@ -912,7 +925,9 @@ impl RemotePlay {
             Event::StreamEnded(result) => {
                 journal::record("stream_ended", json!({"success": result.is_ok()}));
                 let had_video = self.video_ready;
-                if self.video_at.take().is_some_and(|at| at.elapsed() >= STREAM_STABLE) { self.retries = 0; }
+                if self.video_at.take().is_some_and(|at| at.elapsed() >= Duration::from_millis(retry::STABLE_MS)) {
+                    self.retries = 0;
+                }
                 // A stream the user stopped is not tried again, whatever error came with it.
                 let cancelled = self.stream.take().is_some_and(|cancel| cancel.load(Ordering::Relaxed));
                 self.stream_commands = None;
@@ -937,16 +952,18 @@ impl RemotePlay {
                 // failed, is started again: the game still runs on the PC.
                 let asked = replace_asked(other, cancelled, self.active_target.as_ref(), &self.pc_catalog);
                 if let (Err(error), Some(media::Target::Pc(game))) = (&result, &self.active_target)
-                    && tries_again(cancelled, had_video, self.retries, asked.is_some())
+                    && retry::tries_again(cancelled, had_video, self.retries, asked.is_some())
                 {
                     self.retries += 1;
                     journal::record("stream_retry", json!({"attempt": self.retries, "error": error}));
                     self.retry = Some(media::Target::Pc(game.clone().asking_again()));
                     self.active_target = None;
-                    self.status = deck::Text(self.prefs.russian()).t("Связь с ПК прервалась · переподключение", "Lost the PC · reconnecting")
-                        .to_string() + &format!(" {}/{STREAM_RETRIES}…", self.retries);
+                    self.status = retry::status(self.retries, self.prefs.russian());
                     let tx = self.tx.clone();
-                    thread::spawn(move || { thread::sleep(STREAM_RETRY_PAUSE); let _ = tx.send(Event::RetryStream); });
+                    thread::spawn(move || {
+                        thread::sleep(Duration::from_millis(retry::PAUSE_MS));
+                        let _ = tx.send(Event::RetryStream);
+                    });
                     cx.notify();
                     return;
                 }
@@ -1066,47 +1083,27 @@ fn probe(run: media::Run) -> xbox::Result<()> {
     Ok(())
 }
 
-/// How many items the stream menu shows: the worker's own menu has
-/// statistics, and a PC stream's a mouse mode switch after the others.
-fn overlay_count(native: bool, pc: bool) -> usize {
-    match (native, pc) {
-        (false, _) => 4,
-        (true, false) => 5,
-        (true, true) => 6,
-    }
+/// The item chosen at `index` of the worker's own menu, whatever window the
+/// app has: the worker draws its menu on X11 even under XWayland.
+fn worker_choice(index: usize, pc: bool) -> Option<stream_menu::Item> {
+    stream_menu::items(stream_menu::Offers::steam_deck(true, pc)).get(index).copied()
 }
 
 #[cfg(test)]
 mod overlay_tests {
+    use super::{stream_menu::Item, worker_choice};
+
     #[test]
-    fn only_the_worker_menu_of_a_pc_stream_has_the_mouse_item() {
-        assert_eq!(super::overlay_count(true, true), 6);
-        assert_eq!(super::overlay_count(true, false), 5);
-        assert_eq!(super::overlay_count(false, true), 4);
+    fn a_choice_in_the_workers_menu_is_its_item() {
+        assert_eq!(worker_choice(2, false), Some(Item::Statistics));
+        assert_eq!(worker_choice(3, true), Some(Item::Mouse));
+        assert_eq!(worker_choice(5, true), Some(Item::End));
+        assert_eq!(worker_choice(5, false), None);
     }
 }
 
 #[cfg(test)]
 mod retry_tests {
-    use super::{STREAM_RETRIES, tries_again};
-
-    #[test]
-    fn a_stream_the_user_stopped_is_not_tried_again() {
-        assert!(tries_again(false, true, 0, false));
-        assert!(!tries_again(true, true, 0, false));
-        assert!(!tries_again(true, false, 1, false));
-        // A stream that never played is not retried, and tries run out.
-        assert!(!tries_again(false, false, 0, false));
-        assert!(!tries_again(false, true, STREAM_RETRIES, false));
-    }
-
-    #[test]
-    fn a_pc_that_asks_to_end_another_app_is_not_tried_again() {
-        // A second launch would confirm the end on a Vibeshine PC.
-        assert!(!tries_again(false, true, 0, true));
-        assert!(!tries_again(false, false, 1, true));
-    }
-
     #[test]
     fn a_pc_that_runs_another_app_asks_instead_of_trying_again() {
         use super::{media::Target, pc, replace_asked};

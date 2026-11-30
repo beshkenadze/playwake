@@ -4,24 +4,14 @@ import WebRTC
 /// Field trials have to be installed once per process, before any
 /// `RTCPeerConnectionFactory` exists.
 enum WebRTCTrials {
-    /// Smoothing when the user has not picked one. Live on an iPhone XS and
-    /// 15 Pro, 10 ms cost ~0.3 ms over 0 and cut render stalls by a third;
-    /// 50 ms added ~33 ms of latency and still froze for up to ~0.5 s.
-    static let defaultPlayoutMs = 10
-
-    /// The Smoothing setting in milliseconds (UserDefaults `playoutMs`).
-    static var storedPlayoutMs: Int {
-        let defaults = UserDefaults.standard
-        return defaults.object(forKey: "playoutMs") == nil
-            ? defaultPlayoutMs : defaults.integer(forKey: "playoutMs")
-    }
 
     private static let installed: Void = {
         // Zero delay renders every frame as soon as it is decoded, but exposes
         // bursty network delivery as freezes; a small fixed jitter cushion
         // smooths bursts at the cost of n ms of latency. `-playoutMs <n>`
         // overrides the setting for experiments.
-        var playoutMs = storedPlayoutMs
+        // The Smoothing setting, the core's jitter buffer.
+        var playoutMs = PlaywakeCore.shared.preferences.jitterMs
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "-playoutMs"), i + 1 < args.count,
            let n = Int(args[i + 1]), (0...500).contains(n) {

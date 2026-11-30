@@ -1,6 +1,18 @@
 //! Wire formats shared with the Xbox streaming transport, byte-identical to
 //! the GStreamer worker and the Python reference implementation.
 
+/// An Xbox stream sends the pad state on every change and at least this
+/// often, in milliseconds.
+pub const INPUT_INTERVAL_MS: u32 = 8;
+/// Packets stay at least this far apart, so a fast pad cannot flood the channel.
+pub const INPUT_MIN_GAP_MS: f64 = 1.0;
+
+/// The input interval for a lab run that asks for `requested` ms: 1 to 16,
+/// else the default.
+pub fn input_interval_ms(requested: u32) -> u32 {
+    if (1..=16).contains(&requested) { requested } else { INPUT_INTERVAL_MS }
+}
+
 /// 38-byte input packet:
 /// `struct.pack('<HIdBBHhhhhHHII', 2, seq, time, 1, 0, buttons, lx, -ly, rx, -ry, lt, rt, 0, 0)`.
 pub fn input_packet(sequence: u32, time: f64, buttons: u16, axes: [i16; 4], lt: u16, rt: u16) -> Vec<u8> {
@@ -35,6 +47,11 @@ pub fn connect_packet(start_time: f64) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lab_input_interval_stays_within_1_to_16_ms() {
+        assert_eq!((input_interval_ms(0), input_interval_ms(1), input_interval_ms(16), input_interval_ms(17)), (8, 1, 16, 8));
+    }
 
     #[test]
     fn packet_layout_matches_python_struct() {

@@ -263,7 +263,8 @@ impl Stream {
         let (events, receiver) = mpsc::channel();
         let mut threads = Vec::new();
 
-        let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
+        let tally = Arc::new(Mutex::new(Tally::new(config)));
+        let (running, sender, link, counts) = (stop.clone(), events.clone(), control.clone(), tally.clone());
         threads.push(thread::spawn(move || {
             let mut next_ping = Instant::now();
             let mut ended = None;
@@ -292,9 +293,7 @@ impl Stream {
                             let motor = |at: usize| u16::from_le_bytes([motors[at], motors[at + 1]]);
                             let _ = sender.send(Event::Rumble(motor(6), motor(8)));
                         }
-                        Ok((control::HDR_MODE, mode)) => {
-                            if let Some(display) = control::hdr_mode(&mode) { let _ = sender.send(Event::Hdr(display)); }
-                        }
+                        Ok((control::HDR_MODE, mode)) => hdr_mode(&mode, &counts, &sender),
                         Ok(_) => {}
                         Err(error) => ended = Some(Err(error)),
                     }
@@ -306,7 +305,6 @@ impl Stream {
         }));
 
         let (running, sender, link) = (stop.clone(), events.clone(), control.clone());
-        let tally = Arc::new(Mutex::new(Tally::new(config.width, config.height)));
         let counts = tally.clone();
         threads.push(thread::spawn(move || play_video(video, &link, &sender, &running, &counts)));
 
@@ -402,6 +400,14 @@ impl Stream {
 /// Turns the video datagrams into frames until `running` says stop, and asks
 /// the host for a key frame for as long as the picture needs one. `start`
 /// asked for the first.
+/// The host's HDR mode: the statistics take it, and the player gets it.
+fn hdr_mode(mode: &[u8], tally: &Mutex<Tally>, sender: &mpsc::Sender<Event>) {
+    if let Some(display) = control::hdr_mode(mode) {
+        tally.lock().unwrap().hdr_sent(display.is_some());
+        let _ = sender.send(Event::Hdr(display));
+    }
+}
+
 fn play_video(mut video: Media, link: &Control, sender: &mpsc::Sender<Event>, running: &AtomicBool, tally: &Mutex<Tally>) {
     let mut assembler = Assembler::new();
     let mut buffer = vec![0u8; 2048];
@@ -610,7 +616,8 @@ mod tests {
                 let number = [datagram[6], datagram[7]];
                 if length > 10 && datagram[4] & 0x0f == 6 && datagram[5] == CHANNEL_URGENT && !seen.contains(&number) {
                     seen.push(number);
-                    let _ = asked.send(opened(&datagram[10..length]));
+                    // Timed where the host gets it, not where the test reads it.
+                    let _ = asked.send((opened(&datagram[10..length]), Instant::now()));
                 }
             }
         });
@@ -636,29 +643,55 @@ mod tests {
             sender.send_to(&packet, to).unwrap();
         }
         assert!(matches!(frames.recv_timeout(Duration::from_secs(2)), Ok(Event::Video(Frame { index: 1, key: true, .. }))));
-        // The statistics count what came.
-        let counted = tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None);
-        assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64, 0));
         // A whole frame and silence ask for nothing. Requests for the first
         // key frame, if the machine was slow to deliver it, end here too.
         while requests.recv_timeout(KEY_FRAME_REQUEST_GAP + RECEIVE_WAIT).is_ok() {}
         // The end of the next frame never comes, and the host sends nothing
         // more on a still picture: the client asks once the host has been
         // quiet, and asks again while no key frame comes.
-        sender.send_to(&crate::video::tests::packets(2, false, &[2; 40], 1)[0], to).unwrap();
+        let mut cut_off = crate::video::tests::packets(2, false, &[2; 40], 1).remove(0);
+        cut_off[2..4].copy_from_slice(&(first.len() as u16).to_be_bytes());
+        sender.send_to(&cut_off, to).unwrap();
         let sent = Instant::now();
         let mut asked_at = Vec::new();
         for _ in 0..2 {
-            assert_eq!(requests.recv_timeout(Duration::from_secs(2)), Ok((control::REQUEST_IDR, vec![0, 0])));
-            asked_at.push(sent.elapsed());
+            let (request, at) = requests.recv_timeout(Duration::from_secs(2)).unwrap();
+            assert_eq!(request, (control::REQUEST_IDR, vec![0, 0]));
+            asked_at.push(at.duration_since(sent));
         }
         assert!(asked_at[0] >= RECEIVE_WAIT * 9 / 10, "{asked_at:?}");
         assert!(asked_at[1] - asked_at[0] >= KEY_FRAME_REQUEST_GAP / 2, "{asked_at:?}");
 
         stop.store(true, Ordering::Relaxed);
         player.join().unwrap();
+        // The statistics count every packet that came. Read once the thread
+        // is done: the frame goes out before its parity packet is counted,
+        // and the client only asked for a key frame after the last packet.
+        let counted = tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None);
+        assert_eq!((counted.packets, counted.packets_lost), (first.len() as u64 + 1, 0));
         drop(control);
         host.join().unwrap();
+    }
+
+    #[test]
+    fn the_hosts_hdr_mode_reaches_the_statistics_and_the_player() {
+        let config = Config { width: 2552, height: 1178, fps: 120, bitrate_kbps: 45_000, codec: Codec::Hevc, hdr: true,
+            full_range: false };
+        let tally = Mutex::new(Tally::new(&config));
+        let (sender, events) = mpsc::channel();
+        let hdr = |tally: &Mutex<Tally>| {
+            tally.lock().unwrap().snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None).hdr
+        };
+        // The host's display has HDR on: the stream comes in HDR.
+        let mut on = vec![1u8];
+        on.extend([0u8; 26]);
+        hdr_mode(&on, &tally, &sender);
+        assert!(matches!(events.try_recv(), Ok(Event::Hdr(Some(_)))));
+        assert_eq!(hdr(&tally), 1);
+        // Turned off on the host: SDR.
+        hdr_mode(&[0], &tally, &sender);
+        assert_eq!(events.try_recv(), Ok(Event::Hdr(None)));
+        assert_eq!(hdr(&tally), 0);
     }
 
     #[test]

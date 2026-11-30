@@ -59,18 +59,43 @@ void pw_stream_cloud(pw_emit callback, const char *game_id, uint32_t height);
 void pw_stop(void);
 
 char *pw_sdp(const char *offer);
+int32_t pw_audio_video_sync(void);
+int32_t pw_set_audio_video_sync(int32_t on);
 char *pw_ice_answer_set(uint64_t session);
 char *pw_ice_gathered(uint64_t session, const char *candidates_json);
 void pw_keepalive(void);
 
 char *pw_xbox_channels(void);
 int32_t pw_is_h264_baseline(const char *profile_level_id);
+/// The shared preferences as JSON (free with pw_free_string), and changes to them: 0 on success.
+char *pw_preferences(void);
+int32_t pw_update_preferences(const char *patch);
+/// Takes in settings the app kept itself (session_store::OldSettings as JSON); 0 once saved.
+int32_t pw_adopt_old_settings(const char *old);
+/// What the settings offer, as JSON; free with pw_free_string.
+char *pw_settings_choices(void);
+/// The width and height of the Xbox stream `height` pixels high.
+void pw_xbox_dimensions(uint32_t height, uint32_t *width, uint32_t *height_out);
+uint32_t pw_next_xbox_bitrate(uint32_t current, int32_t steps);
+uint32_t pw_next_pc_bitrate(uint32_t current, int32_t steps);
+uint32_t pw_xbox_fps(void);
+uint32_t pw_pacing_queue_limit(void);
+int32_t pw_frame_pacing(void);
+int32_t pw_set_frame_pacing(int32_t smoothest);
+/// Writes how many old frames to drop; returns 1 when the next frame is shown.
+int32_t pw_pacing_tick(uint32_t queued, int32_t smoothest, double stream_fps, double display_hz, double waited_ms,
+                       uint32_t *drop);
+int32_t pw_is_stall(double gap_ms, double stream_fps);
 char *pw_munge_offer(const char *sdp, uint32_t bitrate, int capture);
 char *pw_handshake(uint32_t width, uint32_t height);
 int32_t pw_is_handshake_ack(const char *json);
 
 /// Writes the packet into `out` and returns its length. If `out` is too
 /// small, nothing is written and the required capacity is returned.
+/* How often an Xbox stream sends the pad state, in ms (`requested`, a lab
+ * run's, from 1 to 16, else the core's), and the least gap between packets. */
+uint32_t pw_input_interval_ms(uint32_t requested);
+double pw_input_min_gap_ms(void);
 size_t pw_input_packet(uint32_t sequence, double time, uint16_t buttons,
                        int16_t lx, int16_t ly, int16_t rx, int16_t ry,
                        uint16_t lt, uint16_t rt,
@@ -93,7 +118,16 @@ enum {
     PW_ROUTE_KEY_NEXT = 1 << 3,
     PW_ROUTE_KEY_ACTIVATE = 1 << 4,
     PW_ROUTE_KEY_BACK = 1 << 5,
+    /* View+Menu+LB+RB ends the stream; View+LB+RB+X steps the statistics. */
+    PW_ROUTE_QUIT = 1 << 6,
+    PW_ROUTE_STATS = 1 << 7,
 };
+/* The wire bit of the button the core labels `label` ("A", "LB"…), 0 for none. */
+uint16_t pw_button_bit(const char *label);
+/* The chords: 0 opens the stream menu, 1 ends the stream, 2 steps the statistics. */
+uint16_t pw_route_chord(uint32_t chord);
+/* A chord's buttons as help names them; free with pw_free_string. */
+char *pw_chord_label(uint16_t mask);
 pw_route *pw_route_new(void);
 void pw_route_free(pw_route *route);
 /* Rewrites `pad` with what may reach the console; returns PW_ROUTE_* bits. */
@@ -124,6 +158,19 @@ size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uin
  * `counts[i]` items in rows of `columns[i]`. */
 void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
 
+/* The stream menu: what the client and the stream offer, the item codes
+ * shown in order (returns how many, at most `capacity`), and an item's
+ * English title (free with pw_free_string). */
+typedef struct pw_menu_offers {
+    bool pc;
+    bool statistics;
+    bool mouse;
+    bool touch;
+    bool controls;
+} pw_menu_offers;
+size_t pw_stream_menu(pw_menu_offers offers, uint32_t *out, size_t capacity);
+char *pw_stream_menu_title(uint32_t item, bool pc);
+
 /* PCs with Sunshine (GameStream), from the same core as on SteamOS. */
 
 /// Emits `pcs` with the PCs (`state`: paired, unpaired or offline) and the
@@ -142,27 +189,61 @@ void pw_pc_pair(pw_emit callback, const char *address);
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,
                             const size_t *set_lengths, size_t count, bool hevc, bool key);
-/// The size and rate of a PC stream.
+/// What the device shows and what the user set for PC streams; 0 is Auto.
+typedef struct {
+    /// The screen in pixels, either orientation, and the most frames a second it shows.
+    uint32_t screen_width;
+    uint32_t screen_height;
+    uint32_t screen_fps;
+    /// The device decodes HEVC, 10-bit too, in hardware.
+    bool hevc;
+    /// The screen shows HDR.
+    bool hdr_screen;
+    /// The stream height (720, 1080 or 1440), rate (60 or 120) and bitrate in Mbit/s.
+    uint32_t height;
+    uint32_t fps;
+    uint32_t bitrate_mbps;
+    /// The user turned HDR off.
+    bool hdr_off;
+} pw_pc_options;
+/// A PC stream: size, rate, bitrate, codec and HDR.
 typedef struct {
     uint32_t width;
     uint32_t height;
     uint32_t fps;
+    uint32_t bitrate_kbps;
+    bool hevc;
+    bool hdr;
 } pw_panel;
-/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
-/// orientation) that shows `screen_fps` frames a second: `height` pixels high
-/// (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other value, 0
-/// too, is the screen's own (Auto). The width is a multiple of 8 and at most
-/// 4096, the height even, the rate never above the screen's.
-pw_panel pw_pc_panel(uint32_t screen_width, uint32_t screen_height, uint32_t screen_fps, uint32_t height, uint32_t fps);
-/// Streams the app with this `id` (from `pcs`). `end_other`: the app the user
-/// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
-/// session, or 0 when it cannot start (`pcError` says why). Emits `status`,
-/// `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`; `pcEnded`
-/// has `other` (`app`, `name`) when the PC runs another app that the start
-/// may not end. `video` is called on the stream's own thread. The speaker
-/// takes the sound with `pw_pc_sound`.
-uint64_t pw_pc_stream(pw_emit callback, const char *game_id, uint32_t width, uint32_t height, uint32_t fps,
-                  uint32_t bitrate_kbps, bool hdr, uint32_t end_other, pw_pc_video video);
+/// The stream `options` get from a PC that encodes HEVC and HDR. HEVC where
+/// the device decodes it, else H.264; HDR with HEVC on an HDR screen unless
+/// turned off. The size is the screen's in its shape or the set height, the
+/// width a multiple of 8 and at most 4096 for H.264 or 8192 for HEVC, the
+/// height even, the rate never above the screen's. Auto bitrate follows
+/// Moonlight's default for the size and rate, at most 100 Mbit/s; a set one
+/// is within 5 to 150. Null options: all Auto on an unknown screen.
+pw_panel pw_pc_panel(const pw_pc_options *options);
+/// Whether a PC stream that ended with an error starts again, the pause
+/// before each try and the play time that renews the tries, in ms, and what
+/// shows while try `attempt` waits (free with pw_free_string).
+bool pw_pc_tries_again(bool had_video, uint32_t retries, bool asks);
+uint64_t pw_pc_retry_pause_ms(void);
+uint64_t pw_pc_retry_stable_ms(void);
+char *pw_pc_retry_status(uint32_t attempt);
+/// Streams the app with this `id` (from `pcs`) in the mode `options` get
+/// from its PC (as `pw_pc_panel`, with what that PC encodes). `end_other`:
+/// the app the user agreed to end, from `pcEnded`'s `other`, or 0. Returns
+/// the stream's session, or 0 when it cannot start (`pcError` says why).
+/// Emits `status`, `pcStreaming` (`hevc`, `hdr`, `width`, `height`, `fps`,
+/// `bitrateKbps`), `pcHdr` and `pcEnded`, each with its `session`. `pcHdr`
+/// has `hdr`, whether the host sends HDR now, and `mastering` (24 bytes) and
+/// `light` (4 bytes) for kCVImageBufferMasteringDisplayColorVolumeKey and
+/// kCVImageBufferContentLightLevelInfoKey, or null. `pcEnded` has `other`
+/// (`app`, `name`) when the PC runs another app that the start may not end.
+/// `video` is called on the stream's own thread. The speaker takes the
+/// sound with `pw_pc_sound`.
+uint64_t pw_pc_stream(pw_emit callback, const char *game_id, const pw_pc_options *options, uint32_t end_other,
+                      pw_pc_video video);
 /// Writes the next 5 ms of the PC stream's sound into `buffer`: returns the
 /// length of an Opus packet (48 kHz stereo) to decode and play, 0 when the
 /// decoder conceals a lost packet (decode no data), or -1 for 5 ms of silence
@@ -173,17 +254,28 @@ int32_t pw_pc_sound(uint8_t *buffer, size_t capacity);
 /// (`gamestream::StreamStats`). Counts run from the start of the stream; a
 /// time below zero is not known for the stream.
 typedef struct {
-    uint32_t width;
+    uint32_t width;          /* the stream's picture; 0 not known */
     uint32_t height;
+    uint32_t fps;            /* the frame rate the host was asked for; 0 not known */
+    uint32_t codec;          /* 0 not known, 1 H.264, 2 HEVC, 3 AV1 */
+    uint32_t hdr;            /* 1 when the host sends HDR now */
     float received_fps;      /* frames that arrived whole */
     float decoded_fps;
     float shown_fps;
     float bitrate_mbps;
+    float requested_mbps;    /* the bitrate the host was asked for; 0 not known */
     float loss_percent;      /* packets lost over the last second */
     float jitter_ms;
     float rtt_ms;
     float host_ms;           /* host: capture to send */
-    float client_ms;         /* client: arrival to the screen */
+    /* The client's time from arrival to the screen, in parts that the core
+     * adds up: jitter buffer, decoder, hand-off to the renderer, submit to
+     * the screen's layer, wait for the screen. */
+    float jitter_buffer_ms;
+    float decode_ms;
+    float hold_ms;
+    float submit_ms;
+    float present_ms;
     float audio_buffer_ms;   /* sound waiting to play */
     uint32_t network;        /* 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular */
     uint64_t packets;
@@ -199,9 +291,18 @@ size_t pw_stream_stats_size(void);
 /// Fills `out` with each field's number, counting from 1 in order: for the
 /// app's tests, to check this header against the core field by field.
 void pw_stream_stats_probe(pw_stream_stats *out);
+/// The `codec` of `pw_stream_stats` for the codec WebRTC names, as
+/// `video/H264`; 0 for one the core does not know.
+uint32_t pw_video_codec(const char *webrtc_name);
 /// The statistics overlay's pills for `stats`, as a JSON array of strings.
 /// Free with `pw_free_string`.
 char *pw_stats_pills(const pw_stream_stats *stats);
+/// Packets lost of those sent over an interval, from how many were lost and
+/// received in it; counts that went back show no loss.
+float pw_loss_percent(double lost, double received);
+/// The compact statistics overlay's one line for `stats`. Free with
+/// `pw_free_string`.
+char *pw_stats_compact(const pw_stream_stats *stats);
 /// One log line: what changed from `before` to `now`, and the numbers now.
 /// Free with `pw_free_string`.
 char *pw_stats_log(const pw_stream_stats *now, const pw_stream_stats *before);

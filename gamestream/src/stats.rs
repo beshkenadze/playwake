@@ -10,15 +10,25 @@ use std::time::{Duration, Instant};
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct StreamStats {
+    /// The stream's picture size and the frame rate the host was asked for;
+    /// 0 when not known.
     pub width: u32,
     pub height: u32,
+    pub fps: u32,
+    /// `Codec::code`: 0 not known, 1 H.264, 2 HEVC, 3 AV1.
+    pub codec: u32,
+    /// 1 when the host sends HDR now.
+    pub hdr: u32,
     /// Frames a second that arrived whole, were decoded, were handed to the
     /// screen.
     pub received_fps: f32,
     pub decoded_fps: f32,
     pub shown_fps: f32,
     pub bitrate_mbps: f32,
-    /// Packets lost on the network over the last second, of those sent.
+    /// The bitrate the host was asked for; 0 when not known.
+    pub requested_mbps: f32,
+    /// Packets lost on the network over the last second, of those sent;
+    /// below zero when not known.
     pub loss_percent: f32,
     /// Variation in the packets' arrival, ms.
     pub jitter_ms: f32,
@@ -26,8 +36,15 @@ pub struct StreamStats {
     pub rtt_ms: f32,
     /// Host time from capture to send, ms.
     pub host_ms: f32,
-    /// Client time from arrival to the screen, ms.
-    pub client_ms: f32,
+    /// The client's time from arrival to the screen, in its parts, ms: the
+    /// video jitter buffer, the decoder, the hand-off to the renderer, the
+    /// renderer's submit to the screen's layer, and the wait for the screen.
+    /// `client_ms` adds them up.
+    pub jitter_buffer_ms: f32,
+    pub decode_ms: f32,
+    pub hold_ms: f32,
+    pub submit_ms: f32,
+    pub present_ms: f32,
     /// Sound waiting to play, ms.
     pub audio_buffer_ms: f32,
     /// 0 unknown, 1 Wi-Fi, 2 Ethernet, 3 cellular.
@@ -47,33 +64,117 @@ pub struct StreamStats {
     pub audio_skipped: u64,
 }
 
+/// Packets lost of those sent over an interval, from how many were lost and
+/// received in it. Counts that went back (a stream replaced) show no loss.
+pub fn loss_percent(lost: f64, received: f64) -> f32 {
+    if lost > 0.0 && received >= 0.0 { (lost / (lost + received) * 100.0) as f32 } else { 0.0 }
+}
+
+fn percent(value: f32) -> String {
+    if value < 0.0 { "—".to_owned() } else { format!("{value:.1}%") }
+}
+
+impl crate::Codec {
+    pub fn code(self) -> u32 {
+        match self { Self::H264 => 1, Self::Hevc => 2, Self::Av1 => 3 }
+    }
+
+    /// The codec WebRTC names, as `video/H264` or `H265`.
+    pub fn from_webrtc(name: &str) -> Option<Self> {
+        let name = name.rsplit('/').next().unwrap_or(name).to_ascii_uppercase();
+        match name.as_str() {
+            "H264" => Some(Self::H264),
+            "H265" | "HEVC" => Some(Self::Hevc),
+            "AV1" => Some(Self::Av1),
+            _ => None,
+        }
+    }
+}
+
+fn codec_name(code: u32) -> Option<&'static str> {
+    match code { 1 => Some("H.264"), 2 => Some("HEVC"), 3 => Some("AV1"), _ => None }
+}
+
+/// Mb/s with a decimal below 10, where it still tells something.
+fn mbps(value: f32) -> String {
+    if value < 10.0 { format!("{value:.1}") } else { format!("{value:.0}") }
+}
+
 fn ms(value: f32) -> String {
     if value < 0.0 { "—".to_owned() } else { format!("{value:.0} ms") }
 }
 
 impl StreamStats {
-    /// The overlay's pills, in order.
+    /// The client's time from arrival to the screen: the parts measured,
+    /// added up; below zero when none was.
+    pub fn client_ms(&self) -> f32 {
+        let parts = [self.jitter_buffer_ms, self.decode_ms, self.hold_ms, self.submit_ms, self.present_ms];
+        let known: Vec<f32> = parts.into_iter().filter(|part| *part >= 0.0).collect();
+        if known.is_empty() { -1.0 } else { known.iter().sum() }
+    }
+
+    /// What the stream is: codec, HDR, picture and frame rate, as
+    /// `HEVC HDR · 2552×1178@120`; the parts not known are left out.
+    pub fn video(&self) -> String {
+        let mut kind = codec_name(self.codec).unwrap_or_default().to_owned();
+        if self.hdr != 0 { kind = format!("{kind} HDR").trim_start().to_owned(); }
+        let mut picture = if self.width > 0 && self.height > 0 { format!("{}×{}", self.width, self.height) }
+            else { String::new() };
+        if self.fps > 0 && !picture.is_empty() { picture += &format!("@{}", self.fps); }
+        [kind, picture].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+    }
+
+    /// The bitrate that comes, and the one asked for when known:
+    /// `29/45 Mb/s`.
+    pub fn bitrate(&self) -> String {
+        if self.requested_mbps > 0.0 { format!("{}/{} Mb/s", mbps(self.bitrate_mbps), mbps(self.requested_mbps)) }
+            else { format!("{} Mb/s", mbps(self.bitrate_mbps)) }
+    }
+
+    /// `video` and then `rest`, without a separator when the video is not known.
+    fn after_video(&self, rest: String) -> String {
+        let video = self.video();
+        if video.is_empty() { rest } else { format!("{video} · {rest}") }
+    }
+
+    /// `RTT 3 ms`, or nothing where the round trip is not known: a SteamOS
+    /// Xbox stream's WebRTC reports none, and a dash there would never go.
+    fn rtt(&self) -> Option<String> {
+        (self.rtt_ms >= 0.0).then(|| format!("RTT {}", ms(self.rtt_ms)))
+    }
+
+    /// The overlay's pills, in order; the network pill goes when neither the
+    /// network nor the round trip is known.
     pub fn pills(&self) -> Vec<String> {
-        let network = match self.network { 1 => "Wi-Fi · ", 2 => "Ethernet · ", 3 => "Cellular · ", _ => "" };
-        vec![
-            format!("{}p · {:.0} fps", self.height, self.shown_fps),
-            format!("{network}RTT {}", ms(self.rtt_ms)),
-            format!("{:.1} Mb/s · loss {:.1}%", self.bitrate_mbps, self.loss_percent),
-            format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms)),
-            format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed),
-        ]
+        let network = match self.network { 1 => Some("Wi-Fi"), 2 => Some("Ethernet"), 3 => Some("Cellular"), _ => None };
+        let link = [network.map(str::to_owned), self.rtt()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        [
+            Some(self.after_video(format!("{:.0} fps", self.shown_fps))),
+            (!link.is_empty()).then_some(link),
+            Some(format!("{} · loss {}", self.bitrate(), percent(self.loss_percent))),
+            Some(format!("Jitter {} · host {} · client {}", ms(self.jitter_ms), ms(self.host_ms), ms(self.client_ms()))),
+            Some(format!("Sound {} · {} gaps", ms(self.audio_buffer_ms), self.audio_concealed)),
+        ].into_iter().flatten().collect()
+    }
+
+    /// The compact overlay: one line with what matters most, for every
+    /// platform alike.
+    pub fn compact(&self) -> String {
+        let parts = [Some(format!("{:.0} fps", self.shown_fps)), self.rtt(),
+            Some(format!("loss {}", percent(self.loss_percent))), Some(self.bitrate())];
+        self.after_video(parts.into_iter().flatten().collect::<Vec<_>>().join(" · "))
     }
 
     /// One log line: what changed since `before`, and the numbers now.
     pub fn log_line(&self, before: &Self) -> String {
         let more = |now: u64, then: u64| now.saturating_sub(then);
         format!(
-            "{}x{} rx {:.1} dec {:.1} shown {:.1} fps {:.1} Mb/s | net +{} pkts lost +{} ({:.1}%) fixed +{} frames lost +{} \
+            "{} rx {:.1} dec {:.1} shown {:.1} fps {} | net +{} pkts lost +{} ({:.1}%) fixed +{} frames lost +{} \
              jitter {:.1} ms rtt {} host {} client {} | sound {} late +{} concealed +{} skipped +{}",
-            self.width, self.height, self.received_fps, self.decoded_fps, self.shown_fps, self.bitrate_mbps,
+            self.video(), self.received_fps, self.decoded_fps, self.shown_fps, self.bitrate(),
             more(self.packets, before.packets), more(self.packets_lost, before.packets_lost), self.loss_percent,
             more(self.packets_recovered, before.packets_recovered), more(self.frames_lost, before.frames_lost),
-            self.jitter_ms, ms(self.rtt_ms), ms(self.host_ms), ms(self.client_ms), ms(self.audio_buffer_ms),
+            self.jitter_ms, ms(self.rtt_ms), ms(self.host_ms), ms(self.client_ms()), ms(self.audio_buffer_ms),
             more(self.audio_late, before.audio_late), more(self.audio_concealed, before.audio_concealed),
             more(self.audio_skipped, before.audio_skipped))
     }
@@ -180,6 +281,12 @@ const SECOND: Duration = Duration::from_secs(1);
 pub(crate) struct Tally {
     width: u32,
     height: u32,
+    fps: u32,
+    codec: u32,
+    requested_mbps: f32,
+    hdr_asked: bool,
+    /// Whether the host said it sends HDR; HDR is shown once it says so.
+    hdr_sent: bool,
     video: Losses,
     audio: Losses,
     jitter: Jitter,
@@ -199,8 +306,14 @@ const RTP_HEADER: usize = 12;
 const OPUS_DATA: u8 = 97;
 
 impl Tally {
-    pub(crate) fn new(width: u32, height: u32) -> Self {
-        Self { width, height, ..Self::default() }
+    pub(crate) fn new(config: &crate::Config) -> Self {
+        Self { width: config.width, height: config.height, fps: config.fps, codec: config.codec.code(),
+            requested_mbps: config.bitrate_kbps as f32 / 1000.0, hdr_asked: config.hdr, ..Self::default() }
+    }
+
+    /// The host said whether it sends HDR now.
+    pub(crate) fn hdr_sent(&mut self, hdr: bool) {
+        self.hdr_sent = hdr;
     }
 
     /// One video datagram as it arrived.
@@ -243,15 +356,24 @@ impl Tally {
         StreamStats {
             width: self.width,
             height: self.height,
+            fps: self.fps,
+            codec: self.codec,
+            hdr: u32::from(self.hdr_asked && self.hdr_sent),
             received_fps,
             decoded_fps,
             shown_fps,
             bitrate_mbps: bytes * 8.0 / 1e6,
-            loss_percent: if lost_rate > 0.0 { lost_rate / (received_rate + lost_rate) * 100.0 } else { 0.0 },
+            requested_mbps: self.requested_mbps,
+            loss_percent: loss_percent(lost_rate as f64, received_rate as f64),
             jitter_ms: self.jitter.ms(),
             rtt_ms: round_trip.map_or(-1.0, |round_trip| round_trip.as_secs_f32() * 1000.0),
             host_ms: self.host_ms.unwrap_or(-1.0),
-            client_ms: -1.0,
+            // The player measures the client's parts.
+            jitter_buffer_ms: -1.0,
+            decode_ms: -1.0,
+            hold_ms: -1.0,
+            submit_ms: -1.0,
+            present_ms: -1.0,
             audio_buffer_ms: audio.depth as f32 * 5.0,
             network: 0,
             packets: received,
@@ -341,7 +463,9 @@ mod tests {
     #[test]
     fn a_pc_stream_counts_its_own_numbers() {
         let start = Instant::now();
-        let mut tally = Tally::new(1920, 1080);
+        let config = crate::Config { width: 1920, height: 1080, fps: 120, bitrate_kbps: 45_000, codec: crate::Codec::Hevc,
+            hdr: true, full_range: false };
+        let mut tally = Tally::new(&config);
         let audio = crate::AudioStats { packets: 200, recovered: 2, lost: 1, late: 3, stretched: 4, skipped: 5, depth: 4 };
         assert_eq!(tally.snapshot(start, 0, 0, audio, None).rtt_ms, -1.0);
         // One second: 60 frames of 10 packets of 1250 bytes; packets 7 and 8
@@ -360,11 +484,11 @@ mod tests {
         }
         let stats = tally.snapshot(start + SECOND, 58, 57, audio, Some(Duration::from_millis(4)));
         assert_eq!(stats, StreamStats {
-            width: 1920, height: 1080,
+            width: 1920, height: 1080, fps: 120, codec: 2, hdr: 0,
             received_fps: 60.0, decoded_fps: 58.0, shown_fps: 57.0,
-            bitrate_mbps: 598.0 * 1250.0 * 8.0 / 1e6,
+            bitrate_mbps: 598.0 * 1250.0 * 8.0 / 1e6, requested_mbps: 45.0,
             loss_percent: 3.0 / 800.0 * 100.0,
-            jitter_ms: 0.0, rtt_ms: 4.0, host_ms: 4.0, client_ms: -1.0,
+            jitter_ms: 0.0, rtt_ms: 4.0, host_ms: 4.0, jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0,
             audio_buffer_ms: 20.0, network: 0,
             packets: 598 + 199, packets_lost: 3, packets_recovered: 3 + 2, frames_lost: 1,
             audio_late: 3, audio_concealed: 5, audio_skipped: 5,
@@ -372,25 +496,104 @@ mod tests {
     }
 
     #[test]
+    fn hdr_is_what_the_host_sends() {
+        let config = |hdr| crate::Config { width: 2552, height: 1178, fps: 120, bitrate_kbps: 45_000,
+            codec: crate::Codec::Hevc, hdr, full_range: false };
+        let hdr = |tally: &mut Tally| tally.snapshot(Instant::now(), 0, 0, crate::AudioStats::default(), None).hdr;
+        // Asked for: HDR once the host says it sends HDR.
+        let mut tally = Tally::new(&config(true));
+        assert_eq!(hdr(&mut tally), 0);
+        tally.hdr_sent(true);
+        assert_eq!(hdr(&mut tally), 1);
+        tally.hdr_sent(false);
+        assert_eq!(hdr(&mut tally), 0);
+        tally.hdr_sent(true);
+        assert_eq!(hdr(&mut tally), 1);
+        // Not asked for: the stream is SDR whatever the host's display shows.
+        let mut tally = Tally::new(&config(false));
+        tally.hdr_sent(true);
+        assert_eq!(hdr(&mut tally), 0);
+    }
+
+    #[test]
+    fn the_video_line_says_what_the_stream_is_and_leaves_out_what_is_not_known() {
+        let pc = StreamStats { width: 2552, height: 1178, fps: 120, codec: 2, hdr: 1, bitrate_mbps: 29.4,
+            requested_mbps: 45.0, ..StreamStats::default() };
+        assert_eq!(pc.video(), "HEVC HDR · 2552×1178@120");
+        assert_eq!(pc.bitrate(), "29/45 Mb/s");
+        // Without a frame rate or a bitrate asked for.
+        let xbox = StreamStats { width: 1280, height: 720, codec: 1, bitrate_mbps: 9.46, ..StreamStats::default() };
+        assert_eq!(xbox.video(), "H.264 · 1280×720");
+        assert_eq!(xbox.bitrate(), "9.5 Mb/s");
+        assert_eq!(StreamStats { hdr: 1, ..StreamStats::default() }.video(), "HDR");
+        assert_eq!(StreamStats::default().video(), "");
+        assert_eq!(StreamStats { width: 1280, fps: 60, ..StreamStats::default() }.video(), "");
+    }
+
+    #[test]
+    fn webrtc_names_its_codecs_as_the_core_does() {
+        assert_eq!(crate::Codec::from_webrtc("video/H264"), Some(crate::Codec::H264));
+        assert_eq!(crate::Codec::from_webrtc("H265"), Some(crate::Codec::Hevc));
+        assert_eq!(crate::Codec::from_webrtc("video/AV1"), Some(crate::Codec::Av1));
+        assert_eq!(crate::Codec::from_webrtc("video/VP8"), None);
+        assert_eq!([crate::Codec::H264, crate::Codec::Hevc, crate::Codec::Av1].map(crate::Codec::code), [1, 2, 3]);
+    }
+
+    #[test]
     fn the_overlay_shows_every_field_and_a_dash_for_what_is_not_known() {
         let stats = StreamStats {
-            height: 1080, shown_fps: 59.7, network: 1, rtt_ms: 3.2, bitrate_mbps: 18.46, loss_percent: 0.25,
-            jitter_ms: 1.6, host_ms: -1.0, client_ms: 12.0, audio_buffer_ms: 20.0, audio_concealed: 3,
+            width: 1920, height: 1080, fps: 60, codec: 2, hdr: 1, shown_fps: 59.7, network: 1, rtt_ms: 3.2,
+            bitrate_mbps: 18.46, requested_mbps: 30.0, loss_percent: 0.25,
+            jitter_ms: 1.6, host_ms: -1.0, jitter_buffer_ms: -1.0, decode_ms: 4.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: 8.0,
+            audio_buffer_ms: 20.0, audio_concealed: 3,
             ..StreamStats::default()
         };
         assert_eq!(stats.pills(), [
-            "1080p · 60 fps", "Wi-Fi · RTT 3 ms", "18.5 Mb/s · loss 0.2%", "Jitter 2 ms · host — · client 12 ms",
+            "HEVC HDR · 1920×1080@60 · 60 fps", "Wi-Fi · RTT 3 ms", "18/30 Mb/s · loss 0.2%",
+            "Jitter 2 ms · host — · client 12 ms",
             "Sound 20 ms · 3 gaps",
         ]);
     }
 
     #[test]
+    fn the_client_time_adds_up_the_parts_that_were_measured() {
+        let unknown = StreamStats { jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0, ..StreamStats::default() };
+        assert_eq!(unknown.client_ms(), -1.0);
+        let all = StreamStats { jitter_buffer_ms: 1.0, decode_ms: 3.5, hold_ms: 0.25, submit_ms: 1.25, present_ms: 8.0,
+            ..unknown };
+        assert_eq!(all.client_ms(), 14.0);
+        assert_eq!(StreamStats { decode_ms: 4.0, present_ms: 2.0, ..unknown }.client_ms(), 6.0);
+    }
+
+    #[test]
+    fn the_compact_overlay_is_one_line_with_the_main_numbers() {
+        let stats = StreamStats { width: 2552, height: 1178, fps: 120, codec: 2, hdr: 1, shown_fps: 59.6, rtt_ms: 3.2,
+            loss_percent: 0.25, bitrate_mbps: 29.4, requested_mbps: 45.0, ..StreamStats::default() };
+        assert_eq!(stats.compact(), "HEVC HDR · 2552×1178@120 · 60 fps · RTT 3 ms · loss 0.2% · 29/45 Mb/s");
+        let unknown = StreamStats { rtt_ms: -1.0, loss_percent: -1.0, ..StreamStats::default() };
+        // A round trip not known is left out, not shown as a dash.
+        assert_eq!(unknown.compact(), "0 fps · loss — · 0.0 Mb/s");
+        assert_eq!(unknown.pills()[1], "0.0 Mb/s · loss —");
+        let wifi = StreamStats { network: 1, ..unknown };
+        assert_eq!(wifi.pills()[1], "Wi-Fi");
+    }
+
+    #[test]
+    fn loss_is_the_share_of_packets_sent_that_were_lost() {
+        assert_eq!(loss_percent(1.0, 99.0), 1.0);
+        assert_eq!(loss_percent(0.0, 100.0), 0.0);
+        // A replaced stream makes the received count go back.
+        assert_eq!(loss_percent(10.0, -10.0), 0.0);
+    }
+
+    #[test]
     fn the_log_line_says_what_changed() {
         let before = StreamStats { packets: 100, packets_lost: 1, audio_concealed: 2, ..StreamStats::default() };
-        let now = StreamStats { width: 1920, height: 1080, packets: 1300, packets_lost: 4, audio_concealed: 5,
-            rtt_ms: 4.0, host_ms: -1.0, client_ms: -1.0, audio_buffer_ms: 20.0, ..StreamStats::default() };
+        let now = StreamStats { width: 1920, height: 1080, codec: 1, packets: 1300, packets_lost: 4, audio_concealed: 5,
+            rtt_ms: 4.0, host_ms: -1.0, jitter_buffer_ms: -1.0, decode_ms: -1.0, hold_ms: -1.0, submit_ms: -1.0, present_ms: -1.0,
+            audio_buffer_ms: 20.0, ..StreamStats::default() };
         let line = now.log_line(&before);
-        assert!(line.starts_with("1920x1080 "), "{line}");
+        assert!(line.starts_with("H.264 · 1920×1080 rx "), "{line}");
         assert!(line.contains("net +1200 pkts lost +3 "), "{line}");
         assert!(line.contains("rtt 4 ms host — client —"), "{line}");
         assert!(line.contains("sound 20 ms late +0 concealed +3 skipped +0"), "{line}");

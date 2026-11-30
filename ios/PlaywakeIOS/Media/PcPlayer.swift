@@ -13,7 +13,7 @@ final class PcPlayer {
     var onMenu: ((UInt32) -> Void)?
 
     /// The core's session of this stream; 0 until it starts.
-    private(set) var session: UInt64 = 0
+    var session: UInt64 = 0
     private var format: CMVideoFormatDescription?
     private var decoder: VTDecompressionSession?
     private var decoded = false
@@ -22,10 +22,18 @@ final class PcPlayer {
     private var decodedFrames: UInt64 = 0
     /// Frames the renderer had shown when this stream started.
     private var shownBefore: UInt64 = 0
+    /// Decode times, submit to image, since the last `stats()`.
+    private var decodeSum = 0.0
+    private var decodeCount = 0
+    /// Decode-finish times, so the renderer measures the hand-off as for an Xbox stream.
+    private let clock = DecodeClock()
+    private var nextStamp: Int32 = 0
     private let sound = OpusPlayer()
     private let route = pw_route_new()
     private let inputQueue = DispatchQueue(label: "io.playwake.pc.input", qos: .userInteractive)
     private var inputTimer: DispatchSourceTimer?
+    private let rangeLock = NSLock()
+    private var range = HostRange.unknown
 
     init(renderer: LowLatencyVideoRenderer) {
         self.renderer = renderer
@@ -37,15 +45,14 @@ final class PcPlayer {
 
     /// False when the core refused the stream. `endOther`: the app the user
     /// agreed to end on the PC, or 0.
-    func start(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-               endOther: UInt32) -> Bool {
+    func start(game id: String, options: pw_pc_options, endOther: UInt32) -> Bool {
         Self.playing = self
         shownBefore = renderer.snapshotShown()
+        renderer.setDecodeClock(clock)
         sound.start()
         Gamepad.shared.start()
         startInput()
-        session = PlaywakeCore.shared.streamPc(game: id, width: width, height: height, fps: fps, bitrateKbps: bitrateKbps,
-                                     endOther: endOther,
+        session = PlaywakeCore.shared.streamPc(game: id, options: options, endOther: endOther,
                                      video: { data, length, sets, lengths, count, hevc, _ in
                                          guard let data else { return }
                                          PcPlayer.playing?.decode(data, length, sets: sets, lengths: lengths,
@@ -63,6 +70,7 @@ final class PcPlayer {
             inputTimer = nil
         }
         sound.stop()
+        renderer.setDecodeClock(nil)
         if let decoder {
             VTDecompressionSessionWaitForAsynchronousFrames(decoder)
             VTDecompressionSessionInvalidate(decoder)
@@ -70,6 +78,20 @@ final class PcPlayer {
         decoder = nil
         format = nil
         if Self.playing === self { Self.playing = nil }
+    }
+
+    /// What the host's last `pcHdr` said; frames sent to the decoder from then on are tagged with it.
+    var hostRange: HostRange {
+        get { rangeLock.lock(); defer { rangeLock.unlock() }; return range }
+        set { rangeLock.lock(); range = newValue; rangeLock.unlock() }
+    }
+
+    /// Takes the playing stream's `pcHdr` on the stream's thread, where it
+    /// comes between the frames it applies to; other events are left alone.
+    static func hostSaid(_ event: CoreEvent) {
+        guard case .pcHdr(let session, let hdr, let mastering, let light) = event,
+              let player = playing, player.session == session else { return }
+        player.hostRange = hdr ? .hdr(mastering: mastering, light: light) : .sdr
     }
 
     func openMenu() {
@@ -92,7 +114,7 @@ final class PcPlayer {
     /// The player the core's C callbacks reach: one PC stream at a time.
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current: PcPlayer?
-    private static var playing: PcPlayer? {
+    static var playing: PcPlayer? {
         get { lock.lock(); defer { lock.unlock() }; return current }
         set { lock.lock(); current = newValue; lock.unlock() }
     }
@@ -118,12 +140,23 @@ final class PcPlayer {
                                         sampleCount: 1, sampleTimingEntryCount: 0, sampleTimingArray: nil,
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size,
                                         sampleBufferOut: &sample) == noErr, let sample else { return }
+        // The host's picture as this frame left it, also if the decode finishes after a change.
+        let range = hostRange
+        let stamp = nextStamp
+        nextStamp &+= 1
+        let submitted = CACurrentMediaTime()
         // Asynchronous, so a slow decode does not hold up the sound behind it.
         VTDecompressionSessionDecodeFrame(decoder, sampleBuffer: sample, flags: [._EnableAsynchronousDecompression],
                                           infoFlagsOut: nil) {
             [weak self] status, _, image, _, _ in
-            guard status == noErr, let image else { return }
-            self?.show(image)
+            guard status == noErr, let image, let self else { return }
+            let finished = CACurrentMediaTime()
+            self.counter.lock()
+            self.decodeSum += finished - submitted
+            self.decodeCount += 1
+            self.counter.unlock()
+            self.clock.finished(stamp)
+            self.show(image, range, stamp: stamp)
         }
     }
 
@@ -157,7 +190,7 @@ final class PcPlayer {
         decoder = nil
         format = nil
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: Self.pixelFormat(for: described),
             kCVPixelBufferMetalCompatibilityKey: true,
             kCVPixelBufferIOSurfacePropertiesKey: [CFString: Any](),
         ]
@@ -174,7 +207,8 @@ final class PcPlayer {
         format = described
         decoder = made
         let size = CMVideoFormatDescriptionGetDimensions(described)
-        LabLog.write("pc: decoding \(hevc ? "HEVC" : "H.264") \(size.width)x\(size.height)")
+        LabLog.write("pc: decoding \(hevc ? "HEVC" : "H.264") \(size.width)x\(size.height)"
+                     + (Self.pixelFormat(for: described) == Self.tenBit ? " 10-bit" : ""))
         DispatchQueue.main.async { [renderer] in
             renderer.setSize(CGSize(width: Int(size.width), height: Int(size.height)))
         }
@@ -187,21 +221,89 @@ final class PcPlayer {
     func stats() -> pw_stream_stats? {
         counter.lock()
         let decoded = decodedFrames
+        let decodeMs = decodeCount > 0 ? decodeSum / Double(decodeCount) * 1000 : nil
+        (decodeSum, decodeCount) = (0, 0)
         counter.unlock()
         var stats = pw_stream_stats()
-        return pw_pc_stats(decoded, renderer.snapshotShown() - shownBefore, &stats) ? stats : nil
+        guard pw_pc_stats(decoded, renderer.snapshotShown() - shownBefore, &stats) else { return nil }
+        return Self.withClientTimes(stats, decodeMs: decodeMs, holdMs: renderer.snapshotHold(),
+                                    submitMs: renderer.snapshotSubmit(), presentMs: renderer.snapshotPresent())
     }
 
-    private func show(_ image: CVPixelBuffer) {
+    /// The client's parts of a PC stream, as an Xbox stream has them: the
+    /// core adds them up. A PC's frames go to the decoder as they arrive, with
+    /// no jitter buffer.
+    static func withClientTimes(_ stats: pw_stream_stats, decodeMs: Double?, holdMs: Double, submitMs: Double,
+                                presentMs: Double) -> pw_stream_stats {
+        var stats = stats
+        // No frame decoded since the last call: nothing to measure.
+        guard let decodeMs else {
+            (stats.jitter_buffer_ms, stats.decode_ms, stats.hold_ms, stats.submit_ms, stats.present_ms) = (-1, -1, -1, -1, -1)
+            return stats
+        }
+        stats.jitter_buffer_ms = 0
+        stats.decode_ms = Float(decodeMs)
+        stats.hold_ms = Float(holdMs)
+        stats.submit_ms = Float(submitMs)
+        stats.present_ms = Float(presentMs)
+        return stats
+    }
+
+    private func show(_ image: CVPixelBuffer, _ range: HostRange, stamp: Int32) {
+        Self.tag(image, range)
         counter.lock()
         decodedFrames += 1
         counter.unlock()
         let frame = RTCVideoFrame(buffer: RTCCVPixelBuffer(pixelBuffer: image), rotation: ._0,
                                   timeStampNs: Int64(CACurrentMediaTime() * 1_000_000_000))
+        frame.timeStamp = stamp
         renderer.renderFrame(frame)
         if !decoded {
             decoded = true
             DispatchQueue.main.async { [weak self] in self?.onFirstFrame?() }
+        }
+    }
+
+    // MARK: - Colour
+
+    static let tenBit = kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
+
+    /// 10-bit buffers for a 10-bit stream (HEVC Main10), 8-bit otherwise.
+    static func pixelFormat(for format: CMFormatDescription) -> OSType {
+        let bits = CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_BitsPerComponent)
+        return (bits as? NSNumber)?.intValue ?? 8 > 8 ? tenBit : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+    }
+
+    /// The host's picture: not said yet, SDR, or HDR with its display's metadata.
+    enum HostRange: Equatable {
+        case unknown
+        case sdr
+        case hdr(mastering: Data?, light: Data?)
+    }
+
+    /// Tags a 10-bit frame with the colours the host sends: PQ and BT.2020
+    /// with the host's metadata for HDR, BT.709 for SDR. A host in SDR still
+    /// sends 10-bit to a client that asked for HDR. 8-bit frames and frames
+    /// before the host said keep the stream's own tags.
+    static func tag(_ image: CVPixelBuffer, _ range: HostRange) {
+        guard CVPixelBufferGetPixelFormatType(image) == tenBit, range != .unknown else { return }
+        let set = { (key: CFString, value: CFTypeRef?) in
+            if let value { CVBufferSetAttachment(image, key, value, .shouldPropagate) }
+            else { CVBufferRemoveAttachment(image, key) }
+        }
+        switch range {
+        case .hdr(let mastering, let light):
+            set(kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_2020)
+            set(kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ)
+            set(kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_2020)
+            set(kCVImageBufferMasteringDisplayColorVolumeKey, mastering as CFData?)
+            set(kCVImageBufferContentLightLevelInfoKey, light as CFData?)
+        case .sdr, .unknown:
+            set(kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2)
+            set(kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_ITU_R_709_2)
+            set(kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2)
+            set(kCVImageBufferMasteringDisplayColorVolumeKey, nil)
+            set(kCVImageBufferContentLightLevelInfoKey, nil)
         }
     }
 

@@ -18,14 +18,28 @@ struct XboxCoreTests {
 
 extension XboxCoreTests {
     @Test func readyCarriesTheCoresIceServers() {
-        let event = PlaywakeCore.event(#"{"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000}"#)
-        guard case .ready(let stun, let heartbeatMs, let session) = event else {
+        let event = PlaywakeCore.event(
+            #"{"event":"ready","session":7,"iceServers":["stun:stun.example.org:3478"],"heartbeatMs":20000,"bitrateKbps":25000}"#)
+        guard case .ready(let stun, let heartbeatMs, let session, let bitrateKbps) = event else {
             Issue.record("not a ready event")
             return
         }
         #expect(stun == ["stun:stun.example.org:3478"])
         #expect(heartbeatMs == 20000)
         #expect(session == 7)
+        #expect(bitrateKbps == 25000)
+    }
+}
+
+extension XboxCoreTests {
+    @Test func audioVideoSyncIsTheCoresPreference() {
+        let core = PlaywakeCore.shared
+        let saved = core.audioVideoSync
+        defer { core.audioVideoSync = saved }
+        core.audioVideoSync = true
+        #expect(core.audioVideoSync)
+        core.audioVideoSync = false
+        #expect(!core.audioVideoSync)
     }
 }
 

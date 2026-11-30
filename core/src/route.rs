@@ -1,12 +1,14 @@
 //! The stream's input routing state machine. Events are returned, not emitted, so
 //! the machine is unit-testable with an injected clock.
 
-pub const VIEW_MENU: u16 = 8 | 4;
-pub const GUIDE: u16 = 2;
-const BUMPERS: u16 = 4096 | 8192;
+use crate::input::Button;
+
+pub const VIEW_MENU: u16 = Button::View.bit() | Button::Menu.bit();
+pub const GUIDE: u16 = Button::Guide.bit();
+const BUMPERS: u16 = Button::LeftBumper.bit() | Button::RightBumper.bit();
 /// Moonlight's gamepad chords: exactly these buttons held, in any order.
 pub const QUIT_CHORD: u16 = VIEW_MENU | BUMPERS;
-pub const STATS_CHORD: u16 = 8 | BUMPERS | 64;
+pub const STATS_CHORD: u16 = Button::View.bit() | BUMPERS | Button::X.bit();
 /// Both chord buttons must arrive inside this window to count as a tap.
 pub const CHORD_WINDOW_MS: f64 = 90.0;
 /// A replayed tap stays pressed this long, one input tick, however fast the

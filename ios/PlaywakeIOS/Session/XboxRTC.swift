@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import QuartzCore
 import WebRTC
 
@@ -314,15 +315,16 @@ final class XboxRTC: NSObject {
             if ProcessInfo.processInfo.arguments.contains("-latencyTrials") {
                 self.trials?.run(height: Int(self.options.height))
             }
-            let requested = UserDefaults.standard.integer(forKey: "inputMs")
-            self.inputIntervalMs = (1...16).contains(requested) ? requested : 8
+            // `-inputMs <n>` is a lab run's.
+            let requested = UInt32(clamping: UserDefaults.standard.integer(forKey: "inputMs"))
+            self.inputIntervalMs = Int(pw_input_interval_ms(requested))
             self.inputLogAt = CFAbsoluteTimeGetCurrent()
             let timer = DispatchSource.makeTimerSource(queue: self.inputQueue)
             timer.schedule(deadline: .now(), repeating: .milliseconds(self.inputIntervalMs),
                            leeway: .milliseconds(0))
             timer.setEventHandler { [weak self] in
                 // A tick already queued when sendNow() sent must not repeat it.
-                guard let self, CACurrentMediaTime() - self.lastSendAt >= 0.001 else { return }
+                guard let self, CACurrentMediaTime() - self.lastSendAt >= pw_input_min_gap_ms() / 1000 else { return }
                 self.tick()
             }
             timer.resume()
@@ -368,14 +370,14 @@ final class XboxRTC: NSObject {
     }
 
     /// Sends the pad state now instead of at the next tick, then restarts the
-    /// tick from this packet. Sends stay at least 1 ms apart.
+    /// tick from this packet. Sends stay the core's least gap apart.
     func sendNow() {
         inputQueue.async { [weak self] in
             guard let self, let timer = self.inputTimer else { return }
             let interval = DispatchTimeInterval.milliseconds(self.inputIntervalMs)
-            let wait = 0.001 - (CACurrentMediaTime() - self.lastSendAt)
+            let wait = pw_input_min_gap_ms() / 1000 - (CACurrentMediaTime() - self.lastSendAt)
             if wait > 0 {
-                // Too close to the last packet: send when the 1 ms is over.
+                // Too close to the last packet: send when the core's gap is over.
                 timer.schedule(deadline: .now() + wait, repeating: interval, leeway: .milliseconds(0))
                 return
             }
@@ -465,6 +467,7 @@ final class XboxRTC: NSObject {
             guard let self else { return }
             var updated = self.stats
             updated.renderFps = self.renderer.snapshotFPS()
+            updated.requestedMbps = Double(self.options.bitrateKbps) / 1000
             updated.latencyMs = self.renderer.snapshotLatency()
             updated.submitMs = self.renderer.snapshotSubmit()
             updated.holdMs = self.renderer.snapshotHold()
@@ -495,6 +498,10 @@ final class XboxRTC: NSObject {
                 updated.framesDropped = Int(self.number(values["framesDropped"]))
                 updated.width = Int(self.number(values["frameWidth"]))
                 updated.height = Int(self.number(values["frameHeight"]))
+                if let codecId = values["codecId"] as? String,
+                   let codec = report.statistics[codecId]?.values["mimeType"] as? String {
+                    updated.codec = codec
+                }
             }
             // Packets of both streams, and how the sound's jitter buffer copes.
             var received = 0.0
@@ -534,6 +541,7 @@ final class XboxRTC: NSObject {
             if self.statsTicks % 5 == 0 {
                 self.logNetwork(report)
                 self.logAudio(report)
+                self.logSync(report, video: updated)
             }
             self.stats = updated
             DispatchQueue.main.async { [weak self] in self?.onStats?(updated) }
@@ -605,6 +613,42 @@ final class XboxRTC: NSObject {
         let minimum = perSample("audioMinimum", "jitterBufferMinimumDelay")
         let packets = delta("audioPackets", inbound["packetsReceived"]) / 5
         LabLog.write("audio \(Int(packets)) pkt/s rx:\(Int(number(inbound["totalSamplesReceived"]))) concealed:\(Int(number(inbound["concealedSamples"]))) level:\(level) jb:\(jitterBuffer)ms target:\(target)ms minimum:\(minimum)ms")
+    }
+
+    /// Audio-video sync over the last 5 s; positive leads mean the audio is
+    /// ahead of the picture.
+    /// - `measured`: the capture times (sender NTP, ms) audio and video play
+    ///   now. libwebrtc estimates the video's only while it syncs the two.
+    /// - `estimated`: the video's path (jitter buffer, decode, submit, vsync
+    ///   wait) less the audio's (jitter buffer, output latency), if both
+    ///   leave the console together.
+    /// - `extra`: jitter buffer target less minimum, what sync and other
+    ///   playout constraints add to each stream.
+    private func logSync(_ report: RTCStatisticsReport, video stats: LabStats) {
+        let all = report.statistics.values
+        func inbound(_ kind: String) -> [String: NSObject]? {
+            all.first { $0.type == "inbound-rtp" && $0.values["kind"] as? String == kind }?.values
+        }
+        guard let audio = inbound("audio"), let video = inbound("video") else { return }
+        let audioAt = number(audio["estimatedPlayoutTimestamp"])
+        let videoAt = number(video["estimatedPlayoutTimestamp"])
+        let measured = audioAt > 0 && videoAt > 0 ? String(format: "%.0f", audioAt - videoAt) : "n/a"
+        func perSample(_ kind: String, _ values: [String: NSObject], _ stat: String) -> Double {
+            let emitted = delta("\(kind)Sync\(stat)Emitted", values["jitterBufferEmittedCount"])
+            let value = delta("\(kind)Sync\(stat)", values[stat])
+            return emitted > 0 ? value / emitted * 1000 : 0
+        }
+        func extra(_ kind: String, _ values: [String: NSObject]) -> Double {
+            perSample(kind, values, "jitterBufferTargetDelay") - perSample(kind, values, "jitterBufferMinimumDelay")
+        }
+        let session = AVAudioSession.sharedInstance()
+        // The first call has no interval yet; the video figures cover the last second.
+        let audioBuffer = perSample("audio", audio, "jitterBufferDelay")
+        let audioPath = audioBuffer + (session.outputLatency + session.ioBufferDuration) * 1000
+        let videoPath = stats.jitterBufferMs + stats.decodeMs + stats.submitMs + stats.presentMs
+        let estimated = audioBuffer > 0 ? String(format: "%.0f", videoPath - audioPath) : "n/a"
+        LabLog.write(String(format: "av sync: audio leads video measured %@ ms estimated %@ ms (video %.0f, audio %.0f) | extra delay audio %.1f video %.1f ms",
+                            measured, estimated, videoPath, audioPath, extra("audio", audio), extra("video", video)))
     }
 
     private func number(_ value: NSObject?) -> Double {

@@ -37,6 +37,12 @@ pub(super) fn path() -> io::Result<PathBuf> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Application state directory unavailable"))
 }
 
+/// The directory of Playwake's state files, the session file's directory.
+pub fn state_dir() -> io::Result<PathBuf> {
+    path()?.parent().map(PathBuf::from)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "Application state directory unavailable"))
+}
+
 pub fn load(client_id: &str) -> io::Result<Option<Session>> {
     let path = path()?;
     let metadata = match fs::symlink_metadata(&path) {
@@ -63,7 +69,7 @@ pub fn save(client_id: &str, refresh_token: &str, catalog_key: &str) -> io::Resu
         catalog_key: Some(catalog_key.into()) })
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Language {
     #[default]
@@ -72,7 +78,7 @@ pub enum Language {
     Russian,
 }
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
     pub lsfg_enabled: bool,
@@ -81,10 +87,23 @@ pub struct Preferences {
     pub lanczos_upscale: bool,
     pub height: u32,
     pub bitrate_mbps: u32,
-    /// The bitrate asked from a PC, in Mbit/s. A PC is on the local network,
-    /// which carries far more than a cloud stream needs.
+    /// The bitrate asked from a PC, in Mbit/s, 0 for Auto (see
+    /// `pc::bitrate_kbps`). A PC is on the local network, which carries far
+    /// more than a cloud stream needs.
+    #[serde(rename = "pc_bitrate")]
     pub pc_bitrate_mbps: u32,
-    pub compact_stats: bool,
+    /// The PC bitrate as files from before Auto saved it: 20 for anyone who
+    /// never changed it. Read, never written.
+    #[serde(rename = "pc_bitrate_mbps", skip_serializing)]
+    old_pc_bitrate_mbps: Option<u32>,
+    /// The PC stream's frame rate, 0 for the screen's own (Auto).
+    pub pc_fps: u32,
+    /// What the statistics overlay shows when a stream starts.
+    pub stats: StatsMode,
+    /// The on/off switch files from before `stats` saved: on is Compact.
+    /// Read, never written.
+    #[serde(rename = "compact_stats", skip_serializing)]
+    old_compact_stats: Option<bool>,
     pub auto_connect: bool,
     pub xbox_palette: bool,
     pub language: Language,
@@ -97,7 +116,25 @@ pub struct Preferences {
     /// The height of a PC stream, 0 for the screen's own. A smaller stream is
     /// scaled up to the screen by SteamOS, with the filter chosen there.
     pub pc_stream_height: u32,
+    /// Whether Xbox audio waits for the video it belongs to. Off, the audio
+    /// plays as it arrives, as in Moonlight: no wait, lips may lead or lag.
+    pub audio_video_sync: bool,
+    /// When a client shows decoded frames, the same on every client.
+    pub frame_pacing: crate::pacing::FramePacing,
 }
+
+/// What the statistics overlay shows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StatsMode {
+    #[default]
+    Off,
+    Compact,
+    Detailed,
+}
+
+/// The PC frame rates the settings offer, 0 for the screen's own.
+pub const PC_FPS_CHOICES: [u32; 3] = [0, 60, 120];
 
 /// The stream heights besides the screen's that the settings offer for a PC.
 /// The PC's virtual display takes any of them.
@@ -115,20 +152,40 @@ pub fn next_pc_stream_height(current: u32, direction: isize, screen: u32) -> u32
     choices[(index as isize + direction).clamp(0, choices.len() as isize - 1) as usize].1
 }
 
-/// The jitter buffer lengths the settings offer, in milliseconds.
-pub const JITTER_CHOICES: [u32; 7] = [5, 10, 15, 20, 25, 30, 50];
+/// The jitter buffer lengths the settings offer, in milliseconds, 0 for none:
+/// how long an Xbox stream's media waits for late packets.
+pub const JITTER_CHOICES: [u32; 10] = [0, 5, 10, 15, 20, 25, 30, 50, 100, 150];
+/// Live on an iPhone XS and 15 Pro, 10 ms cost ~0.3 ms over none and cut
+/// render stalls by a third; 50 ms added ~33 ms and still froze up to ~0.5 s.
+pub const DEFAULT_JITTER_MS: u32 = 10;
+/// The Xbox stream height when none is saved.
+pub const DEFAULT_XBOX_HEIGHT: u32 = 1080;
 
 impl Default for Preferences {
     fn default() -> Self {
         Self { lsfg_enabled: false, lsfg_performance: true, lsfg_flow_percent: 100,
             lanczos_upscale: false,
-            height: 1080, bitrate_mbps: 20, pc_bitrate_mbps: 20, compact_stats: false,
+            height: DEFAULT_XBOX_HEIGHT, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, pc_fps: 0,
+            stats: StatsMode::Off, old_compact_stats: None,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
-            jitter_ms: 20, pc_hdr: true, pc_stream_height: 0 }
+            jitter_ms: DEFAULT_JITTER_MS, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
+            frame_pacing: crate::pacing::FramePacing::LowestLatency }
     }
 }
 
 impl Preferences {
+    /// The console's answer as the client applies it: with the audio in a
+    /// stream of its own unless audio waits for video.
+    pub fn xbox_answer(self, answer: &str) -> String {
+        if self.audio_video_sync { answer.to_string() } else { crate::sdp::separate_audio_stream(answer) }
+    }
+
+    /// The bitrate an Xbox stream asks for: a console's at most the setting,
+    /// a cloud stream's none, as the cloud picks its own.
+    pub fn xbox_bitrate_kbps(self, cloud: bool) -> Option<u32> {
+        (!cloud).then_some(self.bitrate_mbps * 1000)
+    }
+
     pub fn lsfg_flow_scale(self) -> &'static str {
         if self.lsfg_flow_percent == 75 { "0.75" } else { "1.0" }
     }
@@ -145,12 +202,19 @@ impl Preferences {
 }
 
 pub fn load_preferences() -> Preferences {
-    let mut prefs: Preferences = path().ok()
+    normalized(path().ok()
         .and_then(|path| fs::File::open(path.with_extension(PREFERENCES)).ok())
         .and_then(|file| serde_json::from_reader(file).ok())
-        .unwrap_or_default();
+        .unwrap_or_default())
+}
+
+/// Saved preferences brought within what the settings offer.
+fn normalized(mut prefs: Preferences) -> Preferences {
+    if let Some(old) = prefs.old_pc_bitrate_mbps.take() { prefs.pc_bitrate_mbps = if old == 20 { 0 } else { old }; }
+    if prefs.old_compact_stats.take() == Some(true) && prefs.stats == StatsMode::Off { prefs.stats = StatsMode::Compact; }
+    if !PC_FPS_CHOICES.contains(&prefs.pc_fps) { prefs.pc_fps = 0; }
     prefs.height = supported_stream_height(prefs.height);
-    prefs.bitrate_mbps = prefs.bitrate_mbps.clamp(5, 40);
+    prefs.bitrate_mbps = next_xbox_bitrate(prefs.bitrate_mbps, 0);
     prefs.pc_bitrate_mbps = next_pc_bitrate(prefs.pc_bitrate_mbps, 0);
     if !PC_STREAM_HEIGHTS.contains(&prefs.pc_stream_height) { prefs.pc_stream_height = 0; }
     prefs.volume = prefs.volume.min(100);
@@ -160,18 +224,45 @@ pub fn load_preferences() -> Preferences {
 
 /// The jitter buffer one step up (`direction` 1) or down (-1), stopping at the ends.
 pub fn next_jitter(current: u32, direction: isize) -> u32 {
-    let index = JITTER_CHOICES.iter().position(|choice| *choice == current).unwrap_or(3);
+    let index = JITTER_CHOICES.iter().position(|choice| *choice == current)
+        .unwrap_or_else(|| JITTER_CHOICES.iter().position(|choice| *choice == DEFAULT_JITTER_MS).unwrap_or(0));
     JITTER_CHOICES[(index as isize + direction).clamp(0, JITTER_CHOICES.len() as isize - 1) as usize]
 }
 
-/// The PC bitrate `steps` steps of 5 Mbit/s up or down, within 5 to 150.
+/// The Xbox bitrates the settings offer, in Mbit/s: from the lowest to the
+/// highest in steps.
+pub const XBOX_BITRATE_MIN: u32 = 5;
+pub const XBOX_BITRATE_MAX: u32 = 40;
+pub const XBOX_BITRATE_STEP: u32 = 5;
+
+/// The Xbox bitrate `steps` steps up or down, within what the settings offer.
+pub fn next_xbox_bitrate(current: u32, steps: isize) -> u32 {
+    (current as isize + XBOX_BITRATE_STEP as isize * steps)
+        .clamp(XBOX_BITRATE_MIN as isize, XBOX_BITRATE_MAX as isize) as u32
+}
+
+/// The PC bitrate `steps` steps of 5 Mbit/s up or down, within 5 to 150,
+/// with Auto (0) below 5.
 pub fn next_pc_bitrate(current: u32, steps: isize) -> u32 {
-    (current as isize + 5 * steps).clamp(5, 150) as u32
+    match (current as isize + 5 * steps).clamp(0, 150) as u32 {
+        0 => 0,
+        set => set.max(5),
+    }
 }
 
 /// The offered jitter buffer length closest to `saved`.
 pub fn nearest_jitter(saved: u32) -> u32 {
-    JITTER_CHOICES.into_iter().min_by_key(|choice| choice.abs_diff(saved)).unwrap_or(20)
+    JITTER_CHOICES.into_iter().min_by_key(|choice| choice.abs_diff(saved)).unwrap_or(DEFAULT_JITTER_MS)
+}
+
+/// The jitter buffer as the settings show it.
+pub fn jitter_label(ms: u32, russian: bool) -> String {
+    match (ms, russian) {
+        (0, true) => "Выкл".into(),
+        (0, false) => "Off".into(),
+        (ms, true) => format!("{ms} мс"),
+        (ms, false) => format!("{ms} ms"),
+    }
 }
 
 fn supported_stream_height(saved: u32) -> u32 {
@@ -179,8 +270,65 @@ fn supported_stream_height(saved: u32) -> u32 {
     match saved {
         720 | 800 | 900 => 720,
         1440 => 1440,
-        _ => 1080,
+        _ => DEFAULT_XBOX_HEIGHT,
     }
+}
+
+/// Settings a client kept outside the core before, each `None` when it was
+/// never set there; see [`adopt`].
+/// A field this does not know is refused, so a client never forgets a
+/// setting the core did not take.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OldSettings {
+    pub xbox_height: Option<u32>,
+    pub jitter_ms: Option<u32>,
+    pub stats: Option<StatsMode>,
+    pub pc_stream_height: Option<u32>,
+    pub pc_fps: Option<u32>,
+    pub pc_bitrate_mbps: Option<u32>,
+    pub pc_hdr_off: Option<bool>,
+}
+
+impl OldSettings {
+    /// `prefs` with each setting that was set, brought within what the
+    /// settings offer; the others stay.
+    pub fn applied(self, mut prefs: Preferences) -> Preferences {
+        if let Some(height) = self.xbox_height { prefs.height = height; }
+        if let Some(ms) = self.jitter_ms { prefs.jitter_ms = ms; }
+        if let Some(stats) = self.stats { prefs.stats = stats; }
+        if let Some(height) = self.pc_stream_height { prefs.pc_stream_height = height; }
+        if let Some(fps) = self.pc_fps { prefs.pc_fps = fps; }
+        if let Some(mbps) = self.pc_bitrate_mbps { prefs.pc_bitrate_mbps = mbps; }
+        if let Some(off) = self.pc_hdr_off { prefs.pc_hdr = !off; }
+        normalized(prefs)
+    }
+}
+
+/// `prefs` with the fields `patch` names set to its values, brought within
+/// what the settings offer; `None` when `patch` is no object or a value does
+/// not fit its field.
+pub fn patched(prefs: Preferences, patch: &serde_json::Value) -> Option<Preferences> {
+    let mut value = serde_json::to_value(prefs).ok()?;
+    let (Some(fields), Some(changes)) = (value.as_object_mut(), patch.as_object()) else { return None };
+    for (key, change) in changes {
+        fields.insert(key.clone(), change.clone());
+    }
+    serde_json::from_value(value).ok().map(normalized)
+}
+
+/// Saves the saved preferences with `patch` (see [`patched`]) applied.
+pub fn update(patch: &serde_json::Value) -> io::Result<Preferences> {
+    let prefs = patched(load_preferences(), patch)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "preferences patch"))?;
+    save_preferences(prefs)?;
+    Ok(prefs)
+}
+
+/// Saves the saved preferences with `old` taken in. The client forgets its
+/// own copies only once this succeeds, so a failed save loses nothing.
+pub fn adopt(old: OldSettings) -> io::Result<()> {
+    save_preferences(old.applied(load_preferences()))
 }
 
 pub fn save_preferences(prefs: Preferences) -> io::Result<()> {
@@ -383,6 +531,93 @@ mod tests {
         "playwake-session.pc.json", "playwake-session.cloud-catalog.json"];
 
     #[test]
+    fn old_settings_read_the_keys_the_ios_client_sends() {
+        // The JSON OldSettings.swift builds (OldSettingsTests): every field.
+        let ios = r#"{"xbox_height":1440,"jitter_ms":150,"stats":"detailed","pc_stream_height":720,"pc_fps":120,
+            "pc_bitrate_mbps":80,"pc_hdr_off":true}"#;
+        let old: OldSettings = serde_json::from_str(ios).unwrap();
+        assert_eq!(old, OldSettings { xbox_height: Some(1440), jitter_ms: Some(150), stats: Some(StatsMode::Detailed),
+            pc_stream_height: Some(720), pc_fps: Some(120), pc_bitrate_mbps: Some(80), pc_hdr_off: Some(true) });
+        assert!(serde_json::from_str::<OldSettings>(r#"{"xbox_heigth":1440}"#).is_err());
+    }
+
+    #[test]
+    fn a_patch_sets_the_fields_it_names_within_the_settings() {
+        let saved = Preferences { jitter_ms: 30, ..Preferences::default() };
+        let prefs = patched(saved, &serde_json::json!({"bitrate_mbps": 90, "stats": "compact"})).unwrap();
+        assert_eq!((prefs.bitrate_mbps, prefs.stats, prefs.jitter_ms), (40, StatsMode::Compact, 30));
+        assert!(patched(saved, &serde_json::json!({"stats": "loud"})).is_none());
+        assert!(patched(saved, &serde_json::json!([1])).is_none());
+    }
+
+    #[test]
+    fn old_settings_take_the_place_of_the_saved_ones_they_name() {
+        let saved = Preferences { frame_pacing: crate::pacing::FramePacing::Smoothest, jitter_ms: 30,
+            ..Preferences::default() };
+        let old = OldSettings { xbox_height: Some(1440), jitter_ms: Some(150), stats: Some(StatsMode::Detailed),
+            pc_stream_height: Some(720), pc_fps: Some(120), pc_bitrate_mbps: Some(80), pc_hdr_off: Some(true) };
+        let prefs = old.applied(saved);
+        assert_eq!((prefs.height, prefs.jitter_ms, prefs.stats), (1440, 150, StatsMode::Detailed));
+        assert_eq!((prefs.pc_stream_height, prefs.pc_fps, prefs.pc_bitrate_mbps, prefs.pc_hdr), (720, 120, 80, false));
+        // What the old settings do not name stays as saved.
+        assert_eq!(prefs.frame_pacing, crate::pacing::FramePacing::Smoothest);
+        assert_eq!(OldSettings::default().applied(saved), saved);
+        // Values the settings do not offer are brought within them.
+        let odd = OldSettings { xbox_height: Some(900), jitter_ms: Some(7), pc_fps: Some(90), ..OldSettings::default() };
+        let prefs = odd.applied(saved);
+        assert_eq!((prefs.height, prefs.jitter_ms, prefs.pc_fps), (720, 5, 0));
+    }
+
+    #[test]
+    fn the_old_compact_switch_reads_as_compact_statistics() {
+        let prefs = normalized(serde_json::from_str(r#"{"compact_stats":true}"#).unwrap());
+        assert_eq!(prefs.stats, StatsMode::Compact);
+        let prefs = normalized(serde_json::from_str(r#"{"compact_stats":false}"#).unwrap());
+        assert_eq!(prefs.stats, StatsMode::Off);
+        let saved = serde_json::to_value(prefs).unwrap();
+        assert!(saved.get("compact_stats").is_none() && saved["stats"] == "off");
+    }
+
+    #[test]
+    fn the_xbox_default_height_is_the_resolution_default() {
+        assert_eq!(crate::xbox::Resolution::default().dimensions().1, DEFAULT_XBOX_HEIGHT);
+    }
+
+    #[test]
+    fn the_xbox_bitrate_steps_within_what_the_settings_offer() {
+        assert_eq!(next_xbox_bitrate(20, 1), 25);
+        assert_eq!(next_xbox_bitrate(40, 1), 40);
+        assert_eq!(next_xbox_bitrate(5, -1), 5);
+        assert_eq!(next_xbox_bitrate(3, 0), 5);
+        assert_eq!(next_xbox_bitrate(90, 0), 40);
+    }
+
+    #[test]
+    fn a_cloud_stream_asks_for_no_bitrate() {
+        let prefs = Preferences { bitrate_mbps: 30, ..Preferences::default() };
+        assert_eq!(prefs.xbox_bitrate_kbps(false), Some(30_000));
+        assert_eq!(prefs.xbox_bitrate_kbps(true), None);
+    }
+
+    #[test]
+    fn audio_plays_on_its_own_unless_synchronized() {
+        let answer = "m=audio 9 UDP/TLS/RTP/SAVPF 111\r\na=msid:s a\r\nm=video 9 UDP/TLS/RTP/SAVPF 102\r\na=msid:s v";
+        let saved: Preferences = serde_json::from_str("{}").unwrap();
+        assert!(!saved.audio_video_sync);
+        assert!(saved.xbox_answer(answer).contains("a=msid:playwake-audio a"));
+        let synchronized = Preferences { audio_video_sync: true, ..saved };
+        assert_eq!(synchronized.xbox_answer(answer), answer);
+    }
+
+    #[test]
+    fn frame_pacing_defaults_to_the_lowest_latency() {
+        let saved: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::LowestLatency);
+        let saved: Preferences = serde_json::from_str(r#"{"frame_pacing":"smoothest"}"#).unwrap();
+        assert_eq!(saved.frame_pacing, crate::pacing::FramePacing::Smoothest);
+    }
+
+    #[test]
     fn migration_moves_the_state_files_privately_and_leaves_the_others() {
         let (_root, old, session) = state(&[&STATE[..], &["lab.log", "ui-snapshot.png", "notes.json"]].concat());
         fs::create_dir(old.join("covers")).unwrap();
@@ -547,23 +782,36 @@ mod tests {
     #[test]
     fn a_saved_jitter_buffer_snaps_to_an_offered_length() {
         assert_eq!(nearest_jitter(20), 20);
-        assert_eq!(nearest_jitter(0), 5);
+        assert_eq!(nearest_jitter(0), 0);
+        assert_eq!(nearest_jitter(2), 0);
         assert_eq!(nearest_jitter(42), 50);
-        assert_eq!(nearest_jitter(1000), 50);
-        // Preferences saved before the setting existed keep today's 20 ms.
+        assert_eq!(nearest_jitter(120), 100);
+        assert_eq!(nearest_jitter(1000), 150);
+        // Preferences saved before the setting existed get the default.
         let prefs: Preferences = serde_json::from_str(r#"{"bitrate_mbps":20}"#).unwrap();
-        assert_eq!(prefs.jitter_ms, 20);
+        assert_eq!(prefs.jitter_ms, DEFAULT_JITTER_MS);
+        assert_eq!(DEFAULT_JITTER_MS, 10);
+    }
+
+    #[test]
+    fn no_jitter_buffer_shows_as_off() {
+        assert_eq!(jitter_label(0, false), "Off");
+        assert_eq!(jitter_label(0, true), "Выкл");
+        assert_eq!(jitter_label(25, false), "25 ms");
+        assert_eq!(jitter_label(25, true), "25 мс");
     }
 
     #[test]
     fn the_jitter_setting_steps_through_the_offered_lengths_and_stops_at_the_ends() {
         assert_eq!(next_jitter(20, 1), 25);
         assert_eq!(next_jitter(30, 1), 50);
-        assert_eq!(next_jitter(50, 1), 50);
+        assert_eq!(next_jitter(50, 1), 100);
+        assert_eq!(next_jitter(150, 1), 150);
         assert_eq!(next_jitter(10, -1), 5);
-        assert_eq!(next_jitter(5, -1), 5);
+        assert_eq!(next_jitter(5, -1), 0);
+        assert_eq!(next_jitter(0, -1), 0);
         // A value that is not offered starts from the default.
-        assert_eq!(next_jitter(17, 1), 25);
+        assert_eq!(next_jitter(17, 1), 15);
     }
 
     #[test]
@@ -585,15 +833,31 @@ mod tests {
     }
 
     #[test]
-    fn the_pc_bitrate_steps_by_five_within_its_limits_and_starts_at_twenty() {
+    fn the_pc_bitrate_steps_by_five_from_auto_to_150() {
         assert_eq!(next_pc_bitrate(50, 1), 55);
         assert_eq!(next_pc_bitrate(150, 1), 150);
-        assert_eq!(next_pc_bitrate(5, -1), 5);
-        assert_eq!(next_pc_bitrate(0, 0), 5);
+        // Auto (0) is the step below 5.
+        assert_eq!(next_pc_bitrate(5, -1), 0);
+        assert_eq!(next_pc_bitrate(0, -1), 0);
+        assert_eq!(next_pc_bitrate(0, 1), 5);
+        assert_eq!(next_pc_bitrate(0, 0), 0);
+        assert_eq!(next_pc_bitrate(3, 0), 5);
         assert_eq!(next_pc_bitrate(4000, 0), 150);
+    }
+
+    #[test]
+    fn the_pc_bitrate_is_auto_unless_the_user_set_another() {
+        let load = |json: &str| normalized(serde_json::from_str(json).unwrap()).pc_bitrate_mbps;
         // Preferences saved before the setting existed, with a low cloud limit.
-        let prefs: Preferences = serde_json::from_str(r#"{"bitrate_mbps":10}"#).unwrap();
-        assert_eq!((prefs.bitrate_mbps, prefs.pc_bitrate_mbps), (10, 20));
+        assert_eq!(load(r#"{"bitrate_mbps":10}"#), 0);
+        // Files from before Auto saved 20 for anyone who never changed it.
+        assert_eq!(load(r#"{"pc_bitrate_mbps":20}"#), 0);
+        assert_eq!(load(r#"{"pc_bitrate_mbps":50}"#), 50);
+        // From then on the saved value stands, 20 too.
+        let saved = |mbps| serde_json::to_string(&Preferences { pc_bitrate_mbps: mbps, ..Preferences::default() }).unwrap();
+        assert_eq!(load(&saved(20)), 20);
+        assert_eq!(load(&saved(0)), 0);
+        assert_eq!(Preferences::default().pc_bitrate_mbps, 0);
     }
 
     #[test]

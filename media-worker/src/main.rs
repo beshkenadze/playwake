@@ -31,6 +31,10 @@ mod pc;
 #[cfg(target_os = "linux")]
 mod present;
 #[cfg(target_os = "linux")]
+mod probe;
+#[cfg(target_os = "linux")]
+mod registry;
+#[cfg(target_os = "linux")]
 mod scene;
 #[cfg(target_os = "linux")]
 mod webrtc;
@@ -57,7 +61,7 @@ type Slot = Arc<Mutex<Option<Worker>>>;
 /// What a worker shows.
 #[cfg(target_os = "linux")]
 enum Source {
-    Xbox { stun: Option<String> },
+    Xbox { stun: Option<String>, av_sync: bool },
     Pc(protocol::Pc),
     /// The LSFG preview's scene at this rate, with the HUD's title.
     Scene { fps: u32, title: String },
@@ -81,6 +85,8 @@ struct Worker {
     window: Option<u64>,
     lsfg: bool,
     volume: u32,
+    /// Xbox audio plays by the clock, in step with the video.
+    audio_sync: bool,
     tracked: std::collections::HashSet<String>,
     quit: glib::MainLoop,
     start_time: f64,
@@ -156,6 +162,13 @@ fn selftest() -> i32 {
     if gst::ElementFactory::find("vapostproc").is_none() {
         println!("[warn] vapostproc missing: VA-API GPU path unavailable, software decode still works");
     }
+    // The core's decoder choice for this device, with what the hardware decoder does.
+    for codec in [gamestream::Codec::H264, gamestream::Codec::Hevc] {
+        match pipeline::choose_decoder(codec) {
+            Ok((decoder, _, hardware)) => println!("[ok]   {codec:?} decoder {decoder} (hardware: {hardware:?})"),
+            Err(error) => println!("[warn] {codec:?} decoder: {error}"),
+        }
+    }
     let devices = evdev::enumerate().count();
     if devices > 0 {
         println!("[ok]   evdev ({devices} input devices)");
@@ -169,6 +182,17 @@ fn selftest() -> i32 {
 #[cfg(target_os = "linux")]
 fn run() -> Result<(), String> {
     gst::init().map_err(|e| format!("GStreamer init: {e}"))?;
+    // The update reads the registry file before it scans, which would bring the
+    // broken entries back: the worker's own file goes first. The scan then finds
+    // the removed plugins as new and writes a fresh file for the next worker.
+    let rescan = registry::rescan_broken(&registry::plugin_dirs(), || {
+        if let Some(path) = registry::own_registry() { let _ = std::fs::remove_file(path); }
+        let _ = gst::Registry::update();
+    });
+    if let Some(rescan) = rescan {
+        protocol::event("gst-registry-rescan",
+            serde_json::json!({ "plugins": rescan.plugins, "stillBroken": rescan.still_broken }));
+    }
     let quit = glib::MainLoop::new(None, false);
     let slot: Slot = Arc::new(Mutex::new(None));
 
@@ -209,7 +233,12 @@ fn run() -> Result<(), String> {
                     }
                     let queue = w.video.as_ref().and_then(|v| v.queue.clone());
                     let element = w.rtc.as_ref().map(|rtc| rtc.lock().unwrap().element.clone());
-                    if let Some(pc) = &w.pc { hud::pc_transport(&mut w.state.lock().unwrap().hud_transport, &pc.stats(0, 0)); }
+                    if let Some(pc) = &w.pc {
+                        let mut st = w.state.lock().unwrap();
+                        let stats = pc.stats(st.decoded_frames, st.rendered_frames);
+                        hud::pc_transport(&mut st.hud_transport, &stats);
+                        st.pc_stats = Some(stats);
+                    }
                     hud::refresh_hud(&w.state, element.as_ref(), queue.as_ref());
                 } else if w.hud_active {
                     w.hud_active = false;
@@ -366,8 +395,8 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
     use protocol::Command;
     match command {
         Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
-                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, pc } => {
-            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun } };
+                         interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, av_sync, pc } => {
+            let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun, av_sync } };
             start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
                 interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, source);
         }
@@ -396,6 +425,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
             if let Some(w) = slot.lock().unwrap().as_ref() {
                 let queue = w.video.as_ref().and_then(|v| v.queue.clone());
                 let element = w.rtc.as_ref().map(|rtc| rtc.lock().unwrap().element.clone());
+                if let Some(element) = element.as_ref() { pipeline::emit_av_sync(element, w.audio_sync); }
                 let mut st = w.state.lock().unwrap();
                 hud::emit_stats(&mut st, queue.as_ref(), element.as_ref());
             }
@@ -578,8 +608,8 @@ fn start(
     let start_time = clock::now_ms();
     let transport = Arc::new(Mutex::new(transport::Transport::default()));
     let pipeline = gst::Pipeline::builder().name("greenlight-native").build();
-    let rtc = if let Source::Xbox { stun } = &source {
-        match webrtc::build(&pipeline, jitter, stun.as_deref(), transport.clone(), capture_diagnostics) {
+    let rtc = if let Source::Xbox { stun, av_sync } = &source {
+        match webrtc::build(&pipeline, jitter, stun.as_deref(), *av_sync, transport.clone(), capture_diagnostics) {
             Ok(rtc) => Some(Arc::new(Mutex::new(rtc))),
             Err(error) => { protocol::error(error); return; }
         }
@@ -648,6 +678,7 @@ fn start(
         pipeline: pipeline.clone(), rtc: rtc.clone(), pc: None, state: state.clone(), video: None,
         x11: x11_window, overlay, focus, target_app,
         input, renderer: renderer.clone(), window, lsfg, volume,
+        audio_sync: matches!(source, Source::Xbox { av_sync: true, .. }),
         tracked: std::collections::HashSet::new(), quit: quit.clone(), start_time, input_retry: false,
         hud_active: false, preview, bus_watch: None, pointer, mouse: input::Mouse::default(), keys: input::Keys::new(std::env::var_os("ALLY_MOUSE_DEBUG").is_some()),
         focused: true,
@@ -664,6 +695,9 @@ fn start(
             if w.tracked.contains(&media) { return; }
             w.tracked.insert(media.clone());
             if media == "video" {
+                let codec = caps.structure(0).and_then(|s| s.get::<String>("encoding-name").ok())
+                    .and_then(|name| gamestream::Codec::from_webrtc(&name));
+                w.state.lock().unwrap().xbox_codec = codec.map_or(0, gamestream::Codec::code);
                 match pipeline::attach_video(&w.pipeline, pad, w.state.clone(), &w.renderer, w.window, w.lsfg, w.quit.clone(), true, gamestream::Codec::H264, false) {
                     Ok(branch) => {
                         w.video = Some(branch);
@@ -676,7 +710,7 @@ fn start(
                     Err(error) => { protocol::error(error); w.quit.quit(); }
                 }
             } else if media == "audio" {
-                if let Err(error) = pipeline::attach_audio(&w.pipeline, pad, w.volume, true) {
+                if let Err(error) = pipeline::attach_audio(&w.pipeline, pad, w.volume, true, w.audio_sync) {
                     protocol::error(error);
                     w.quit.quit();
                 }
@@ -759,13 +793,13 @@ fn on_ack(slot: &Slot, channels: &handshake::Channels, data: &str, width: u32, h
     arm_input(slot, w);
 }
 
-/// Starts sending input: on every gamepad change and on an 8 ms tick.
+/// Starts sending input: on every gamepad change and on the core's tick.
 #[cfg(target_os = "linux")]
 fn arm_input(slot: &Slot, w: &mut Worker) {
     if !w.input.armed {
         w.input.armed = true;
         let timer_slot = slot.clone();
-        glib::timeout_add(std::time::Duration::from_millis(8), move || {
+        glib::timeout_add(std::time::Duration::from_millis(playwake_core::wire::INPUT_INTERVAL_MS.into()), move || {
             let mut guard = timer_slot.lock().unwrap();
             let Some(w) = guard.as_mut() else { return glib::ControlFlow::Break };
             if w.send_input(&timer_slot) { glib::ControlFlow::Continue } else { glib::ControlFlow::Break }

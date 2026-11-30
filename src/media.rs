@@ -1,4 +1,4 @@
-use crate::{cloud, journal, lsfg, session_store::Preferences};
+use crate::{cloud, journal, lsfg, session_store::{self, Preferences}};
 use crate::xbox::{Console, Resolution, Result, Xbox};
 use serde_json::{Value, json};
 use std::{
@@ -71,14 +71,56 @@ fn runtime_env(root: &std::path::Path, plugin_path: Option<std::ffi::OsString>, 
         env::join_paths(libs).map_err(|_| "Invalid GStreamer library path")?))
 }
 
+/// The worker's own GStreamer registry, in Playwake's state directory and
+/// named after the runtime's files. GStreamer keeps a plugin that once failed
+/// to load out of its registry until the plugin's file changes; in the shared
+/// registry another process with another environment (no runtime libraries)
+/// could break the worker's plugins that way. Registries of other runtimes
+/// beyond the newest few are removed.
+fn registry(state: &std::path::Path, runtime: Option<&std::path::Path>) -> PathBuf {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    if let Some(root) = runtime {
+        root.hash(&mut hasher);
+        for dir in [root.to_path_buf(), root.join("gstreamer-1.0")] {
+            let mut files: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter_map(|entry| {
+                let metadata = fs::metadata(entry.path()).ok().filter(fs::Metadata::is_file)?;
+                Some((entry.file_name(), metadata.len(), metadata.modified().ok()))
+            }).collect();
+            files.sort();
+            files.hash(&mut hasher);
+        }
+    }
+    let dir = state.join("gstreamer");
+    let name = format!("registry-{:016x}.bin", hasher.finish());
+    // Another install on this device may use another runtime: keep a few.
+    let mut others: Vec<_> = fs::read_dir(&dir).into_iter().flatten().flatten().filter(|entry| {
+        let other = entry.file_name().to_string_lossy().into_owned();
+        other != name && other.len() == name.len() && other.starts_with("registry-") && other.ends_with(".bin")
+    }).filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path()))).collect();
+    others.sort();
+    for (_, path) in others.iter().rev().skip(KEPT_REGISTRIES) {
+        let _ = fs::remove_file(path);
+    }
+    dir.join(name)
+}
+
+/// Registries of other runtimes kept next to the current one.
+const KEPT_REGISTRIES: usize = 3;
+
 fn apply_runtime_env(cmd: &mut Command) -> Result<()> {
-    if let Some(root) = env::var_os("ALLY_GST_RUNTIME") {
-        let root = PathBuf::from(root);
+    let runtime = env::var_os("ALLY_GST_RUNTIME").map(PathBuf::from);
+    if let Some(root) = &runtime {
         if !root.is_dir() { return Err("GStreamer runtime directory is missing".into()); }
         let variable = if cfg!(target_os="windows") { "PATH" }
             else if cfg!(target_os="macos") { "DYLD_LIBRARY_PATH" } else { "LD_LIBRARY_PATH" };
-        let (plugins, libs) = runtime_env(&root, env::var_os("GST_PLUGIN_PATH"), env::var_os(variable))?;
+        let (plugins, libs) = runtime_env(root, env::var_os("GST_PLUGIN_PATH"), env::var_os(variable))?;
         cmd.env("GST_PLUGIN_PATH", plugins).env(variable, libs);
+    }
+    if let Ok(state) = crate::session_store::state_dir() {
+        let path = registry(&state, runtime.as_deref());
+        if let Some(dir) = path.parent() { let _ = fs::create_dir_all(dir); }
+        cmd.env("GST_REGISTRY", path);
     }
     Ok(())
 }
@@ -107,6 +149,17 @@ pub fn menu_input(send: impl Fn(crate::deck::Key) + Send + 'static) -> Result<Pl
     Ok(child)
 }
 
+/// A line of the worker's output as an event. The worker's registry rescan
+/// goes to the journal here, whichever kind of worker reports it.
+fn worker_event(line: &str) -> serde_json::Result<Value> {
+    let event: Value = serde_json::from_str(line)?;
+    if event.get("event").and_then(Value::as_str) == Some("gst-registry-rescan") {
+        journal::record("gst_registry_rescan", json!({"plugins": event.get("plugins"),
+            "still_broken": event.get("stillBroken")}));
+    }
+    Ok(event)
+}
+
 fn launch(window: Option<VideoWindow>, lsfg: Option<&lsfg::Runtime>, prefs: Preferences, interactive: bool) -> Result<Player> {
     launch_with(worker_command()?, window, lsfg, prefs, interactive)
 }
@@ -128,6 +181,12 @@ fn command(player: &mut Player, message: Value) -> Result<()> {
     writeln!(player.0.stdin.as_mut().ok_or("Media input pipe closed")?, "{message}")
         .map_err(|_| "GStreamer worker stopped".to_string())
 }
+
+/// The console bitrates of the diagnostic runs: the benchmarks
+/// (`--probe-latency`, `--probe-transport`, `--probe-vulkan`) and the
+/// resolution probe (`--probe-resolutions`).
+const BENCHMARK_KBPS: u32 = 20_000;
+const PROBE_KBPS: u32 = 20_480;
 
 #[derive(Clone, Copy)]
 pub enum Run {
@@ -223,33 +282,47 @@ impl OverlayKey {
 
 /// Streams a game from a PC until the stream ends or `cancel` is set. The
 /// media worker starts the game on the PC and plays what it sends.
+/// The PC stream for this device and `prefs`, at half the rate under LSFG.
+/// A smaller stream than the screen is scaled up by SteamOS.
+pub fn pc_panel(prefs: &Preferences, lsfg: bool) -> crate::pc::Panel {
+    crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(lsfg)
+}
+
+/// The worker's `start` for a PC stream; `pc` is what the stream asks the PC.
+#[allow(clippy::too_many_arguments)]
+fn pc_start(prefs: &Preferences, panel: crate::pc::Panel, bitrate: u32, vulkan: bool, lsfg: bool, windowed: bool,
+            console_name: &str, pc: Value) -> Value {
+    json!({"action":"start","bitrate":bitrate,"jitter_ms":crate::pc::AUDIO_JITTER_MS,"width":panel.width,
+        "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":lsfg,"interactive":true,
+        "lanczos_upscale":windowed && prefs.lanczos_upscale,
+        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
+        "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
+        "volume": if prefs.mute { 0 } else { prefs.volume },
+        "console_name":console_name,"pc":pc})
+}
+
 pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<AtomicBool>, prefs: Preferences,
                controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent)) -> Result<()> {
     let enable_lsfg = prefs.lsfg_enabled && window.is_some();
     let lsfg = if enable_lsfg { Some(lsfg::Runtime::discover()?) } else { None };
     let vulkan = enable_lsfg || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
-    // A smaller stream than the screen is scaled up by SteamOS.
-    let panel = crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(enable_lsfg);
-    journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": prefs.pc_bitrate_mbps * 1000,
-        "jitter_ms": prefs.jitter_ms,
+    let panel = pc_panel(&prefs, enable_lsfg);
+    let bitrate = crate::pc::bitrate_kbps(panel, prefs.pc_bitrate_mbps);
+    journal::record("stream_requested", json!({"provider":"pc","bitrate_limit_kbps": bitrate,
+        "jitter_ms": crate::pc::AUDIO_JITTER_MS,
         "width": panel.width, "height": panel.height, "fps": panel.fps}));
     let mut player = launch(window, lsfg.as_ref(), prefs, true)?;
     let output = player.0.stdout.take().ok_or("Missing GStreamer output pipe")?;
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-            if let Ok(event) = serde_json::from_str::<Value>(&line) {
+            if let Ok(event) = worker_event(&line) {
                 if tx.send(event).is_err() { break; }
             }
         }
     });
-    command(&mut player, json!({"action":"start","bitrate":prefs.pc_bitrate_mbps * 1000,"jitter_ms":prefs.jitter_ms,"width":panel.width,
-        "height":panel.height,"renderer":if vulkan { "vulkan" } else { "auto" },"lsfg":enable_lsfg,"interactive":true,
-        "lanczos_upscale":window.is_some() && prefs.lanczos_upscale,
-        "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,
-        "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
-        "volume": if prefs.mute { 0 } else { prefs.volume },
-        "console_name":game.pc(),"pc":game.start(panel, prefs.pc_hdr)}))?;
+    command(&mut player, pc_start(&prefs, panel, bitrate, vulkan, enable_lsfg, window.is_some(), game.pc(),
+        json!(game.start(panel, prefs.pc_hdr))))?;
     let mut video = false;
     while !cancel.load(Ordering::Relaxed) {
         for control in controls.try_iter() { command(&mut player, control.message())?; }
@@ -307,7 +380,7 @@ pub fn preview(window: VideoWindow, prefs: Preferences, cancel: Arc<AtomicBool>,
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-            if let Ok(event) = serde_json::from_str::<Value>(&line)
+            if let Ok(event) = worker_event(&line)
                 && tx.send(event).is_err() { break; }
         }
     });
@@ -368,7 +441,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
     let vulkan = enable_lsfg || matches!(run, Run::Vulkan) || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
     let renderer = if vulkan { "vulkan" } else { "auto" };
     let is_cloud = matches!(&target, Target::Cloud(..));
-    let bitrate = (!is_cloud).then_some(if interactive { prefs.bitrate_mbps * 1000 } else if benchmark { 20000 } else { 20480 });
+    let bitrate = if interactive { prefs.xbox_bitrate_kbps(is_cloud) }
+        else { (!is_cloud).then_some(if benchmark { BENCHMARK_KBPS } else { PROBE_KBPS }) };
     let provider = if is_cloud { "cloud" } else { "remote_play" };
     journal::record("stream_requested", json!({"provider":provider,"bitrate_limit_kbps": bitrate, "width": requested_width, "height": requested_height,
         "jitter_ms": interactive.then_some(prefs.jitter_ms),
@@ -397,7 +471,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
             for line in BufReader::new(output).lines().map_while(std::result::Result::ok) {
-                if let Ok(event) = serde_json::from_str::<Value>(&line) {
+                if let Ok(event) = worker_event(&line) {
                     if tx.send(event).is_err() { break; }
                 }
             }
@@ -406,9 +480,10 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
             "height":requested_height,"jitter_ms":interactive.then_some(prefs.jitter_ms),"benchmark":benchmark,"capture_diagnostics":matches!(run, Run::Transport),
             "renderer":renderer,"lsfg":enable_lsfg,"interactive":interactive,"cloud":is_cloud,"stun":config.stun,
             "lanczos_upscale":interactive && window.is_some() && prefs.lanczos_upscale,
-            "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.compact_stats,
+            "russian":prefs.russian(),"xbox_palette":prefs.xbox_palette,"compact_stats":prefs.stats != session_store::StatsMode::Off,
             "control_layout": crate::device::current().id, "control_device": crate::device::current().name,
             "volume": if prefs.mute { 0 } else { prefs.volume },
+            "av_sync": prefs.audio_video_sync,
             "console_name":title}))?;
         status("Negotiating the GStreamer connection…".into());
         let start = Instant::now();
@@ -583,7 +658,8 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             .then(Instant::now);
                         let decoder = event.get("decoder").and_then(Value::as_str).unwrap_or("GStreamer");
                         let decoder = match decoder {
-                            "vah264dec" | "avdec_h264" | "vtdec" | "vtdec_hw" | "d3d11h264dec" | "d3d12h264dec" => decoder,
+                            "vah264dec" | "avdec_h264" | "vah265dec" | "avdec_h265" | "nvh264dec" | "nvh265dec" | "vtdec"
+                            | "vtdec_hw" | "d3d11h264dec" | "d3d12h264dec" => decoder,
                             _ => "unknown",
                         };
                         let sink = match event.get("renderer").and_then(Value::as_str) {
@@ -591,15 +667,24 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                             _ => None,
                         };
                         let conversion = match event.get("conversion").and_then(Value::as_str) {
-                            Some(name @ ("cpu_bgra" | "gpu_nv12")) => Some(name),
+                            Some(name @ ("cpu_bgra" | "gpu_nv12" | "cpu_scale" | "gpu_scale")) => Some(name),
                             _ => None,
                         };
                         journal::record("video_active", json!({"provider":provider,"width": width, "height": height, "decoder": decoder,
                             "requested_width": requested_width, "requested_height": requested_height, "renderer":sink,
                             "conversion":conversion,
+                            "hardware_decoder": event.get("hardwareDecoder").and_then(Value::as_str)
+                                .filter(|value| matches!(*value, "immediate" | "holds_frame" | "missing")),
                             "motion_probe": event.get("motionProbe").and_then(Value::as_str).filter(|value| matches!(*value, "inline" | "parallel"))}));
                         status(format!("{width}×{height} · {decoder}"));
                     }
+                    Some("av-sync") => journal::record("xbox_av_sync", json!({
+                        "audio_sync": event.get("audioSync").and_then(Value::as_bool),
+                        "jitter_buffers": event.get("jitterBuffers").and_then(Value::as_array).map(|buffers| buffers.iter().map(|buffer| json!({
+                            "ts_offset_ms": buffer.get("tsOffsetMs").and_then(Value::as_f64),
+                            "latency_ms": buffer.get("latencyMs").and_then(Value::as_u64),
+                        })).collect::<Vec<_>>()),
+                    })),
                     Some("stats") => {
                         let count = |key| event.get(key).and_then(Value::as_u64).unwrap_or_default();
                         journal::record("video_stats", json!({
@@ -763,6 +848,17 @@ mod tests {
     }
 
     #[test]
+    fn a_pc_streams_sound_waits_its_own_time_whatever_the_xbox_smoothing() {
+        let panel = crate::pc::Panel { width: 1280, height: 800, fps: 60 };
+        for jitter_ms in [0, 10, 150] {
+            let mut prefs = Preferences::default();
+            prefs.jitter_ms = jitter_ms;
+            let start = pc_start(&prefs, panel, 20_000, false, false, true, "den", Value::Null);
+            assert_eq!(start["jitter_ms"], 20, "Smoothing {jitter_ms} ms");
+        }
+    }
+
+    #[test]
     fn typing_reaches_the_worker_as_text_and_named_keys_as_key_codes() {
         assert_eq!(StreamCommand::Type('я').message(), json!({"action":"type","text":"я"}));
         assert_eq!(StreamCommand::Key(0x0d).message(), json!({"action":"key","code":13}));
@@ -844,6 +940,37 @@ mod tests {
         fs::write(dir.path().join("gstreamer_player.py"), b"").unwrap();
         let error = resolve_worker(None, || Some(dir.path().to_path_buf())).unwrap_err();
         assert!(error.contains("missing"), "{error}");
+    }
+
+    #[test]
+    fn the_worker_registry_follows_the_runtime_and_keeps_a_few_others() {
+        let state = tempfile::tempdir().unwrap();
+        let runtime = tempfile::tempdir().unwrap();
+        fs::create_dir(runtime.path().join("gstreamer-1.0")).unwrap();
+        fs::write(runtime.path().join("gstreamer-1.0/libgstva.so"), b"one").unwrap();
+        let first = registry(state.path(), Some(runtime.path()));
+        assert!(first.starts_with(state.path().join("gstreamer")));
+        assert_eq!(registry(state.path(), Some(runtime.path())), first);
+        fs::create_dir_all(first.parent().unwrap()).unwrap();
+        fs::write(&first, b"registry").unwrap();
+        // A new runtime library, as an update installs it, means a new registry.
+        fs::write(runtime.path().join("libgstcodecs-1.0.so.0"), b"two").unwrap();
+        let second = registry(state.path(), Some(runtime.path()));
+        assert_ne!(second, first);
+        assert!(first.exists(), "another install's registry stays");
+        assert_ne!(registry(state.path(), None), second);
+        // Only the newest few others stay; a cache GStreamer is writing is not a registry.
+        let dir = first.parent().unwrap();
+        for index in 0..5 {
+            fs::write(dir.join(format!("registry-{index:016x}.bin")), b"old").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        fs::write(dir.join(format!("{}.tmpABCDEF", second.file_name().unwrap().to_string_lossy())), b"").unwrap();
+        registry(state.path(), Some(runtime.path()));
+        let left: Vec<_> = fs::read_dir(dir).unwrap().flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(left.iter().filter(|name| name.ends_with(".bin")).count(), KEPT_REGISTRIES);
+        assert!(left.iter().any(|name| name.contains(".tmp")));
     }
 
     #[test]

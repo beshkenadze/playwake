@@ -4,7 +4,7 @@
 
 use crate::bridge::{Emit, emit_event, lock, read_string};
 use crate::input_route::PwPad;
-use playwake_core::{covers, gamestream, library, nal, pc, route::Routed};
+use playwake_core::{covers, gamestream, library, nal, pc, retry, route::Routed};
 use serde_json::{Value, json};
 use std::os::raw::c_char;
 use std::sync::{Arc, Mutex};
@@ -74,12 +74,15 @@ fn computer_json(computer: &pc::Computer) -> Value {
 
 fn games_json(games: &[pc::Game]) -> Value {
     let mut games: Vec<&pc::Game> = games.iter().collect();
+    // By name: the app's letter jumps take the letters in one run each. Its
+    // shelf says where the core files it (`Catalog::shelves`).
     games.sort_by_cached_key(|game| library::library_order(&game.name));
     Value::Array(games.into_iter().map(|game| json!({
         "id": game.cover(),
         "name": game.name,
         "pc": game.pc_id(),
         "running": game.running,
+        "shelf": match game.shelf() { pc::Shelf::Running => "running", pc::Shelf::All => "all" },
         "cover": covers::file(&pc::COVERS, &game.cover()).map(|path| path.to_string_lossy().into_owned()),
         "letter": library::initial(&game.name).to_string(),
         "monogram": library::monogram(&game.name),
@@ -173,36 +176,103 @@ fn ended_event(session: u64, ended: Result<(), gamestream::LaunchError>, game: &
     json!({ "event": "pcEnded", "session": session, "error": ended.err().map(String::from), "other": other })
 }
 
-/// The size and rate of a PC stream.
+/// What the device shows and what the user set for PC streams; 0 is Auto.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PwPcOptions {
+    /// The screen in pixels, either orientation, and the most frames a second it shows.
+    pub screen_width: u32,
+    pub screen_height: u32,
+    pub screen_fps: u32,
+    /// The device decodes HEVC, 10-bit too, in hardware.
+    pub hevc: bool,
+    /// The screen shows HDR.
+    pub hdr_screen: bool,
+    pub height: u32,
+    pub fps: u32,
+    pub bitrate_mbps: u32,
+    /// The user turned HDR off.
+    pub hdr_off: bool,
+}
+
+impl PwPcOptions {
+    fn core(&self) -> pc::Options {
+        pc::Options { screen: pc::Panel::screen(self.screen_width, self.screen_height, self.screen_fps),
+            hevc: self.hevc, hdr_screen: self.hdr_screen, height: self.height, fps: self.fps,
+            bitrate_mbps: self.bitrate_mbps, hdr_off: self.hdr_off }
+    }
+}
+
+/// A PC stream: its size, rate, bitrate, codec and HDR.
 #[repr(C)]
 #[derive(Debug, PartialEq)]
 pub struct PwPanel {
     pub width: u32,
     pub height: u32,
     pub fps: u32,
+    pub bitrate_kbps: u32,
+    pub hevc: bool,
+    pub hdr: bool,
 }
 
-/// The PC stream for a screen `screen_width`×`screen_height` pixels (either
-/// orientation) that shows `screen_fps` frames a second: `height` pixels
-/// high (720, 1080 or 1440) in its shape at `fps` (60 or 120); any other
-/// value, 0 too, is the screen's own (Auto). See `pc::Panel::chosen`.
-#[unsafe(no_mangle)]
-pub extern "C" fn pw_pc_panel(screen_width: u32, screen_height: u32, screen_fps: u32, height: u32, fps: u32) -> PwPanel {
-    let pc::Panel { width, height, fps } = pc::Panel::screen(screen_width, screen_height, screen_fps).chosen(height, fps);
-    PwPanel { width, height, fps }
+impl From<pc::Mode> for PwPanel {
+    fn from(mode: pc::Mode) -> Self {
+        let pc::Panel { width, height, fps } = mode.panel;
+        Self { width, height, fps, bitrate_kbps: mode.bitrate_kbps, hevc: mode.codec == gamestream::Codec::Hevc,
+            hdr: mode.hdr }
+    }
 }
 
-/// Streams the game with this ID (`id` from `pcs`) at `width`×`height` and
-/// `fps`. `end_other`: the app the user agreed to end, from `pcEnded`'s
-/// `other`, or 0. Returns the stream's session, or 0 when it cannot start
-/// (then `pcError` says why). Emits `status`, `pcStreaming`, `pcHdr` and
-/// `pcEnded`, each with its `session`; frames go to `video` from the stream's
-/// own thread, and the speaker takes the sound with `pw_pc_sound`.
+/// The options read from `options`; all Auto with an unknown screen for null.
+unsafe fn read_options(options: *const PwPcOptions) -> pc::Options {
+    unsafe { options.as_ref() }.copied().unwrap_or_default().core()
+}
+
+/// Whether a PC stream that ended with an error starts again (see
+/// `retry::tries_again`): `had_video` it played, `retries` tries already made,
+/// `asks` the PC asked to end another app.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width: u32, height: u32, fps: u32,
-    bitrate_kbps: u32, hdr: bool, end_other: u32, video: VideoSink) -> u64
+pub extern "C" fn pw_pc_tries_again(had_video: bool, retries: u32, asks: bool) -> bool {
+    retry::tries_again(false, had_video, retries, asks)
+}
+
+/// The pause before a try, and how long a stream plays before it gets its
+/// tries anew, in milliseconds.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_pause_ms() -> u64 {
+    retry::PAUSE_MS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_stable_ms() -> u64 {
+    retry::STABLE_MS
+}
+
+/// What the app shows while try `attempt` (from 1) waits; free with `pw_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_pc_retry_status(attempt: u32) -> *mut c_char {
+    std::ffi::CString::new(retry::status(attempt, false)).unwrap_or_default().into_raw()
+}
+
+/// The stream `options` get from a PC that encodes HEVC and HDR. See `pc::mode`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_panel(options: *const PwPcOptions) -> PwPanel {
+    pc::mode(&unsafe { read_options(options) }, true, true).into()
+}
+
+/// Streams the game with this ID (`id` from `pcs`) in the mode `options`
+/// get from its PC (see `pw_pc_panel`). `end_other`: the app the user
+/// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
+/// session, or 0 when it cannot start (then `pcError` says why). Emits
+/// `status`, `pcStreaming`, `pcHdr` and `pcEnded`, each with its `session`;
+/// frames go to `video` from the stream's own thread, and the speaker takes
+/// the sound with `pw_pc_sound`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, options: *const PwPcOptions,
+    end_other: u32, video: VideoSink) -> u64
 {
     let id = unsafe { read_string(game) }.unwrap_or_default();
+    let options = unsafe { read_options(options) };
     let game = lock(&CATALOG).as_ref().and_then(|catalog| catalog.games.iter().find(|game| game.cover() == id).cloned()
         .map(|game| agreed(game, end_other, catalog)));
     let Some(game) = game else { emit_error(callback, "Game not found"); return 0 };
@@ -212,15 +282,16 @@ pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width
     };
     std::thread::spawn(move || {
         emit_event(callback, json!({ "event": "status", "message": format!("Starting {}…", game.name) }));
-        let request = game.start(pc::Panel { width, height, fps }, hdr);
-        let (codec, hdr) = pc::video_format(None, request.hdr);
-        let ended = match pc::connect(&request, width, height, bitrate_kbps, codec, hdr, false) {
+        let pc::Mode { panel, bitrate_kbps, codec, hdr } = game.mode(&options);
+        let request = game.start(panel, hdr);
+        let ended = match pc::connect(&request, panel.width, panel.height, bitrate_kbps, codec, hdr, false) {
             Err(error) => Err(error),
             Ok((stream, events)) => {
                 let stream = Arc::new(stream);
                 if lock(&SLOT).publish(session, &stream) {
                     emit_event(callback, json!({ "event": "pcStreaming", "session": session,
-                        "hevc": codec == gamestream::Codec::Hevc, "hdr": hdr }));
+                        "hevc": codec == gamestream::Codec::Hevc, "hdr": hdr, "width": panel.width,
+                        "height": panel.height, "fps": panel.fps, "bitrateKbps": bitrate_kbps }));
                     play(callback, session, codec, events, video).map_err(Into::into)
                 } else {
                     // Stopped while the PC was launching the app.
@@ -234,6 +305,14 @@ pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, width
         emit_event(callback, event);
     });
     session
+}
+
+/// `pcHdr`: whether the host sends HDR now, with its display's metadata in
+/// the bytes Apple's decoders take (see `pc::hdr_metadata`), or null.
+fn hdr_event(session: u64, display: Option<gamestream::HdrDisplay>) -> Value {
+    let (mastering, light) = display.as_ref().map(pc::hdr_metadata).unwrap_or_default();
+    json!({ "event": "pcHdr", "session": session, "hdr": display.is_some(), "mastering": mastering.map(Vec::from),
+        "light": light })
 }
 
 /// Hands the stream's frames to the player until it ends.
@@ -251,8 +330,7 @@ fn play(callback: Emit, session: u64, codec: gamestream::Codec, events: std::syn
             }
             // The speaker pulls the sound in order through `pw_pc_sound`.
             gamestream::Event::Audio(_) => {}
-            gamestream::Event::Hdr(display) =>
-                emit_event(callback, json!({ "event": "pcHdr", "session": session, "hdr": display.is_some() })),
+            gamestream::Event::Hdr(display) => emit_event(callback, hdr_event(session, display)),
             gamestream::Event::Rumble(..) => {}
             gamestream::Event::Ended(result) => return result,
         }
@@ -321,9 +399,15 @@ pub extern "C" fn pw_pc_stop() {
 
 #[cfg(test)]
 mod tests {
-    use super::{PwPanel, Slot, agreed, ended_event, pw_pc_panel, write_sound};
+    use super::{PwPanel, PwPcOptions, Slot, agreed, ended_event, hdr_event, pw_pc_panel, write_sound};
 
     fn slot() -> Slot { Slot { session: 0, active: false, stopping: false, stream: None } }
+
+    /// iPhone 15 Pro, all set to Auto.
+    fn iphone() -> PwPcOptions {
+        PwPcOptions { screen_width: 1179, screen_height: 2556, screen_fps: 120, hevc: true, hdr_screen: true,
+            height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false }
+    }
 
     #[test]
     fn hands_the_speaker_a_packet_a_concealment_or_silence() {
@@ -339,8 +423,29 @@ mod tests {
 
     #[test]
     fn the_panel_comes_from_the_screen_and_the_setting() {
-        assert_eq!(pw_pc_panel(1179, 2556, 120, 0, 0), PwPanel { width: 2552, height: 1178, fps: 120 });
-        assert_eq!(pw_pc_panel(1179, 2556, 120, 720, 60), PwPanel { width: 1560, height: 720, fps: 60 });
+        assert_eq!(unsafe { pw_pc_panel(&iphone()) },
+            PwPanel { width: 2552, height: 1178, fps: 120, bitrate_kbps: 45_000, hevc: true, hdr: true });
+        let set = PwPcOptions { height: 720, fps: 60, bitrate_mbps: 30, hdr_off: true, ..iphone() };
+        assert_eq!(unsafe { pw_pc_panel(&set) },
+            PwPanel { width: 1560, height: 720, fps: 60, bitrate_kbps: 30_000, hevc: true, hdr: false });
+        let h264 = PwPcOptions { screen_width: 5120, screen_height: 2880, screen_fps: 60, hevc: false, ..iphone() };
+        assert_eq!(unsafe { pw_pc_panel(&h264) },
+            PwPanel { width: 4096, height: 2304, fps: 60, bitrate_kbps: 80_000, hevc: false, hdr: false });
+        assert_eq!(unsafe { pw_pc_panel(std::ptr::null()) }.width, 1920);
+    }
+
+    #[test]
+    fn the_hdr_event_carries_the_hosts_metadata_for_the_decoder() {
+        use playwake_core::gamestream::HdrDisplay;
+        use serde_json::json;
+        assert_eq!(hdr_event(3, None), json!({ "event": "pcHdr", "session": 3, "hdr": false,
+            "mastering": null, "light": null }));
+        let display = HdrDisplay { primaries: [[1, 2], [3, 4], [5, 6]], white: [7, 8], max_luminance: 1,
+            min_luminance: 9, max_content_light: 258, max_frame_average_light: 3 };
+        let event = hdr_event(3, Some(display));
+        assert_eq!(event["hdr"], json!(true));
+        assert_eq!(event["mastering"], json!([0, 3, 0, 4, 0, 5, 0, 6, 0, 1, 0, 2, 0, 7, 0, 8, 0, 0, 39, 16, 0, 0, 0, 9]));
+        assert_eq!(event["light"], json!([1, 2, 0, 3]));
     }
 
     #[test]

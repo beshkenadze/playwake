@@ -12,6 +12,10 @@ pub const PW_ROUTE_KEY_PREVIOUS: u32 = 1 << 2;
 pub const PW_ROUTE_KEY_NEXT: u32 = 1 << 3;
 pub const PW_ROUTE_KEY_ACTIVATE: u32 = 1 << 4;
 pub const PW_ROUTE_KEY_BACK: u32 = 1 << 5;
+/// Moonlight's chords: View+Menu+LB+RB ends the stream, View+LB+RB+X
+/// steps the statistics.
+pub const PW_ROUTE_QUIT: u32 = 1 << 6;
+pub const PW_ROUTE_STATS: u32 = 1 << 7;
 
 /// Controller state in the wire layout; routed in place.
 #[repr(C)]
@@ -38,6 +42,8 @@ fn mask(events: &[RouteEvent]) -> u32 {
         RouteEvent::OverlayKey("right") => PW_ROUTE_KEY_NEXT,
         RouteEvent::OverlayKey("activate") => PW_ROUTE_KEY_ACTIVATE,
         RouteEvent::OverlayKey("back") => PW_ROUTE_KEY_BACK,
+        RouteEvent::Quit => PW_ROUTE_QUIT,
+        RouteEvent::ToggleStats => PW_ROUTE_STATS,
         _ => 0,
     })
 }
@@ -96,10 +102,59 @@ pub unsafe extern "C" fn pw_route_close(route: *mut Route, guide: bool) -> u32 {
     unsafe { route.as_mut() }.map_or(0, |route| report(route, &route.close_overlay(guide)))
 }
 
+/// The wire bit of the button the core labels `label` ("A", "LB", "View"…),
+/// 0 for none.
+///
+/// # Safety
+/// `label` must be a C string or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_button_bit(label: *const std::ffi::c_char) -> u16 {
+    let Some(label) = (unsafe { crate::bridge::read_string(label) }) else { return 0 };
+    playwake_core::input::Button::ALL.into_iter().find(|button| button.label() == label).map_or(0, |button| button.bit())
+}
+
+/// The route's chords: 0 opens the stream menu, 1 ends the stream, 2 steps
+/// the statistics; 0 for another.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_route_chord(chord: u32) -> u16 {
+    match chord {
+        0 => crate::route::VIEW_MENU,
+        1 => crate::route::QUIT_CHORD,
+        2 => crate::route::STATS_CHORD,
+        _ => 0,
+    }
+}
+
+/// The buttons of `mask` as help names them, "View + Menu"; free with `pw_free_string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_chord_label(mask: u16) -> *mut std::ffi::c_char {
+    std::ffi::CString::new(playwake_core::input::chord_label(mask)).unwrap_or_default().into_raw()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::route::{GUIDE, VIEW_MENU};
+    use crate::route::{GUIDE, QUIT_CHORD, STATS_CHORD, VIEW_MENU};
+
+    #[test]
+    fn the_quit_and_statistics_chords_reach_the_app() {
+        let _global = crate::input_bridge::global();
+        let route = pw_route_new();
+        let mut quit = pad(QUIT_CHORD);
+        assert_eq!(unsafe { pw_route_input(route, &mut quit, 10.0) } & PW_ROUTE_QUIT, PW_ROUTE_QUIT);
+        unsafe { pw_route_free(route) };
+        let route = pw_route_new();
+        let mut stats = pad(STATS_CHORD);
+        assert_eq!(unsafe { pw_route_input(route, &mut stats, 10.0) } & PW_ROUTE_STATS, PW_ROUTE_STATS);
+        unsafe { pw_route_free(route) };
+    }
+
+    #[test]
+    fn a_button_is_found_by_its_label() {
+        let bit = |label: &str| unsafe { pw_button_bit(std::ffi::CString::new(label).unwrap().as_ptr()) };
+        assert_eq!((bit("A"), bit("Y"), bit("LB"), bit("Guide"), bit("Nope")), (16, 128, 4096, 2, 0));
+        assert_eq!(pw_route_chord(1), QUIT_CHORD);
+    }
 
     fn pad(buttons: u16) -> PwPad {
         PwPad { axes: [0; 4], buttons, lt: 0, rt: 0 }

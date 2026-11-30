@@ -39,14 +39,15 @@ impl Controller {
             (data.value().clamp(0.0, 1.0) * 65535.0).round() as u16).unwrap_or(0);
         let axes = [value(Axis::LeftStickX), -value(Axis::LeftStickY),
             value(Axis::RightStickX), -value(Axis::RightStickY)];
+        use playwake_core::input::Button as Pad;
         let buttons = [
-            (Button::Mode, 2), (Button::Start, 4), (Button::Select, 8), (Button::South, 16),
-            (Button::East, 32), (Button::West, 64), (Button::North, 128), (Button::DPadUp, 256),
-            (Button::DPadDown, 512), (Button::DPadLeft, 1024), (Button::DPadRight, 2048),
-            (Button::LeftTrigger, 4096), (Button::RightTrigger, 8192),
-            (Button::LeftThumb, 16384), (Button::RightThumb, 32768)
+            (Button::Mode, Pad::Guide), (Button::Start, Pad::Menu), (Button::Select, Pad::View), (Button::South, Pad::A),
+            (Button::East, Pad::B), (Button::West, Pad::X), (Button::North, Pad::Y), (Button::DPadUp, Pad::DpadUp),
+            (Button::DPadDown, Pad::DpadDown), (Button::DPadLeft, Pad::DpadLeft), (Button::DPadRight, Pad::DpadRight),
+            (Button::LeftTrigger, Pad::LeftBumper), (Button::RightTrigger, Pad::RightBumper),
+            (Button::LeftThumb, Pad::LeftThumb), (Button::RightThumb, Pad::RightThumb)
         ].into_iter().filter(|(button, _)| gamepad.is_pressed(*button))
-            .fold(0_u16, |mask, (_, bit)| mask | bit);
+            .fold(0_u16, |mask, (_, pad)| mask | pad.bit());
         Some(json!({"action":"gamepad","axes":axes,"buttons":buttons,
             "lt":trigger(Button::LeftTrigger2),"rt":trigger(Button::RightTrigger2)}))
     }

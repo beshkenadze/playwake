@@ -81,12 +81,16 @@ enum CoreEvent {
     case consoles([XboxConsole])
     case cloud(games: [CloudGame], cached: Bool)
     case status(String)
-    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64)
+    /// `bitrateKbps`: what the offer asks for, 0 for nothing (a cloud stream).
+    case ready(stun: [String], heartbeatMs: UInt64, session: UInt64, bitrateKbps: UInt32)
     case done
     case pcs(computers: [PcComputer], games: [PcGame])
     case pcPin(pin: String, name: String)
     case pcPaired(name: String)
     case pcStreaming(session: UInt64, hevc: Bool, hdr: Bool)
+    /// Whether the host sends HDR now, with its display's metadata, if any,
+    /// in the bytes VideoToolbox takes.
+    case pcHdr(session: UInt64, hdr: Bool, mastering: Data?, light: Data?)
     /// `other`: the PC runs this app, and the start may not end it.
     case pcEnded(session: UInt64, error: String?, other: PcOtherApp?)
     case pcError(String)
@@ -138,6 +142,7 @@ final class PlaywakeCore {
             NSLog("playwake-core: pw_init failed")
             return
         }
+        // A `-stateDir` run must not take the state of older builds.
         guard state.migratesDocuments else { return }
         let source = StateDirectory.migrationSource.path
         let kept = pw_migrate_state(source)
@@ -146,6 +151,101 @@ final class PlaywakeCore {
         } else if kept > 0 {
             NSLog("playwake-core: %d state file(s) in %@ could not be read and stayed there", kept, source)
         }
+        // Before anything reads the preferences: the settings and WebRTC's trials.
+        if !OldSettings.move() {
+            NSLog("playwake-core: the settings in UserDefaults could not be moved to the core")
+        }
+    }
+
+    // MARK: - Preferences
+
+    /// The preferences every client shares, kept by the core within what the
+    /// settings offer. Only the fields this app shows.
+    struct Preferences: Decodable, Equatable {
+        /// The Xbox stream's height and bitrate in Mbit/s.
+        var height: UInt32
+        var bitrateMbps: UInt32
+        /// Smoothing: how long Xbox video waits for late packets.
+        var jitterMs: Int
+        var stats: StatsMode
+        /// The PC stream's height, frame rate and bitrate in Mbit/s, each 0 for Auto.
+        var pcStreamHeight: UInt32
+        var pcFps: UInt32
+        var pcBitrateMbps: UInt32
+        var pcHdr: Bool
+
+        enum CodingKeys: String, CodingKey {
+            case height, stats
+            case bitrateMbps = "bitrate_mbps", jitterMs = "jitter_ms", pcStreamHeight = "pc_stream_height"
+            case pcFps = "pc_fps", pcBitrateMbps = "pc_bitrate", pcHdr = "pc_hdr"
+        }
+    }
+
+    var preferences: Preferences {
+        guard let raw = pw_preferences() else { preconditionFailure("core preferences") }
+        defer { pw_free_string(raw) }
+        guard let prefs = try? JSONDecoder().decode(Preferences.self, from: Data(String(cString: raw).utf8)) else {
+            preconditionFailure("core preferences: \(String(cString: raw))")
+        }
+        return prefs
+    }
+
+    /// Saves the fields `patch` names, by the core's JSON keys; the core keeps
+    /// them within what the settings offer. False when it could not save.
+    @discardableResult
+    func updatePreferences(_ patch: [String: Any]) -> Bool {
+        guard let data = try? JSONSerialization.data(withJSONObject: patch),
+              let text = String(data: data, encoding: .utf8) else { return false }
+        return pw_update_preferences(text) == 0
+    }
+
+    /// What the settings offer, from the core.
+    struct Choices: Decodable {
+        struct Labeled: Decodable, Hashable {
+            var value: Int
+            var label: String
+        }
+        var jitterMs: [Labeled]
+        var xboxHeights: [UInt32]
+        var pcHeights: [UInt32]
+        var pcFps: [UInt32]
+
+        enum CodingKeys: String, CodingKey {
+            case jitterMs = "jitter_ms", xboxHeights = "xbox_heights", pcHeights = "pc_heights", pcFps = "pc_fps"
+        }
+    }
+
+    static let choices: Choices = {
+        guard let raw = pw_settings_choices() else { preconditionFailure("core settings choices") }
+        defer { pw_free_string(raw) }
+        guard let choices = try? JSONDecoder().decode(Choices.self, from: Data(String(cString: raw).utf8)) else {
+            preconditionFailure("core settings choices: \(String(cString: raw))")
+        }
+        return choices
+    }()
+
+    static func nextXboxBitrate(_ current: UInt32, steps: Int) -> UInt32 {
+        pw_next_xbox_bitrate(current, Int32(steps))
+    }
+
+    /// 0 is Auto.
+    static func nextPcBitrate(_ current: UInt32, steps: Int) -> UInt32 {
+        pw_next_pc_bitrate(current, Int32(steps))
+    }
+
+    /// A controller chord as help names it: 0 opens the stream menu, 1 ends
+    /// the stream, 2 steps the statistics.
+    static func chordLabel(_ chord: UInt32) -> String {
+        guard let raw = pw_chord_label(pw_route_chord(chord)) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
+    }
+
+    /// The width and height of the Xbox stream `height` pixels high.
+    static func xboxDimensions(height: UInt32) -> (width: UInt32, height: UInt32) {
+        var width: UInt32 = 0, tall: UInt32 = 0
+        pw_xbox_dimensions(height, &width, &tall)
+        return (width, tall)
     }
 
     // MARK: - Account
@@ -179,9 +279,9 @@ final class PlaywakeCore {
 
     /// The stream's session, or 0 when it could not start. `endOther`: the
     /// app the user agreed to end (`PcOtherApp.app`), or 0.
-    func streamPc(game id: String, width: UInt32, height: UInt32, fps: UInt32, bitrateKbps: UInt32,
-                  endOther: UInt32, video: pw_pc_video) -> UInt64 {
-        pw_pc_stream(trampoline, id, width, height, fps, bitrateKbps, false, endOther, video)
+    func streamPc(game id: String, options: pw_pc_options, endOther: UInt32, video: pw_pc_video) -> UInt64 {
+        var options = options
+        return pw_pc_stream(trampoline, id, &options, endOther, video)
     }
 
     /// The statistics overlay's pills, the same for every stream.
@@ -190,6 +290,14 @@ final class PlaywakeCore {
         guard let raw = pw_stats_pills(&stats) else { return [] }
         defer { pw_free_string(raw) }
         return (try? JSONDecoder().decode([String].self, from: Data(String(cString: raw).utf8))) ?? []
+    }
+
+    /// The compact statistics overlay's one line, the same for every stream.
+    func statsCompact(_ stats: pw_stream_stats) -> String {
+        var stats = stats
+        guard let raw = pw_stats_compact(&stats) else { return "" }
+        defer { pw_free_string(raw) }
+        return String(cString: raw)
     }
 
     /// A log line: what changed since `before`, and the numbers now.
@@ -224,7 +332,14 @@ final class PlaywakeCore {
         let object = Self.object(raw)
         if let error = object?["error"] as? String { return .failure(.message(error)) }
         guard let sdp = object?["sdp"] as? String else { return .failure(.message("Malformed answer")) }
+        LabLog.write("answer streams: \(object?["consoleStreams"] as? String ?? "?") audio-video sync \(audioVideoSync ? "on" : "off")")
         return .success(sdp)
+    }
+
+    /// Whether Xbox audio waits for its video: the preference all clients share.
+    var audioVideoSync: Bool {
+        get { pw_audio_video_sync() == 1 }
+        set { _ = pw_set_audio_video_sync(newValue ? 1 : 0) }
     }
 
     /// A console candidate the core already cleaned: `candidate:…` alone.
@@ -265,6 +380,13 @@ final class PlaywakeCore {
     }
 
     // MARK: - Media helpers
+
+    /// Smoothest video rather than the lowest latency: the preference all
+    /// clients share.
+    var smoothestPacing: Bool {
+        get { pw_frame_pacing() == 1 }
+        set { _ = pw_set_frame_pacing(newValue ? 1 : 0) }
+    }
 
     /// The data channels of an Xbox stream, in the order to create them.
     func xboxChannels() -> [(label: String, proto: String)] {
@@ -325,8 +447,11 @@ final class PlaywakeCore {
 
     // MARK: - Events
 
-    fileprivate func ingest(_ json: String) {
+    /// Called on the core's thread that emitted the event.
+    func ingest(_ json: String) {
         guard let event = Self.event(json) else { return }
+        // Before the stream's next frame, which comes on this thread too.
+        PcPlayer.hostSaid(event)
         let handler = events.sync { self.handler }
         DispatchQueue.main.async { handler?(event) }
     }
@@ -358,7 +483,8 @@ final class PlaywakeCore {
             event = .ready(
                 stun: object["iceServers"] as? [String] ?? [],
                 heartbeatMs: (object["heartbeatMs"] as? NSNumber)?.uint64Value ?? 0,
-                session: (object["session"] as? NSNumber)?.uint64Value ?? 0)
+                session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
+                bitrateKbps: (object["bitrateKbps"] as? NSNumber)?.uint32Value ?? 0)
         case "done":
             event = .done
         case "pcs":
@@ -371,6 +497,10 @@ final class PlaywakeCore {
         case "pcStreaming":
             event = .pcStreaming(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
                                  hevc: object["hevc"] as? Bool ?? false, hdr: object["hdr"] as? Bool ?? false)
+        case "pcHdr":
+            let bytes = { (key: String) in (object[key] as? [NSNumber]).map { Data($0.map(\.uint8Value)) } }
+            event = .pcHdr(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
+                           hdr: object["hdr"] as? Bool ?? false, mastering: bytes("mastering"), light: bytes("light"))
         case "pcEnded":
             event = .pcEnded(session: (object["session"] as? NSNumber)?.uint64Value ?? 0,
                              error: object["error"] as? String,

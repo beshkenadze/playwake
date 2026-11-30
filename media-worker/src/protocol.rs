@@ -44,6 +44,9 @@ pub enum Command {
         /// The cloud session's STUN server, `stun://host:port`.
         #[serde(default)]
         stun: Option<String>,
+        /// Whether Xbox audio plays by the clock, in step with the video.
+        #[serde(default)]
+        av_sync: bool,
         /// Present for a stream from a PC instead of an Xbox.
         #[serde(default)]
         pc: Option<Pc>,
@@ -170,6 +173,14 @@ mod tests {
             parse(&line.to_string()).expect("start parses") else { panic!("wrong variant") };
         assert_eq!((bitrate, width, height, volume), (Some(20000), 1920, 1080, 100));
         assert!(interactive && compact_stats);
+    }
+
+    #[test]
+    fn audio_plays_on_its_own_unless_the_start_asks_for_sync() {
+        let Some(Command::Start { av_sync, .. }) = parse(r#"{"action":"start","bitrate":1}"#) else { panic!() };
+        assert!(!av_sync);
+        let Some(Command::Start { av_sync, .. }) = parse(r#"{"action":"start","bitrate":1,"av_sync":true}"#) else { panic!() };
+        assert!(av_sync);
     }
 
     #[test]

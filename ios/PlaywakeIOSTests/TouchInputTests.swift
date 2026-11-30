@@ -89,6 +89,16 @@ struct TouchInputTests {
         #expect(SessionController.MenuItem.shown(touches: false) == [.resume, .guide, .statistics, .mouse, .reconnect, .end])
     }
 
+    /// The core's codes and order are the app's, and a PC's Guide is no Xbox's.
+    @Test func theMenuIsTheCoresWithItsTitles() {
+        #expect(SessionController.MenuItem.shown(touches: true, customPad: true, pc: true)
+                == SessionController.MenuItem.allCases)
+        #expect(SessionController.MenuItem.guide.title(pc: true) == "Guide")
+        #expect(SessionController.MenuItem.guide.title(pc: false) == "Xbox Guide")
+        #expect(SessionController.MenuItem.controls.title(pc: false) == "On-screen controller")
+        #expect(SessionController.MenuItem.end.title(pc: true) == "End stream")
+    }
+
     @Test func theSurfaceIsTheVideoNotTheBars() {
         // iPhone landscape: wider than 16:9, bars at the sides.
         let landscape = TouchInput.videoSize(in: CGSize(width: 874, height: 402))

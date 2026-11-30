@@ -135,11 +135,18 @@ fn start_app(running: u32, request: &Launch, mut send: impl FnMut(&str) -> Resul
     }
 }
 
+const HEVC_MAIN10: u32 = 0x200;
+
 impl ServerInfo {
     /// Whether the host can encode HDR, which takes 10-bit HEVC.
     pub fn encodes_hdr(&self) -> bool {
-        const HEVC_MAIN10: u32 = 0x200;
         self.codec_support & HEVC_MAIN10 != 0
+    }
+
+    /// Whether the host can encode HEVC, 8-bit or 10-bit.
+    pub fn encodes_hevc(&self) -> bool {
+        const HEVC: u32 = 0x100;
+        self.codec_support & (HEVC | HEVC_MAIN10) != 0
     }
 }
 
@@ -533,6 +540,18 @@ mod tests {
         assert!(host(0x1F0301).encodes_hdr());
         // H.264 and 8-bit HEVC only.
         assert!(!host(0x101).encodes_hdr());
+    }
+
+    #[test]
+    fn a_host_encodes_hevc_when_it_has_eight_or_ten_bit_hevc() {
+        let host = |codec_support| ServerInfo { name: String::new(), unique_id: String::new(), mac: String::new(),
+            app_version: String::new(), https_port: 0, paired: true, current_app: 0, codec_support };
+        assert!(host(0x1F0301).encodes_hevc());
+        assert!(host(0x101).encodes_hevc());
+        assert!(host(0x200).encodes_hevc());
+        // H.264 only, and a host that names no codecs.
+        assert!(!host(0x1).encodes_hevc());
+        assert!(!host(0).encodes_hevc());
     }
 
     #[test]
