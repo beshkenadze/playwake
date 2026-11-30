@@ -194,11 +194,59 @@ impl Preferences {
         match self.language {
             Language::Russian => true,
             Language::English => false,
-            Language::System => ["LC_ALL", "LC_MESSAGES", "LANG"].iter()
-                .find_map(|var| env::var(var).ok().filter(|value| !value.is_empty()))
-                .is_some_and(|value| value.starts_with("ru")),
+            Language::System => {
+                #[cfg(target_os = "linux")]
+                let steam = steam_interface_language();
+                #[cfg(not(target_os = "linux"))]
+                let steam = None;
+                let locales = ["LC_ALL", "LC_MESSAGES", "LANG", "LANGUAGE"].into_iter()
+                    .filter_map(|var| env::var(var).ok());
+                system_is_russian(steam, locales)
+            }
         }
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn steam_language(registry: &str) -> Option<&str> {
+    registry.lines().find_map(|line| {
+        let (key, rest) = line.trim_start().strip_prefix('"')?.split_once('"')?;
+        if !key.eq_ignore_ascii_case("language") {
+            return None;
+        }
+        let (language, _) = rest.trim_start().strip_prefix('"')?.split_once('"')?;
+        (!language.is_empty()).then_some(language)
+    })
+}
+
+fn system_is_russian(steam: Option<&str>, locales: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
+    if let Some(language) = steam {
+        return language.eq_ignore_ascii_case("russian");
+    }
+    locales.into_iter().find(|value| !value.as_ref().is_empty())
+        .is_some_and(|value| value.as_ref().split(['_', '-', '.', '@', ':'])
+            .next().is_some_and(|language| language.eq_ignore_ascii_case("ru")))
+}
+
+#[cfg(target_os = "linux")]
+fn steam_interface_language() -> Option<&'static str> {
+    // The UI reads this preference while rendering. Steam's language is read
+    // once per process; relaunch Playwake after changing it in Steam.
+    static STEAM_LANGUAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    STEAM_LANGUAGE.get_or_init(|| {
+        let home = PathBuf::from(env::var_os("HOME").filter(|home| !home.is_empty())?);
+        let registry = steam_registry_path(&home)?;
+        let contents = fs::read(registry).ok()?;
+        let contents = String::from_utf8_lossy(&contents);
+        steam_language(&contents).map(str::to_owned)
+    }).as_deref()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn steam_registry_path(home: &Path) -> Option<PathBuf> {
+    [".steam/registry.vdf", ".local/share/Steam/registry.vdf"]
+        .map(|registry| home.join(registry))
+        .into_iter().find(|path| path.is_file())
 }
 
 pub fn load_preferences() -> Preferences {
@@ -511,6 +559,39 @@ fn clear_at(session: &Path, migration_pending: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_interface_language_precedes_the_locale() {
+        let russian = r#"
+            "Registry"
+            {
+                "language"      "russian"
+            }
+        "#;
+        let english = r#""Language" "english""#;
+        assert!(system_is_russian(steam_language(russian), ["en_US.UTF-8"]));
+        assert!(!system_is_russian(steam_language(english), ["ru_RU.UTF-8"]));
+        assert!(system_is_russian(None, ["", "", "ru_RU.UTF-8", ""]));
+        assert!(!system_is_russian(None, ["", "", "", ""]));
+        assert!(system_is_russian(None, ["", "", "", "ru:en"]));
+        assert!(!system_is_russian(None, ["C", "ru_RU.UTF-8", "", ""]));
+        assert_eq!(steam_language(r#"// "language" "russian""#), None);
+        assert_eq!(steam_language(r#""language" """#), None);
+    }
+
+    #[test]
+    fn steam_registry_has_two_locations_in_priority_order() {
+        let home = tempfile::tempdir().unwrap();
+        let primary = home.path().join(".steam/registry.vdf");
+        let fallback = home.path().join(".local/share/Steam/registry.vdf");
+        assert_eq!(steam_registry_path(home.path()), None);
+        fs::create_dir_all(fallback.parent().unwrap()).unwrap();
+        fs::write(&fallback, "").unwrap();
+        assert_eq!(steam_registry_path(home.path()), Some(fallback));
+        fs::create_dir_all(primary.parent().unwrap()).unwrap();
+        fs::write(&primary, "").unwrap();
+        assert_eq!(steam_registry_path(home.path()), Some(primary));
+    }
 
     fn state(names: &[&str]) -> (tempfile::TempDir, PathBuf, PathBuf) {
         let root = tempfile::tempdir().unwrap();

@@ -11,9 +11,34 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 # The launcher runs the Bash script stored in the #| comments below.
 #| set -euo pipefail
 #|
+#| steam_language() {
+#|     local registry line pair='^[[:space:]]*"([^"]+)"[[:space:]]*"([^"]+)"'
+#|     registry="$HOME/.steam/registry.vdf"
+#|     if [[ ! -f $registry ]]; then
+#|         registry="$HOME/.local/share/Steam/registry.vdf"
+#|     fi
+#|     [[ -f $registry && -r $registry ]] || return 1
+#|     while IFS= read -r line || [[ -n $line ]]; do
+#|         if [[ $line =~ $pair && ${BASH_REMATCH[1],,} == language ]]; then
+#|             printf '%s' "${BASH_REMATCH[2],,}"
+#|             return 0
+#|         fi
+#|     done < "$registry"
+#|     return 1
+#| }
+#|
+#| russian=0
+#| if steam_locale=$(steam_language); then
+#|     [[ $steam_locale != russian ]] || russian=1
+#| else
+#|     locale=${LANG:-${LANGUAGE:-}}
+#|     locale=${locale%%[_.@:-]*}
+#|     [[ ${locale,,} != ru ]] || russian=1
+#| fi
+#|
 #| # The desktop entry and headless tests use the same script.
 #| t() {
-#|     if [[ ${LANG:-} == ru* ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+#|     if [[ $russian == 1 ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi
 #| }
 #|
 #| title=$(t 'Playwake Installer' 'Установщик Playwake')

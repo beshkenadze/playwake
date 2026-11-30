@@ -73,6 +73,18 @@ grep -F 'Установленная версия: 1.2.3.' "$work/cancelled.log"
 grep -F 'Обновить до 1.2.4' "$work/cancelled.log"
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["version"] == "1.2.3"' "$dest/install.json"
 
+mkdir -p "$HOME/.steam"
+printf '"language"\t"russian"' > "$HOME/.local/share/Steam/registry.vdf"
+printf 'n\n' | LANG=en_US.UTF-8 bash "$installer" --no-gui --dir "$dest" > "$work/steam-ru.log"
+grep -F 'Добро пожаловать!' "$work/steam-ru.log"
+printf '"Language" "english"\n' > "$HOME/.steam/registry.vdf"
+printf 'n\n' | LANG=ru_RU.UTF-8 bash "$installer" --no-gui --dir "$dest" > "$work/steam-en.log"
+grep -F 'Welcome! Playwake release:' "$work/steam-en.log"
+mv "$HOME/.steam/registry.vdf" "$work/primary-registry.vdf"
+mv "$HOME/.local/share/Steam/registry.vdf" "$work/fallback-registry.vdf"
+printf 'n\n' | LANG='' LANGUAGE=ru:en bash "$installer" --no-gui --dir "$dest" > "$work/language-ru.log"
+grep -F 'Добро пожаловать!' "$work/language-ru.log"
+
 # Build a matching LSFG asset and pin its digest in the extracted test copy.
 layer="$work/fake-layer"
 manifest=VkLayer_LSFGVK_frame_generation.json
