@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 APP="$ROOT/build/DerivedData-catalyst/Build/Products/Debug-maccatalyst/Playwake.app"
-BUNDLE="io.github.beshkenadze.playwake.ios"
+BUNDLE="app.bshk.playwake"
 LOG="$HOME/Documents/lab.log"
 
 HEIGHT=1080

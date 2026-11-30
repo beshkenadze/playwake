@@ -93,6 +93,65 @@ On Mac Catalyst the GameController framework only exposes controllers to the
 focused app, so a pad that was connected before launch is adopted as soon as
 the Playwake window is focused (the app polls for it once per second).
 
+## Release
+
+The version is the newest `v*` tag reachable from HEAD (`v0.2.0` gives
+`0.2.0`); the build number is `git rev-list --count HEAD`. Both scripts refuse
+uncommitted changes and shallow clones. Commit before each run: TestFlight and
+Zamok each accept a build number only once. Release from `main` only: another
+branch can reach the same commit count at a different commit.
+`bash ios/scripts/tests/release-common-test.sh` checks these rules.
+
+Secrets come from 1Password through AgentVault (`agentvault.yaml`, profile
+`apple-release`): the App Store Connect API key id and issuer from
+`Developer/App Store Connect Notary Key`, the Zamok key from
+`Private/Zamok`. The API key's private part is the file
+`~/.appstoreconnect/private_keys/AuthKey_<key id>.p8`. The Developer ID
+Application certificate must be in the login keychain.
+
+**iOS → TestFlight.** Once, by hand, create the App Store Connect record
+(Apple ID with 2FA; Apple's API cannot create apps):
+`scripts/create-app-record.sh <apple-id>`. Then:
+
+```sh
+av run --profile apple-release -- ios/scripts/release-testflight.sh             # archive + upload
+av run --profile apple-release -- ios/scripts/release-testflight.sh --no-upload # archive + signed .ipa only
+```
+
+The build is marked for internal testing only; external groups and App Store
+review stay manual decisions. With only an API key Xcode would sign with a
+cloud-managed certificate, which this key may not use, so `fastlane sigh`
+makes (or reuses) the profile `Playwake App Store` for an Apple Distribution
+certificate in the login keychain, and the export signs with that certificate.
+Needs `fastlane` and `jq`.
+
+**Mac → Zamok + Sparkle.** The Mac app is the Catalyst build, arm64 only,
+outside the Mac App Store (an app that updates itself is not allowed there).
+
+```sh
+av run --profile apple-release -- ios/scripts/release-mac.sh             # build, sign, notarize, DMG, Zamok draft
+av run --profile apple-release -- ios/scripts/release-mac.sh --no-upload # build and sign only
+```
+
+The script builds without signing, signs nested code first with Developer ID
+and the hardened runtime (`scripts/sign-mac-app.py`), then `zamokctl`
+notarizes, staples, packs a DMG and uploads a **draft**. It never publishes.
+After approval, publish exactly that draft:
+`zamokctl promote --config ios/zamok.config.json --short-version <v> --version <build>`.
+The feed `https://dl.bshk.app/products/playwake/appcast/stable.xml` exists
+after the first publication.
+Zamok drafts do not record the app's `LSMinimumSystemVersion` (14.0). That
+matters only once a release raises it: then set the draft's
+`minimumSystemVersion` before promotion, as Undersong's
+`Scripts/set-release-minimum.py` does.
+
+Sparkle has no Mac Catalyst build. The macOS bundle `PlaywakeMacUpdater`
+links it and carries `Sparkle.framework` inside; the Catalyst app embeds the
+bundle in `Contents/PlugIns` and loads it at launch (`App/MacUpdater.swift`),
+which adds **Check for Updates…** to the app menu and daily checks. Debug
+builds and iOS do not load it. `SUPublicEDKey` in `Info.plist` is the public
+half of the Zamok product's `SPARKLE_UPDATE` key; Zamok keeps the private half.
+
 ## Latency lab
 
 `-autolab` sends synthetic 720p60 frames through H.264 encode, transport,
@@ -138,7 +197,7 @@ The sign-in (`playwake-session.json`, with the refresh token), the
 preferences, the paired PCs with the client's GameStream key
 (`playwake-session.pc.json`), the cloud catalogue and the covers are kept in
 `Library/Application Support/<bundle id>`: on a Mac, outside the sandbox,
-`~/Library/Application Support/io.github.beshkenadze.playwake.ios`. The
+`~/Library/Application Support/app.bshk.playwake`. The
 directory is `0700`, the files `0600`, and the directory is excluded from
 backups. `StateDirectory` picks it and the
 core keeps every file beside the session file.
@@ -151,6 +210,14 @@ be repeated. A file that cannot be written (a full disk) stays as well, and
 the next launch tries again. Documents is not read again once a launch has
 written everything it could read. The covers are a cache
 and are fetched again; the old `covers` directory is left alone.
+
+The bundle id was `io.github.beshkenadze.playwake.ios` before
+`app.bshk.playwake`. On a Mac a build under the new id takes the state from
+`~/Library/Application Support/io.github.beshkenadze.playwake.ios` instead of
+Documents when a build under the old id left it there, the same way, once.
+It also copies the old id's settings (UserDefaults) that the new id does not
+have yet. An iPhone or iPad keeps each id's data apart: there the new id
+starts empty.
 
 The Debug-only diagnostics stay in Documents: `lab.log`, `ui-snapshot.png`
 (`-uiSnapshot`) and `remote/` (`-remote`). `-stateDir <path>` (Debug, relative
@@ -183,3 +250,6 @@ to the temporary directory) uses another directory and moves nothing.
   right-stick camera on the console.
 * `NSLocalNetworkUsageDescription` is required and already set; libwebrtc
   prompts on the first UDP socket.
+* `NSCameraUsageDescription` is set although the app never uses the camera:
+  libwebrtc references the camera APIs, and App Store processing rejects a
+  build without it (ITMS-90683).

@@ -1,0 +1,16 @@
+# AgentVault profiles for the iOS and Mac releases. References only, no values.
+# The 1Password vaults are the source of truth for these secrets.
+profiles:
+  # App Store Connect API key: TestFlight uploads, signing assets, notarization.
+  # Its private key is the file ~/.appstoreconnect/private_keys/AuthKey_<ASC_KEY_ID>.p8.
+  # Zamok: Mac drafts and their Sparkle signatures.
+  apple-release:
+    ASC_KEY_ID:
+      ref: av://1p/Developer/App Store Connect Notary Key/key-id
+      tier: normal
+    ASC_ISSUER_ID:
+      ref: av://1p/Developer/App Store Connect Notary Key/issuer-id
+      tier: normal
+    ZAMOK_API_KEY:
+      ref: av://1p/Private/Zamok/api-key
+      tier: normal

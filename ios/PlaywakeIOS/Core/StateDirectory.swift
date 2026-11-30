@@ -16,12 +16,43 @@ struct StateDirectory: Equatable {
         return resolve(arguments: ProcessInfo.processInfo.arguments,
                        applicationSupport: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
                        temporary: files.temporaryDirectory,
-                       bundleIdentifier: Bundle.main.bundleIdentifier ?? "io.github.beshkenadze.playwake.ios")
+                       bundleIdentifier: Bundle.main.bundleIdentifier ?? "app.bshk.playwake")
     }
 
+    /// The bundle id of builds before app.bshk.playwake.
+    static let legacyBundleIdentifier = "io.github.beshkenadze.playwake.ios"
+
     /// Where older builds kept the state.
-    static var documents: URL {
-        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+    static var migrationSource: URL {
+        let files = FileManager.default
+        return migrationSource(applicationSupport: files.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0],
+                               documents: files.urls(for: .documentDirectory, in: .userDomainMask)[0])
+    }
+
+    /// The directory of the old bundle id when a build under it kept its state
+    /// there: on a Mac, Application Support is shared, so the new id can take
+    /// it. Otherwise Documents, where builds before that kept the state.
+    static func migrationSource(applicationSupport: URL, documents: URL) -> URL {
+        let legacy = applicationSupport.appendingPathComponent(legacyBundleIdentifier, isDirectory: true)
+        // Any state file, or the mark of a finished move: a launch can stop
+        // after moving some of the files.
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: legacy.path)) ?? []
+        return names.contains { $0.hasPrefix("playwake-session.") } ? legacy : documents
+    }
+
+    /// Copies the saved settings of the old bundle id that the domain `name`
+    /// has not saved, once. Launch arguments and registered defaults are not
+    /// saved settings, so only the saved domain is compared. Only a Mac app can
+    /// read another app's settings; on iOS the old domain reads as empty.
+    static func migrateDefaults(from old: String = legacyBundleIdentifier,
+                                to name: String = Bundle.main.bundleIdentifier ?? "app.bshk.playwake",
+                                in defaults: UserDefaults = .standard) {
+        let done = "PlaywakeDefaultsMigratedFrom"
+        var saved = defaults.persistentDomain(forName: name) ?? [:]
+        guard old != name, saved[done] == nil else { return }
+        saved.merge(defaults.persistentDomain(forName: old) ?? [:]) { kept, _ in kept }
+        saved[done] = old
+        defaults.setPersistentDomain(saved, forName: name)
     }
 
     static func resolve(arguments: [String], applicationSupport: URL, temporary: URL,

@@ -1,0 +1,7 @@
+{
+  "zamok": {
+    "product": "playwake",
+    "channel": "STABLE",
+    "endpoint": "https://zamok01.bshk.app"
+  }
+}

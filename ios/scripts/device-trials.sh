@@ -15,7 +15,7 @@ set -eu
 IOS_ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DEVICE=${DEVICE:?set DEVICE to the iPhone UDID}
 HEIGHT=${1:-720}
-BUNDLE=io.github.beshkenadze.playwake.ios
+BUNDLE=app.bshk.playwake
 OUT="$IOS_ROOT/build/device-trials"
 LOG="$OUT/console.log"
 APP="$IOS_ROOT/build/DerivedData-device/Build/Products/Debug-iphoneos/Playwake.app"
