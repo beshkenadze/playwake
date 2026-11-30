@@ -5,6 +5,14 @@ on:
     tags: ['v*']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
+# Serialize build number allocation through the TestFlight upload.
+concurrency:
+  group: playwake-release
+  queue: max
+
 jobs:
   tarball:
     uses: ./.github/workflows/ci.yml
@@ -12,21 +20,138 @@ jobs:
   flatpak:
     uses: ./.github/workflows/linux.yml
 
+  validate-apple-tag:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
+      commits: ${{ steps.tag.outputs.commits }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        name: Check release tag and main ancestry
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF_NAME" == "v$version" ]]
+          git merge-base --is-ancestor HEAD origin/main
+          printf 'version=%s\ncommits=%s\n' "$version" "$(git rev-list --count HEAD)" >> "$GITHUB_OUTPUT"
+
+  apple-build-number:
+    needs: validate-apple-tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: apple-release
+    outputs:
+      build: ${{ steps.number.outputs.build }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - id: number
+        name: Allocate a build number above App Store Connect
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          COMMITS: ${{ needs.validate-apple-tag.outputs.commits }}
+        run: |
+          number=$(ruby ios/scripts/asc-release.rb next-build "$((COMMITS + GITHUB_RUN_ATTEMPT - 1))")
+          echo "build=$number" >> "$GITHUB_OUTPUT"
+          echo "Apple build: $number" >> "$GITHUB_STEP_SUMMARY"
+
+  ios:
+    name: Sign and upload iOS to TestFlight
+    needs: apple-build-number
+    runs-on: macos-15
+    timeout-minutes: 45
+    environment: apple-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-apple
+      - run: ios/scripts/ci-sign-and-release.sh ios
+        env:
+          PLAYWAKE_RELEASE_TAG: ${{ github.ref_name }}
+          PLAYWAKE_RELEASE_BUILD: ${{ needs.apple-build-number.outputs.build }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
+          APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
+          APPLE_APP_STORE_PROFILE_BASE64: ${{ secrets.APPLE_APP_STORE_PROFILE_BASE64 }}
+
+  testflight-internal:
+    needs: [validate-apple-tag, apple-build-number, ios]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: apple-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Wait for Apple processing and assign the build to Internal
+        env:
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          VERSION: ${{ needs.validate-apple-tag.outputs.version }}
+          BUILD: ${{ needs.apple-build-number.outputs.build }}
+        run: ruby ios/scripts/asc-release.rb distribute "$VERSION" "$BUILD"
+
+  mac:
+    name: Sign, notarize and draft Mac release in Zamok
+    needs: [apple-build-number, ios]
+    runs-on: macos-15
+    timeout-minutes: 60
+    environment: apple-release
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup-apple
+      - name: Install Zamok CLI
+        run: |
+          tool_dir=$(mktemp -d "$RUNNER_TEMP/playwake-zamok.XXXXXX")
+          cd "$tool_dir"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/bshk-app/homebrew-tap/releases/download/zamokctl-1.10.1/zamokctl-1.10.1-macos-arm64.tar.gz \
+            -o zamokctl.tar.gz
+          printf '%s  zamokctl.tar.gz\n' f227c8b546f85b3f88ab541190516e6218dadff4f6ad8ff3d12a10d3a58101d2 | shasum -a 256 -c -
+          tar -xzf zamokctl.tar.gz
+          ./zamokctl --version
+          echo "$tool_dir" >> "$GITHUB_PATH"
+      - run: ios/scripts/ci-sign-and-release.sh mac
+        env:
+          PLAYWAKE_RELEASE_TAG: ${{ github.ref_name }}
+          PLAYWAKE_RELEASE_BUILD: ${{ needs.apple-build-number.outputs.build }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
+          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          ZAMOK_API_KEY: ${{ secrets.ZAMOK_API_KEY }}
   # Publish once with every artifact: immutable releases reject asset
   # uploads after publication, so two independent publishers race and lose.
   release:
     needs: [tarball, flatpak]
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: playwake-steamos-x86_64
           path: dist
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: playwake-linux-x86_64
           path: dist
@@ -35,7 +160,7 @@ jobs:
         working-directory: dist
         run: sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop > SHA256SUMS
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           files: |
             dist/*.tar.gz

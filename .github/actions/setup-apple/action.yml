@@ -1,0 +1,37 @@
+name: Set up Apple builds
+description: Select Xcode and install Tuist and the Apple Rust targets
+runs:
+  using: composite
+  steps:
+    - name: Select Xcode and Rust versions
+      shell: bash
+      run: |
+        test -d /Applications/Xcode_26.2.app/Contents/Developer
+        echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+        echo 'RUSTUP_TOOLCHAIN=1.93.1' >> "$GITHUB_ENV"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: Install Tuist and Rust targets
+      shell: bash
+      run: |
+        xcodebuild -version
+        xcodebuild -version | grep -Fx 'Build version 17C52'
+        rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
+          -t aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi
+        tool_dir=$(mktemp -d "$RUNNER_TEMP/playwake-tools.XXXXXX")
+        curl --fail --silent --show-error --location --retry 3 \
+          https://github.com/tuist/tuist/releases/download/4.206.0/tuist.zip \
+          -o "$tool_dir/tuist.zip"
+        (cd "$tool_dir" && printf '%s  tuist.zip\n' \
+          4214560b37dc99713968ed26ed109cad6c854d501216092724717fe6125f8561 | shasum -a 256 -c -)
+        unzip -q "$tool_dir/tuist.zip" -d "$tool_dir"
+        echo "$tool_dir" >> "$GITHUB_PATH"
+
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          ios-core/target
+        key: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode26.2-rust1.93.1-${{ hashFiles('ios-core/Cargo.lock', 'ios-core/src/**', 'core/src/**', 'gamestream/src/**') }}
+        restore-keys: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode26.2-rust1.93.1-

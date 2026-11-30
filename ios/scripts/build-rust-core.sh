@@ -29,7 +29,7 @@ fi
 LIBS=""
 for target in $TARGETS; do
     echo "note: building playwake-ios-core for $target ($PROFILE)" >&2
-    ( cd "$CRATE" && cargo build --target "$target" $PROFILE_FLAG )
+    ( cd "$CRATE" && cargo build --locked --target "$target" $PROFILE_FLAG )
     lib="$CRATE/target/$target/$PROFILE/libplaywake_ffi.a"
     if [ ! -f "$lib" ]; then
         echo "error: missing $lib" >&2

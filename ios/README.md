@@ -95,6 +95,8 @@ the Playwake window is focused (the app polls for it once per second).
 
 ## Release
 
+For GitHub Actions and its signing setup, see [Apple CI](../docs/apple-ci.md).
+
 The version is the newest `v*` tag reachable from HEAD (`v0.2.0` gives
 `0.2.0`); the build number is `git rev-list --count HEAD`. Both scripts refuse
 uncommitted changes and shallow clones. Commit before each run: TestFlight and
