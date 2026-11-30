@@ -5,11 +5,12 @@
 <h1 align="center">Playwake</h1>
 
 <p align="center">
-  A native Xbox Remote Play and Xbox Cloud Gaming client for SteamOS and Linux.
+  Stream from your Xbox, Xbox Cloud Gaming and your own PC on SteamOS and Linux.
 </p>
 
 <p align="center">
-  <a href="https://github.com/beshkenadze/playwake/releases">Download for SteamOS</a>
+  <a href="https://github.com/beshkenadze/playwake/releases/latest/download/Playwake-Installer.desktop">Download the SteamOS installer</a>
+  · <a href="https://github.com/beshkenadze/playwake/releases">All downloads</a>
   · <a href="#controls">Controls</a>
   · <a href="docs/development.md">Build from source</a>
 </p>
@@ -20,7 +21,10 @@
 
 In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https://github.com/beshkenadze/playwake/releases).
 
-### Desktop installer
+### Desktop installer (recommended)
+
+One file, like the Decky Loader installer. It downloads the latest release, checks its SHA-256, installs Playwake without `sudo` and adds it to Steam with full artwork.
+
 
 1. Download `Playwake-Installer.desktop`. If the browser adds `.download`, remove that suffix.
 2. Double-click the file in Dolphin and choose **Execute** if prompted. If it opens as text, use **Properties → Permissions → Is executable**, then double-click again.
@@ -39,15 +43,17 @@ In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https:
 2. In desktop Steam, choose **Games → Add a Non-Steam Game to My Library**, select **Playwake**, and add it.
 3. Return to **Game Mode → Library → Non-Steam** and open **Playwake**.
 
-Sign in with Microsoft by scanning the QR code or opening the sign-in page in your browser.
+Sign in with Microsoft by scanning the QR code or opening the sign-in page in your browser. Playwake follows the Steam interface language, then the system language; **Settings** can set it.
+
+To uninstall an installer or archive install, run `packaging/uninstall.sh` from the release archive.
 
 ## Play your way
 
 - **Remote Play.** Wake and stream from your Xbox. Enable auto-connect to start streaming when exactly one console is available.
 - **Xbox Cloud Gaming.** Browse the cloud catalog and launch a title from its own tab.
-- **PC games.** The **PC** tab finds PCs that run [Sunshine](https://github.com/LizardByte/Sunshine) on your network. Choose a PC to pair it: Playwake shows a PIN that you enter in the Sunshine web UI, once. After that the tab lists the PC's apps, and a stream plays in Playwake's own player with the same overlay, stats and controller handling as an Xbox stream. Playwake asks the PC for this device's resolution and refresh rate. The bitrate is Auto by default: Moonlight's default for the stream's size and rate, at most 100 Mbps; **Settings → Video → Bitrate from a PC** sets one from 5 to 150 Mbps instead. Video is HEVC where the device decodes it in hardware and the PC encodes it, H.264 otherwise. On an HDR screen, such as the Steam Deck OLED under Gamescope, an iPhone 15 Pro or a MacBook Pro, a PC that encodes 10-bit HEVC streams in HDR; **HDR from a PC** in the settings turns that off. `ALLY_PC_CODEC=h264` or `hevc` forces an SDR codec on SteamOS for debugging. Before a start would end another app that the PC still runs, Playwake asks.
-- **Fullscreen video.** Hardware decoding where available, configurable bitrate and resolution, Fit or Lanczos scaling, and optional Vulkan frame generation via [lsfg-vk](https://lsfg-vk.dev/).
-- **Live diagnostics.** See the negotiated resolution, actual bitrate, decoded and presented FPS, available RTT, video delay, and separate network and client frame-drop counters.
+- **PC games.** The **PC** tab finds PCs that run [Sunshine](https://github.com/LizardByte/Sunshine) or Vibeshine on your network. Choose a PC to pair it: Playwake shows a PIN that you enter in the Sunshine web UI, once. After that the tab lists the PC's apps, and a stream plays in Playwake's own player with the same overlay, stats and controller handling as an Xbox stream. Playwake asks the PC for this device's resolution and refresh rate. The bitrate is Auto by default: Moonlight's default for the stream's size and rate, at most 100 Mbps; **Settings → Video → Bitrate from a PC** sets one from 5 to 150 Mbps instead. Video is HEVC where the device decodes it in hardware and the PC encodes it, H.264 otherwise. On an HDR screen, such as the Steam Deck OLED under Gamescope, an iPhone 15 Pro or a MacBook Pro, a PC that encodes 10-bit HEVC streams in HDR; **HDR from a PC** in the settings turns that off. `ALLY_PC_CODEC=h264` or `hevc` forces an SDR codec on SteamOS for debugging. A game that already runs on the PC appears once, under **Running on PC**, with **Resume** and **Quit**; the rest are under **All games**. Before a start would end another app that the PC still runs, Playwake asks. A dropped PC stream reconnects by itself up to three times.
+- **Fullscreen video.** Hardware decoding on AMD and Intel (VA-API) and NVIDIA (NVDEC), with software decoding as the fallback. Playwake ships a patched GStreamer codec library so that hardware H.264 decoding hands each frame on at once instead of one frame late. Configurable bitrate and resolution, Fit or Lanczos scaling that keeps the picture's shape, and optional Vulkan frame generation via [lsfg-vk](https://lsfg-vk.dev/); the desktop installer can set up its layer.
+- **Live diagnostics.** Compact or detailed statistics: codec and HDR, stream resolution and rate, requested and actual bitrate, decoded and presented FPS, RTT where known, video delay, and separate network and client frame-drop counters.
 
 ## Controls
 
@@ -57,11 +63,13 @@ Sign in with Microsoft by scanning the QR code or opening the sign-in page in yo
 | **D-pad / left stick** | Move focus. Press **Up** from the first row to reach the tabs |
 | **A / B** | Select or go back |
 | **View + Menu tapped together** | Open the Playwake stream overlay, with Xbox Guide, statistics, reconnect and end stream |
+| **View + Menu + LB + RB** | End the stream |
+| **View + LB + RB + X** | Switch statistics: off, compact, detailed |
 
 Tap both buttons at the same time; there is no need to hold them. The stream shows the overlay shortcut when it starts. On desktop, you can also right-click the video to open the overlay. See the [Linux setup guide](docs/development.md#lsfg-on-linux) for optional Lossless Scaling configuration.
 
 ## Project status
 
-SteamOS and Linux x86-64 are the current release target. The Flatpak and live Xbox streaming have been tested on ROG Ally. Windows and macOS support is in development.
+SteamOS and Linux x86-64 are the current release target, tested with live streams on the Steam Deck OLED and the ROG Ally. An iPhone, iPad and Mac app built on the same core is in TestFlight testing. Windows support is in development.
 
 Playwake uses Rust, GPUI Kit and GStreamer. The media worker includes code developed alongside Greenlight. See the [MIT license and attribution](LICENSE).
