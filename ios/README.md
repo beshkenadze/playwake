@@ -250,3 +250,6 @@ to the temporary directory) uses another directory and moves nothing.
   right-stick camera on the console.
 * `NSLocalNetworkUsageDescription` is required and already set; libwebrtc
   prompts on the first UDP socket.
+* `NSCameraUsageDescription` is set although the app never uses the camera:
+  libwebrtc references the camera APIs, and App Store processing rejects a
+  build without it (ITMS-90683).

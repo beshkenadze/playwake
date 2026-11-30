@@ -24,6 +24,8 @@
 	<true/>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Playwake never uses the camera. The streaming library it is built on includes camera support, so iOS asks for this note.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Playwake streams Xbox video from consoles on your local network.</string>
 	<key>SUEnableAutomaticChecks</key>
