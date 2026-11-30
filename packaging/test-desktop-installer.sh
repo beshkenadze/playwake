@@ -19,8 +19,12 @@ release="$work/release"
 mkdir -p "$release/tags"
 export PLAYWAKE_RELEASE_API="file://$release"
 export XDG_RUNTIME_DIR="$work"
+export HOME="$work/home"
+export XDG_DATA_HOME="$HOME/.local/share"
+export ALLY_LSFG_LAYER_DIR="$XDG_DATA_HOME/vulkan/implicit_layer.d"
+mkdir -p "$HOME/.local/share/Steam/userdata/123/config"
 unset DISPLAY WAYLAND_DISPLAY PLAYWAKE_RELEASE
-export LC_ALL=C
+export LC_ALL=C LANG=C
 
 make_release() {
     local version=$1 bundle="playwake-$1-steamos-x86_64"
@@ -49,7 +53,7 @@ mkdir "$launch_dir"
 printf 'raise RuntimeError("local modules must not be imported")\n' > "$launch_dir/json.py"
 run_installer() (
     cd -- "$launch_dir"
-    bash "$installer" --dir "$dest" --no-shortcut
+    bash "$installer" --yes --no-gui --dir "$dest" --no-shortcut "$@"
 )
 
 make_release 1.2.3
@@ -64,6 +68,76 @@ run_installer
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["version"] == "1.2.4"' "$dest/install.json"
 PLAYWAKE_RELEASE=v1.2.3 run_installer
 python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["version"] == "1.2.3"' "$dest/install.json"
+printf 'n\n' | LANG=ru_RU.UTF-8 bash "$installer" --no-gui --dir "$dest" > "$work/cancelled.log"
+grep -F 'Установленная версия: 1.2.3.' "$work/cancelled.log"
+grep -F 'Обновить до 1.2.4' "$work/cancelled.log"
+python3 -c 'import json, sys; assert json.load(open(sys.argv[1]))["version"] == "1.2.3"' "$dest/install.json"
+
+# Build a matching LSFG asset and pin its digest in the extracted test copy.
+layer="$work/fake-layer"
+manifest=VkLayer_LSFGVK_frame_generation.json
+layer_archive="$release/lsfg-vk-2.x.tar.xz"
+mkdir -p "$layer/lib" "$layer/share/vulkan/implicit_layer.d"
+printf 'fake Vulkan library\n' > "$layer/lib/liblsfg-vk-layer.so"
+printf '{"layer":{"name":"VK_LAYER_LSFGVK_frame_generation","library_path":"../../../lib/liblsfg-vk-layer.so"}}\n' \
+    > "$layer/share/vulkan/implicit_layer.d/$manifest"
+tar -cJf "$layer_archive" -C "$layer" .
+layer_digest=$(sha256sum < "$layer_archive")
+sed -e "s|^layer_url=.*|layer_url='file://$layer_archive'|" \
+    -e "s/^layer_sha=.*/layer_sha='${layer_digest%% *}'/" "$installer" > "$work/with-layer.sh"
+installer="$work/with-layer.sh"
+layer_manifest="$ALLY_LSFG_LAYER_DIR/$manifest"
+
+# Neither dependency exists. Install the layer, but leave the Steam purchase to the user.
+run_installer --lsfg > "$work/no-deps.log"
+test -L "$layer_manifest"
+test -s "$dest/lsfg-vk/liblsfg-vk-layer.so"
+grep -F 'LSFG: Lossless Scaling on the lsfg-vk branch is required.' "$work/no-deps.log"
+grep -Fx 'steam://store/993090' "$work/no-deps.log"
+mv "$layer_manifest" "$work/detached-layer-link"
+run_installer --lsfg
+test -L "$layer_manifest"
+
+# From here on a fresh LSFG download would fail checksum verification.
+printf 'corrupt asset' >> "$layer_archive"
+run_installer --lsfg > "$work/no-dll.log"
+grep -F 'LSFG: Lossless Scaling on the lsfg-vk branch is required.' "$work/no-dll.log"
+if grep -Fq 'Downloading and checking the LSFG Vulkan layer' "$work/no-dll.log"; then
+    echo 'error: installer redownloaded the LSFG layer when only the DLL was missing' >&2
+    exit 1
+fi
+dll="$HOME/.local/share/Steam/steamapps/common/Lossless Scaling/lsfg-vk.dll"
+mkdir -p -- "$(dirname -- "$dll")"
+printf 'fake steam dll\n' > "$dll"
+run_installer --no-lsfg > "$work/ready.log"
+grep -F 'LSFG: ready.' "$work/ready.log"
+if grep -Fq 'Downloading and checking the LSFG Vulkan layer' "$work/ready.log"; then
+    echo 'error: installer redownloaded the LSFG layer when both dependencies were present' >&2
+    exit 1
+fi
+
+"$dest/packaging/uninstall.sh" --yes --dir "$dest"
+test ! -L "$layer_manifest"
+test ! -e "$dest"
+test -s "$dll"
+
+# An unmanaged copy of the layer is preserved through installation and removal.
+mkdir -p "$ALLY_LSFG_LAYER_DIR"
+printf '%s\n' '{"layer":{"name":"VK_LAYER_LSFGVK_frame_generation","library_path":"liblsfg-vk-layer.so"}}' \
+    > "$layer_manifest"
+run_installer --lsfg
+test ! -e "$dest/lsfg-vk/registration"
+"$dest/packaging/uninstall.sh" --yes --dir "$dest"
+test -f "$layer_manifest"
+mv "$layer_manifest" "$work/unmanaged.json"
+
+if run_installer --lsfg > "$work/layer-mismatch.log" 2>&1; then
+    echo 'error: installer accepted an incorrect LSFG SHA-256' >&2
+    exit 1
+fi
+grep -F 'LSFG layer SHA-256 mismatch.' "$work/layer-mismatch.log"
+test ! -e "$dest"
+test ! -e "$layer_manifest"
 
 # Keep a valid archive paired with the wrong digest so tar errors cannot pass this test.
 (
@@ -85,7 +159,7 @@ if command -v gio >/dev/null; then
     cat > "$work/bin/gnome-terminal" <<'TERMINAL'
 #!/usr/bin/env bash
 case $1 in --|-e|-x) shift ;; esac
-"$@" > "$XDG_RUNTIME_DIR/launcher.log" 2>&1
+"$@" --yes --no-gui --no-shortcut > "$XDG_RUNTIME_DIR/launcher.log" 2>&1
 printf '%s\n' "$?" > "$XDG_RUNTIME_DIR/launcher.status.tmp"
 mv "$XDG_RUNTIME_DIR/launcher.status.tmp" "$XDG_RUNTIME_DIR/launcher.status"
 TERMINAL

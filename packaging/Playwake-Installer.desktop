@@ -11,14 +11,36 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 # The launcher runs the Bash script stored in the #| comments below.
 #| set -euo pipefail
 #|
-#| title='Playwake Installer'
-#| success='Return to Game Mode and find Playwake in Library → Non-Steam.'
-#| if [[ ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} == ru* ]]; then
-#|     success='Вернитесь в игровой режим, Playwake в библиотеке, раздел «Не из Steam».'
-#| fi
+#| # The desktop entry and headless tests use the same script.
+#| t() {
+#|     if [[ ${LANG:-} == ru* ]]; then printf '%s' "$2"; else printf '%s' "$1"; fi
+#| }
+#|
+#| title=$(t 'Playwake Installer' 'Установщик Playwake')
+#| cancel=$(t 'Cancel' 'Отмена')
+#| continue_label=$(t 'Continue' 'Продолжить')
+#|
+#| yes=0
+#| shortcut=1
+#| lsfg=0
+#| no_gui=0
+#| dir="$HOME/.local/share/playwake"
+#| while [[ $# -gt 0 ]]; do
+#|     case $1 in
+#|         --yes|-y) yes=1; shift ;;
+#|         --no-shortcut) shortcut=0; shift ;;
+#|         --lsfg) lsfg=1; shift ;;
+#|         --no-lsfg) lsfg=0; shift ;;
+#|         --no-gui) no_gui=1; shift ;;
+#|         --dir) [[ $# -gt 1 && $2 == /* ]] || { echo '--dir requires an absolute path' >&2; exit 2; }
+#|             dir=$2; shift 2 ;;
+#|         --help) echo 'Usage: installer [--yes] [--no-shortcut] [--lsfg|--no-lsfg] [--no-gui] [--dir ABSOLUTE_PATH]'; exit 0 ;;
+#|         *) printf 'Unknown option: %s\n' "$1" >&2; exit 2 ;;
+#|     esac
+#| done
 #|
 #| dialog=
-#| if [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
+#| if [[ $no_gui == 0 && -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]]; then
 #|     if command -v kdialog >/dev/null; then
 #|         dialog=kdialog
 #|     elif command -v zenity >/dev/null; then
@@ -31,7 +53,7 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     if [[ $dialog == kdialog ]]; then
 #|         kdialog --title "$title" --passivepopup "$1" 3 || true
 #|     elif [[ $dialog == zenity ]]; then
-#|         zenity --notification --text="$1" || true
+#|         zenity --notification --timeout=3 --text="$1" || true
 #|     fi
 #| }
 #|
@@ -44,8 +66,8 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|         [[ $result == --msgbox ]] && result=--info
 #|         zenity "$result" --title="$title" --text="$message" && return 0
 #|     fi
-#|     if [[ -t 0 ]]; then
-#|         read -r -t 60 -p 'Press Enter to close. ' || true
+#|     if [[ $yes == 0 && -t 0 ]]; then
+#|         read -r -t 60 -p "$(t 'Press Enter to close. ' 'Нажмите Enter, чтобы закрыть. ')" || true
 #|     fi
 #| }
 #|
@@ -54,9 +76,10 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     exit 1
 #| }
 #|
-#| [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] || fail 'Playwake requires Linux x86-64.'
+#| [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
+#|     fail "$(t 'Playwake requires Linux x86-64.' 'Для Playwake нужен Linux x86-64.')"
 #| for tool in curl python3 sha256sum tar flock; do
-#|     command -v "$tool" >/dev/null || fail "Required tool missing: $tool."
+#|     command -v "$tool" >/dev/null || fail "$(t "Required tool missing: $tool." "Не найдена программа $tool.")"
 #| done
 #|
 #| api=${PLAYWAKE_RELEASE_API:-https://api.github.com/repos/beshkenadze/playwake/releases}
@@ -68,19 +91,223 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #| elif [[ $requested =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 #|     endpoint="tags/$requested"
 #| else
-#|     fail 'PLAYWAKE_RELEASE must be latest or a tag such as v0.3.0.'
+#|     fail "$(t 'Use latest or a tag such as v0.3.0 in PLAYWAKE_RELEASE.' 'Укажите latest или тег, например v0.3.0, в PLAYWAKE_RELEASE.')"
 #| fi
 #|
-#| work=$(mktemp -d) || fail 'Could not create a temporary folder.'
+#| work=$(mktemp -d) || fail "$(t 'Could not create a temporary folder.' 'Не удалось создать временную папку.')"
 #| trap 'rm -rf -- "$work"' EXIT
 #| fetch() {
 #|     curl --disable --globoff --fail --silent --show-error --location \
-#|         --proto "$protocols" --proto-redir '=https' \
+#|         --proto "${3:-$protocols}" --proto-redir '=https' \
 #|         --connect-timeout 15 --max-time 300 --output "$2" -- "$1"
 #| }
 #|
-#| progress "Looking up the Playwake release ($requested)…"
-#| fetch "${api%/}/$endpoint" "$work/release.json" || fail 'Could not fetch the Playwake release.'
+#| manifest_name=VkLayer_LSFGVK_frame_generation.json
+#| layer_dir=${ALLY_LSFG_LAYER_DIR-${XDG_DATA_HOME:-$HOME/.local/share}/vulkan/implicit_layer.d}
+#| layer_url='https://github.com/PancakeTAS/lsfg-vk/releases/download/v2.0.0-dev/lsfg-vk-2.0.0-dev29-linux.tar.xz'
+#| layer_sha='1fa848ff601dce3d262eb3e41c86b47c15b0b93703ac49f8bca9776731cd4d64'
+#| steamapps="$HOME/.local/share/Steam/steamapps"
+#| dll=${ALLY_LSFG_DLL-${LSFGVK_DLL_PATH-$steamapps/common/Lossless Scaling/lsfg-vk.dll}}
+#| store_uri='steam://store/993090'
+#|
+#| detect_lsfg() {
+#|     local -a candidates
+#|     candidates=("$layer_dir")
+#|     if [[ ! -v ALLY_LSFG_LAYER_DIR ]]; then
+#|         local -a extra
+#|         IFS=: read -r -a extra <<< "${VK_ADD_IMPLICIT_LAYER_PATH:-}"
+#|         candidates=("${extra[@]}" "${candidates[@]}" /usr/local/share/vulkan/implicit_layer.d /usr/share/vulkan/implicit_layer.d)
+#|     fi
+#|     has_layer=0
+#|     has_dll=0
+#|     if python3 -I - "$manifest_name" "${candidates[@]}" <<'PY'
+#| import json
+#| import sys
+#| from pathlib import Path
+#|
+#| for directory in sys.argv[2:]:
+#|     try:
+#|         folder = Path(directory)
+#|         layer = json.loads((folder / sys.argv[1]).read_text())["layer"]
+#|         library = layer["library_path"]
+#|         if layer["name"] == "VK_LAYER_LSFGVK_frame_generation" and library:
+#|             if "/" not in library or (folder / library).is_file():
+#|                 sys.exit(0)
+#|     except (OSError, ValueError, KeyError, TypeError):
+#|         continue
+#| sys.exit(1)
+#| PY
+#|     then
+#|         has_layer=1
+#|     fi
+#|     [[ -f $dll && -s $dll ]] && has_dll=1
+#|     return 0
+#| }
+#|
+#| confirm() {
+#|     local message=$1 accept=$2 default_yes=${3:-0} answer choices='[y/N]'
+#|     if [[ $dialog == kdialog ]]; then
+#|         kdialog --title "$title" --yes-label "$accept" --no-label "$cancel" --yesno "$message"
+#|     elif [[ $dialog == zenity ]]; then
+#|         zenity --question --title="$title" --ok-label="$accept" --cancel-label="$cancel" --text="$message"
+#|     else
+#|         [[ $default_yes == 0 ]] || choices='[Y/n]'
+#|         printf '%s\n%s %s ' "$message" "$accept" "$choices"
+#|         read -r -t 120 answer &&
+#|             [[ $answer == [yY] || $answer == [дД] || ( -z $answer && $default_yes == 1 ) ]]
+#|     fi
+#| }
+#|
+#| choose_options() {
+#|     local prompt add_label fg_label result shortcut_state lsfg_state
+#|     local -a kde_rows gtk_rows
+#|     prompt=$(t 'Choose installation options.' 'Выберите параметры установки.')
+#|     add_label=$(t 'Add Playwake to Steam with artwork' 'Добавить Playwake в Steam с обложкой')
+#|     fg_label=$(t 'LSFG frame generation (doubles the stream frame rate)' 'Генерация кадров LSFG (удваивает частоту кадров стрима)')
+#|     if [[ $has_layer == 1 && $has_dll == 1 ]]; then
+#|         prompt+=$'\n'"☑ $fg_label — $(t 'ready' 'готово')"
+#|     elif [[ $has_layer == 0 && $has_dll == 0 ]]; then
+#|         prompt+=$'\n'"$(t 'LSFG needs the free Vulkan layer and Lossless Scaling on Steam.' 'Для LSFG нужны бесплатный слой Vulkan и Lossless Scaling в Steam.')"
+#|     elif [[ $has_layer == 0 ]]; then
+#|         prompt+=$'\n'"$(t 'LSFG needs the free Vulkan layer.' 'Для LSFG нужен бесплатный слой Vulkan.')"
+#|     else
+#|         prompt+=$'\n'"$(t 'LSFG needs Lossless Scaling on the lsfg-vk beta branch.' 'Для LSFG нужна Lossless Scaling на бета-ветке lsfg-vk.')"
+#|     fi
+#|
+#|     if [[ -z $dialog ]]; then
+#|         printf '%s\n' "$prompt"
+#|         if confirm "$add_label" "$(t 'Yes' 'Да')" "$shortcut"; then shortcut=1; else shortcut=0; fi
+#|         if [[ $has_layer == 0 || $has_dll == 0 ]]; then
+#|             if confirm "$fg_label" "$(t 'Yes' 'Да')" "$lsfg"; then lsfg=1; else lsfg=0; fi
+#|         fi
+#|         confirm "$(t 'Start installation?' 'Начать установку?')" "$continue_label"
+#|         return
+#|     fi
+#|
+#|     shortcut_state=off
+#|     [[ $shortcut == 0 ]] || shortcut_state=on
+#|     kde_rows=(steam "$add_label" "$shortcut_state")
+#|     gtk_rows=("$([[ $shortcut == 1 ]] && echo TRUE || echo FALSE)" "$add_label" steam)
+#|     if [[ $has_layer == 0 || $has_dll == 0 ]]; then
+#|         lsfg_state=off
+#|         [[ $lsfg == 0 ]] || lsfg_state=on
+#|         kde_rows+=(lsfg "$fg_label" "$lsfg_state")
+#|         gtk_rows+=("$([[ $lsfg == 1 ]] && echo TRUE || echo FALSE)" "$fg_label" lsfg)
+#|     fi
+#|     if [[ $dialog == kdialog ]]; then
+#|         result=$(kdialog --title "$title" --ok-label "$continue_label" --cancel-label "$cancel" \
+#|             --separate-output --checklist "$prompt" "${kde_rows[@]}") || return 1
+#|         result=${result//\"/}
+#|     else
+#|         result=$(zenity --list --checklist --title="$title" --ok-label="$continue_label" --cancel-label="$cancel" \
+#|             --width=680 --height=300 --text="$prompt" --column='' --column="$(t 'Option' 'Параметр')" \
+#|             --column=ID --hide-column=3 --print-column=3 --separator=$'\n' "${gtk_rows[@]}") || return 1
+#|     fi
+#|     shortcut=0
+#|     lsfg=0
+#|     while IFS= read -r option; do
+#|         case $option in steam) shortcut=1 ;; lsfg) lsfg=1 ;; esac
+#|     done <<< "$result"
+#| }
+#|
+#| prepare_layer() {
+#|     local digest
+#|     progress "$(t 'Downloading and checking the LSFG Vulkan layer…' 'Скачиваем и проверяем слой Vulkan для LSFG…')"
+#|     fetch "$layer_url" "$work/layer.tar.xz" ||
+#|         fail "$(t 'Could not download the LSFG layer.' 'Не удалось скачать слой LSFG.')"
+#|     digest=$(sha256sum < "$work/layer.tar.xz") || return 1
+#|     [[ ${digest%% *} == "$layer_sha" ]] ||
+#|         fail "$(t 'LSFG layer SHA-256 mismatch. Installation stopped.' 'Контрольная сумма слоя LSFG не совпала. Установка остановлена.')"
+#|     mkdir "$work/layer"
+#|     tar -xJf "$work/layer.tar.xz" -C "$work/layer" \
+#|         "./lib/liblsfg-vk-layer.so" "./share/vulkan/implicit_layer.d/$manifest_name"
+#| }
+#|
+#| register_layer() {
+#|     local home target registered owned="$dir/lsfg-vk"
+#|     home=$(realpath -- "$HOME") || return 1
+#|     target=$(realpath -m -- "$layer_dir") || return 1
+#|     [[ $target == "$home/"* && ! -L $owned ]] || return 1
+#|     mkdir -p -- "$target" || return 1
+#|     if [[ -d $owned ]]; then
+#|         IFS= read -r registered < "$owned/registration" || return 1
+#|         [[ $registered == "$target/$manifest_name" &&
+#|             -s $owned/$manifest_name && -s $owned/liblsfg-vk-layer.so ]] || return 1
+#|         ln -sT -- "$owned/$manifest_name" "$registered"
+#|         return
+#|     fi
+#|     mkdir -- "$owned" || return 1
+#|     if install -m 644 "$work/layer/lib/liblsfg-vk-layer.so" "$owned/liblsfg-vk-layer.so" &&
+#|         python3 -I - "$work/layer/share/vulkan/implicit_layer.d/$manifest_name" "$owned/$manifest_name" <<'PY'
+#| import json
+#| import sys
+#| from pathlib import Path
+#|
+#| source, target = map(Path, sys.argv[1:])
+#| manifest = json.loads(source.read_text())
+#| manifest["layer"]["library_path"] = str(target.parent / "liblsfg-vk-layer.so")
+#| # Playwake enables the layer explicitly for its media worker.
+#| manifest["layer"]["enable_environment"] = {"LSFGVK_ENV": "1"}
+#| target.write_text(json.dumps(manifest) + "\n")
+#| PY
+#|     then
+#|         if printf '%s\n' "$target/$manifest_name" > "$owned/registration" &&
+#|             ln -sT -- "$owned/$manifest_name" "$target/$manifest_name"; then
+#|             return 0
+#|         fi
+#|     fi
+#|     rm -rf -- "$owned"
+#|     return 1
+#| }
+#|
+#| wrap_old_uninstaller() {
+#|     local script="$dir/packaging/uninstall.sh" original="$dir/packaging/uninstall-playwake.sh"
+#|     [[ -f $dir/lsfg-vk/registration ]] || return 0
+#|     grep -Fq 'lsfg-vk/registration' "$script" && return 0
+#|     # Published bundles before the desktop onboarding lack layer cleanup.
+#|     # Preserve their uninstaller and remove only our registration after success.
+#|     cp -- "$script" "$original" || return 1
+#|     cat > "$work/uninstall.sh" <<'BASH'
+#| #!/usr/bin/env bash
+#| set -euo pipefail
+#| packaging=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
+#| dir=${packaging%/packaging}
+#| manifest="$dir/lsfg-vk/VkLayer_LSFGVK_frame_generation.json"
+#| link=
+#| if [[ -f $dir/lsfg-vk/registration ]]; then
+#|     IFS= read -r link < "$dir/lsfg-vk/registration" || true
+#| fi
+#| bash "$packaging/uninstall-playwake.sh" --dir "$dir" "$@"
+#| if [[ ! -e $dir/install.json && -n $link && $(readlink -- "$link" 2>/dev/null) == "$manifest" ]]; then
+#|     rm -- "$link"
+#| fi
+#| BASH
+#|     install -m 755 "$work/uninstall.sh" "$script"
+#| }
+#|
+#| steam_install_present() {
+#|     [[ -f $steamapps/appmanifest_993090.acf || -d "$steamapps/common/Lossless Scaling" ]]
+#| }
+#|
+#| show_store() {
+#|     local instruction=$1
+#|     [[ $yes == 0 ]] || return 0
+#|     steam_install_present && return 0
+#|     local store owned
+#|     store=$(t 'Open Steam Store' 'Открыть магазин Steam')
+#|     owned=$(t 'Already own it / Skip' 'Уже куплена / Пропустить')
+#|     if [[ $dialog == kdialog ]]; then
+#|         kdialog --title "$title" --yes-label "$store" --no-label "$owned" --yesno "$instruction" || return 0
+#|     elif [[ $dialog == zenity ]]; then
+#|         zenity --question --title="$title" --ok-label="$store" --cancel-label="$owned" --text="$instruction" || return 0
+#|     else
+#|         confirm "$instruction" "$store" || return 0
+#|     fi
+#|     xdg-open "$store_uri" || printf '%s\n' "$store_uri"
+#| }
+#|
+#| printf '%s\n' "$(t "Looking up the Playwake release ($requested)…" "Ищем релиз Playwake ($requested)…")"
+#| fetch "${api%/}/$endpoint" "$work/release.json" || fail "$(t 'Could not fetch the Playwake release.' 'Не удалось получить данные о релизе Playwake.')"
 #| assets=$(python3 -I - "$work/release.json" "$requested" <<'PY'
 #| import json
 #| import re
@@ -96,33 +323,114 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #| bundle = f"playwake-{tag[1:]}-steamos-x86_64"
 #| urls = {asset["name"]: asset["browser_download_url"] for asset in release["assets"]}
 #| archive = f"{bundle}.tar.gz"
-#| print(bundle, urls[archive], urls[f"{archive}.sha256"], sep="\n")
+#| print(tag[1:], bundle, urls[archive], urls[f"{archive}.sha256"], sep="\n")
 #| PY
-#| ) || fail 'The release is missing a SteamOS archive or its checksum.'
+#| ) || fail "$(t 'The release is missing a SteamOS archive or its checksum.' 'В релизе нет архива SteamOS или его контрольной суммы.')"
 #| mapfile -t release_assets <<< "$assets"
-#| bundle=${release_assets[0]}
+#| version=${release_assets[0]}
+#| bundle=${release_assets[1]}
 #| archive="$work/$bundle.tar.gz"
 #|
-#| progress "Downloading $bundle…"
-#| fetch "${release_assets[1]}" "$archive" || fail 'Could not download the SteamOS archive.'
-#| fetch "${release_assets[2]}" "$work/checksum" || fail 'Could not download the SHA-256 checksum.'
+#| detect_lsfg
+#| current=$(python3 -I - "$dir/install.json" <<'PY'
+#| import json
+#| import sys
 #|
-#| progress 'Checking SHA-256…'
+#| try:
+#|     with open(sys.argv[1]) as file:
+#|         data = json.load(file)
+#|     if data.get("app") == "playwake":
+#|         version = data.get("version")
+#|         if isinstance(version, str) and version.isascii() and all(c.isalnum() or c in ".+-_" for c in version):
+#|             print(version)
+#| except (OSError, ValueError, AttributeError):
+#|     pass
+#| PY
+#| )
+#| if [[ $yes == 0 ]]; then
+#|     welcome=$(t "Welcome! Playwake release: $version." "Добро пожаловать! Версия релиза Playwake: $version.")
+#|     action=$(t 'Install' 'Установить')
+#|     if [[ -n $current ]]; then
+#|         welcome+=$'\n'"$(t "Installed version: $current." "Установленная версия: $current.")"
+#|         if [[ $current != "$version" ]]; then
+#|             action=$(t "Update to $version" "Обновить до $version")
+#|         fi
+#|     fi
+#|     confirm "$welcome" "$action" || exit 0
+#|     choose_options || exit 0
+#| fi
+#|
+#| if [[ $lsfg == 1 && $has_layer == 0 ]]; then
+#|     prepare_layer || fail "$(t 'Could not unpack the LSFG layer.' 'Не удалось распаковать слой LSFG.')"
+#| fi
+#|
+#| install_args=(--yes --dir "$dir")
+#| [[ $shortcut == 1 ]] || install_args+=(--no-shortcut)
+#|
+#| progress "$(t "Downloading $bundle…" "Скачиваем $bundle…")"
+#| fetch "${release_assets[2]}" "$archive" || fail "$(t 'Could not download the SteamOS archive.' 'Не удалось скачать архив SteamOS.')"
+#| fetch "${release_assets[3]}" "$work/checksum" || fail "$(t 'Could not download the SHA-256 checksum.' 'Не удалось скачать контрольную сумму SHA-256.')"
+#|
+#| progress "$(t 'Checking SHA-256…' 'Проверяем SHA-256…')"
 #| read -r expected filename < "$work/checksum" || [[ -n ${expected:-} ]] ||
-#|     fail 'Invalid SHA-256 checksum file.'
+#|     fail "$(t 'Invalid SHA-256 checksum file.' 'Файл контрольной суммы SHA-256 повреждён.')"
 #| [[ $expected =~ ^[0-9a-fA-F]{64}$ && ${filename#\*} == "${archive##*/}" ]] ||
-#|     fail 'Invalid SHA-256 checksum file.'
-#| actual=$(sha256sum < "$archive") || fail 'Could not read the downloaded archive.'
-#| [[ ${actual%% *} == "${expected,,}" ]] || fail 'SHA-256 mismatch. Installation stopped.'
+#|     fail "$(t 'Invalid SHA-256 checksum file.' 'Файл контрольной суммы SHA-256 повреждён.')"
+#| actual=$(sha256sum < "$archive") || fail "$(t 'Could not read the downloaded archive.' 'Не удалось прочитать скачанный архив.')"
+#| [[ ${actual%% *} == "${expected,,}" ]] || fail "$(t 'SHA-256 mismatch. Installation stopped.' 'Контрольная сумма SHA-256 не совпала. Установка остановлена.')"
 #|
-#| progress 'Unpacking and installing Playwake… Steam may close briefly.'
-#| tar -xzf "$archive" -C "$work" || fail 'Could not unpack the SteamOS archive.'
+#| progress "$(t 'Unpacking and installing Playwake…' 'Распаковываем и устанавливаем Playwake…')"
+#| if [[ $shortcut == 1 ]]; then
+#|     progress "$(t 'Steam may close briefly.' 'Steam может ненадолго закрыться.')"
+#| fi
+#| tar -xzf "$archive" -C "$work" || fail "$(t 'Could not unpack the SteamOS archive.' 'Не удалось распаковать архив SteamOS.')"
 #| lock_dir=${XDG_RUNTIME_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
-#| mkdir -p -- "$lock_dir" || fail 'Could not prepare the installer lock.'
-#| exec 9> "$lock_dir/playwake-installer.lock" || fail 'Could not open the installer lock.'
-#| flock -n 9 || fail 'Another Playwake installer is already running.'
+#| mkdir -p -- "$lock_dir" || fail "$(t 'Could not prepare the installer lock.' 'Не удалось подготовить блокировку установщика.')"
+#| exec 9> "$lock_dir/playwake-installer.lock" || fail "$(t 'Could not open the installer lock.' 'Не удалось открыть блокировку установщика.')"
+#| flock -n 9 || fail "$(t 'Another Playwake installer is already running.' 'Установщик Playwake уже запущен.')"
 #| # Run away from the launch directory so Python in install.sh cannot import
 #| # files next to the downloaded .desktop. Steam must not inherit the lock.
-#| (cd / && bash "$work/$bundle/packaging/install.sh" --yes "$@") 9>&- ||
-#|     fail 'Playwake installation failed. See the terminal for details.'
-#| finish --msgbox "$success"
+#| (cd / && bash "$work/$bundle/packaging/install.sh" "${install_args[@]}") 9>&- ||
+#|     fail "$(t 'Playwake installation failed. See the terminal for details.' 'Установка Playwake завершилась ошибкой. Подробности в терминале.')"
+#| dir=$(realpath -- "$dir")
+#| layer_failed=0
+#| if [[ $lsfg == 1 && $has_layer == 0 ]]; then
+#|     if ! register_layer; then
+#|         layer_failed=1
+#|     fi
+#| fi
+#| wrap_old_uninstaller ||
+#|     fail "$(t 'Could not set up LSFG removal.' 'Не удалось настроить удаление слоя LSFG.')"
+#| exec 9>&-
+#|
+#| detect_lsfg
+#| summary=$(t "Playwake $version installed." "Playwake $version установлен.")
+#| if [[ $shortcut == 1 ]]; then
+#|     summary+=$'\n'"$(t 'Added Playwake to Steam with artwork.' 'Playwake добавлен в Steam с обложкой.')"
+#|     next=$(t 'Return to Game Mode: Library → Non-Steam → Playwake.' 'Вернитесь в игровой режим: Библиотека → Не из Steam → Playwake.')
+#| else
+#|     next=$(t "Launch Playwake via $dir/launch-steamos.sh." "Запускайте Playwake через $dir/launch-steamos.sh.")
+#| fi
+#| if [[ $has_layer == 1 && $has_dll == 1 ]]; then
+#|     summary+=$'\n'"$(t 'LSFG: ready. Turn on frame generation in Playwake settings.' 'LSFG: готово. Включите генерацию кадров в настройках Playwake.')"
+#| else
+#|     if [[ $layer_failed == 1 ]]; then
+#|         summary+=$'\n'"$(t 'LSFG: could not register the layer in the user folder.' 'LSFG: не удалось зарегистрировать слой в домашней папке.')"
+#|     elif [[ $has_layer == 0 ]]; then
+#|         summary+=$'\n'"$(t 'LSFG: the Vulkan layer is missing.' 'LSFG: нужен слой Vulkan.')"
+#|     fi
+#|     if [[ $has_dll == 0 ]]; then
+#|         summary+=$'\n'"$(t 'LSFG: Lossless Scaling on the lsfg-vk branch is required.' 'LSFG: нужна Lossless Scaling на ветке lsfg-vk.')"
+#|         if [[ $lsfg == 1 ]]; then
+#|             instruction=$(t \
+#|                 'In Steam, buy Lossless Scaling if needed. Open Properties → Betas, choose lsfg-vk, then install the app.' \
+#|                 'В Steam купите Lossless Scaling, если её ещё нет. Откройте Свойства → Бета-версии, выберите lsfg-vk и установите приложение.')
+#|             show_store "$instruction"
+#|             summary+=$'\n'"$instruction"
+#|             if [[ $yes == 1 || -z $dialog ]] && ! steam_install_present; then
+#|                 summary+=$'\n'"$store_uri"
+#|             fi
+#|         fi
+#|     fi
+#| fi
+#| finish --msgbox "$summary"$'\n\n'"$next"

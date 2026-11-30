@@ -56,7 +56,7 @@ start_steam() {
 }
 
 [[ $(uname -s) == Linux ]] || die "this uninstaller targets Linux/SteamOS"
-dir=$(cd -- "$dir" 2>/dev/null && pwd) || die "$dir does not exist"
+dir=$(cd -- "$dir" 2>/dev/null && pwd -P) || die "$dir does not exist"
 manifest="$dir/install.json"
 [[ -f "$manifest" ]] || die "$manifest not found; refusing to remove an unknown directory"
 python3 - "$manifest" "$dir" <<'PY' || die "manifest does not describe this directory"
@@ -105,6 +105,13 @@ if [[ -f "$dir/packaging/steam_shortcut.py" ]]; then
     python3 "$dir/packaging/steam_shortcut.py" uninstall --dir "$dir"
 else
     echo "warning: steam_shortcut.py missing; remove the Playwake shortcut in Steam manually"
+fi
+
+if [[ -f $dir/lsfg-vk/registration ]]; then
+    IFS= read -r layer_link < "$dir/lsfg-vk/registration" || true
+    if [[ -n $layer_link && $(readlink -- "$layer_link" 2>/dev/null) == "$dir/lsfg-vk/VkLayer_LSFGVK_frame_generation.json" ]]; then
+        rm -- "$layer_link"
+    fi
 fi
 
 rm -rf -- "$dir"

@@ -24,7 +24,8 @@ In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https:
 
 1. Download `Playwake-Installer.desktop`. If the browser adds `.download`, remove that suffix.
 2. Double-click the file in Dolphin and choose **Execute** if prompted. If it opens as text, use **Properties → Permissions → Is executable**, then double-click again.
-3. After the installer finishes, return to **Game Mode → Library → Non-Steam** and open **Playwake**. Run the same installer again to update.
+3. Keep the Steam shortcut selected to add Playwake with artwork. Select LSFG if you want help setting up frame generation.
+4. After the installer finishes, return to **Game Mode → Library → Non-Steam** and open **Playwake**. Run the same installer again to update.
 
 ### Archive
 
