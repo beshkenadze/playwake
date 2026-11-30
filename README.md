@@ -18,18 +18,27 @@
 
 ## Install on SteamOS
 
-1. In **Desktop Mode**, download `Playwake-steamos-x86_64.flatpak` from [GitHub Releases](https://github.com/beshkenadze/playwake/releases) and open it with **Discover**.
-2. Open **Playwake** and sign in with Microsoft. Scan the QR code or open the sign-in page in your browser.
-3. Choose a console under **Remote Play** or a title under **Xbox Cloud**. In desktop Steam, add **Playwake** as a non-Steam game to launch it from Gaming Mode.
+In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https://github.com/beshkenadze/playwake/releases).
 
-You can also install and start the downloaded bundle from a terminal.
+### Desktop installer
 
-```sh
-flatpak install --user ./Playwake-steamos-x86_64.flatpak
-flatpak run io.github.beshkenadze.Playwake
-```
+1. Download `Playwake-Installer.desktop`. If the browser adds `.download`, remove that suffix.
+2. Double-click the file in Dolphin and choose **Execute** if prompted. If it opens as text, use **Properties → Permissions → Is executable**, then double-click again.
+3. After the installer finishes, return to **Game Mode → Library → Non-Steam** and open **Playwake**. Run the same installer again to update.
 
-The Flatpak uses the Freedesktop 26.08 runtime. Cloud Gaming availability depends on your Microsoft account, subscription, and region.
+### Archive
+
+1. Download and extract `playwake-<version>-steamos-x86_64.tar.gz`.
+2. Open a terminal in the extracted folder and run `bash packaging/install.sh`. Allow it to close Steam briefly to add the shortcut and artwork.
+3. Return to **Game Mode → Library → Non-Steam** and open **Playwake**.
+
+### Flatpak
+
+1. Download `Playwake-steamos-x86_64.flatpak` and open it with **Discover** to install it.
+2. In desktop Steam, choose **Games → Add a Non-Steam Game to My Library**, select **Playwake**, and add it.
+3. Return to **Game Mode → Library → Non-Steam** and open **Playwake**.
+
+Sign in with Microsoft by scanning the QR code or opening the sign-in page in your browser.
 
 ## Play your way
 
