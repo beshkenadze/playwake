@@ -81,7 +81,7 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|
 #| progress "Looking up the Playwake release ($requested)…"
 #| fetch "${api%/}/$endpoint" "$work/release.json" || fail 'Could not fetch the Playwake release.'
-#| assets=$(python3 - "$work/release.json" "$requested" <<'PY'
+#| assets=$(python3 -I - "$work/release.json" "$requested" <<'PY'
 #| import json
 #| import re
 #| import sys
@@ -121,7 +121,8 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #| mkdir -p -- "$lock_dir" || fail 'Could not prepare the installer lock.'
 #| exec 9> "$lock_dir/playwake-installer.lock" || fail 'Could not open the installer lock.'
 #| flock -n 9 || fail 'Another Playwake installer is already running.'
-#| # Steam can outlive install.sh, so close the lock descriptor in the child.
-#| bash "$work/$bundle/packaging/install.sh" --yes "$@" 9>&- ||
+#| # Run away from the launch directory so Python in install.sh cannot import
+#| # files next to the downloaded .desktop. Steam must not inherit the lock.
+#| (cd / && bash "$work/$bundle/packaging/install.sh" --yes "$@") 9>&- ||
 #|     fail 'Playwake installation failed. See the terminal for details.'
 #| finish --msgbox "$success"

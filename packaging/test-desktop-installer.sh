@@ -44,9 +44,13 @@ JSON
 }
 
 dest="$work/installed app"
-run_installer() {
+launch_dir="$work/launch dir"
+mkdir "$launch_dir"
+printf 'raise RuntimeError("local modules must not be imported")\n' > "$launch_dir/json.py"
+run_installer() (
+    cd -- "$launch_dir"
     bash "$installer" --dir "$dest" --no-shortcut
-}
+)
 
 make_release 1.2.3
 checksum="$release/playwake-1.2.3-steamos-x86_64.tar.gz.sha256"
