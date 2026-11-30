@@ -31,11 +31,16 @@ jobs:
           name: playwake-linux-x86_64
           path: dist
 
+      - name: Write release checksums
+        working-directory: dist
+        run: sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop > SHA256SUMS
+
       - uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.tar.gz
             dist/*.sha256
             dist/*.flatpak
+            dist/Playwake-Installer.desktop
             dist/SHA256SUMS
           generate_release_notes: true
