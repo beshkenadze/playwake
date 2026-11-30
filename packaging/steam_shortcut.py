@@ -46,9 +46,13 @@ LAYOUT_ENTRY = f'\t"{LAYOUT_KEY}"\n\t{{\n\t\t"autosave"\t\t"1"\n\t}}\n'
 # assets/branding source -> grid filename template ({id} = unsigned app id)
 ARTWORK = {
     "steam-cover.png": "{id}p.png",
+    "steam-capsule.png": "{id}.png",
     "steam-hero.png": "{id}_hero.png",
+    "steam-logo.png": "{id}_logo.png",
     "icon.png": "{id}_icon.png",
 }
+# Steam may hide a shortcut logo until it has a position. Keep any custom one.
+DEFAULT_LOGO_POSITION = b'{"nVersion":1,"logoPosition":{"pinnedPosition":"BottomLeft","nWidthPct":50,"nHeightPct":50}}\n'
 
 BIN_MAP = 0x00
 BIN_STRING = 0x01
@@ -389,6 +393,10 @@ def install_artwork(grid_dir: Path, branding: Path, short_id: int, dry_run: bool
             continue
         grid_dir.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
+    if "steam-logo.png" in written and not dry_run:
+        position = grid_dir / f"{short_id}.json"
+        if not position.exists() and not position.is_symlink():
+            write_atomic(position, DEFAULT_LOGO_POSITION)
     return written
 
 
@@ -400,6 +408,10 @@ def remove_artwork(grid_dir: Path, short_id: int, dry_run: bool) -> list[str]:
             removed.append(str(path))
             if not dry_run:
                 path.unlink()
+    position = grid_dir / f"{short_id}.json"
+    if not position.is_symlink() and position.is_file() and position.read_bytes() == DEFAULT_LOGO_POSITION:
+        if not dry_run:
+            position.unlink()
     return removed
 
 
@@ -499,7 +511,10 @@ def report(result: dict) -> None:
 
 
 CDP_PORT = 8080
-REFRESH_ASSETS = (("steam-cover.png", 0), ("steam-hero.png", 1))
+# Decky SteamGridDB maps portrait=0, hero=1, logo=2 and wide=3.
+# Shortcut icons use the icon path in shortcuts.vdf and the grid file.
+REFRESH_ASSETS = (("steam-cover.png", 0), ("steam-hero.png", 1),
+                  ("steam-logo.png", 2), ("steam-capsule.png", 3))
 
 
 def _cdp_eval(expression: str, timeout: float = 30.0) -> str:

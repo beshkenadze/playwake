@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import contextlib
 import io
 import json
@@ -168,8 +169,22 @@ class InstallTests(unittest.TestCase):
         short = result["appid_short"]
         grid = self.tree.config / "grid"
         self.assertEqual((grid / f"{short}p.png").read_bytes(), b"png-steam-cover.png")
+        self.assertEqual((grid / f"{short}.png").read_bytes(), b"png-steam-capsule.png")
         self.assertEqual((grid / f"{short}_hero.png").read_bytes(), b"png-steam-hero.png")
+        self.assertEqual((grid / f"{short}_logo.png").read_bytes(), b"png-steam-logo.png")
         self.assertEqual((grid / f"{short}_icon.png").read_bytes(), b"png-icon.png")
+        self.assertEqual(json.loads((grid / f"{short}.json").read_text())["logoPosition"]["pinnedPosition"],
+                         "BottomLeft")
+
+    def test_refresh_uses_steam_asset_types(self):
+        short = self.tree.cli("install")["appid_short"]
+        with mock.patch.object(sc, "_cdp_eval", return_value="{}") as cdp:
+            self.tree.cli("refresh-artwork")
+        for source, slot in (("steam-cover.png", 0), ("steam-hero.png", 1),
+                             ("steam-logo.png", 2), ("steam-capsule.png", 3)):
+            encoded = base64.b64encode(b"png-" + source.encode()).decode()
+            cdp.assert_any_call(f'SteamClient.Apps.SetCustomArtworkForApp({short}, "{encoded}", "png", {slot})')
+        self.assertEqual(cdp.call_count, 4)
 
     def test_second_run_is_byte_identical(self):
         self.tree.cli("install")
@@ -258,9 +273,20 @@ class UninstallTests(unittest.TestCase):
         self.assertEqual([e["AppName"] for e in entries.values()], ["Other"])
         self.assertEqual(list(entries), ["0"])
         self.assertFalse((grid / f"{result['appid_short']}p.png").exists())
+        self.assertFalse((grid / f"{result['appid_short']}.png").exists())
         self.assertFalse((grid / f"{result['appid_short']}_hero.png").exists())
+        self.assertFalse((grid / f"{result['appid_short']}_logo.png").exists())
         self.assertFalse((grid / f"{result['appid_short']}_icon.png").exists())
+        self.assertFalse((grid / f"{result['appid_short']}.json").exists())
         self.assertTrue((grid / "999p.png").is_file())
+
+    def test_preserves_custom_logo_position(self):
+        short = self.tree.cli("install")["appid_short"]
+        position = self.tree.config / "grid" / f"{short}.json"
+        position.write_text('{"nVersion":1,"logoPosition":{"pinnedPosition":"CenterCenter"}}')
+        self.tree.cli("install")
+        self.tree.cli("uninstall")
+        self.assertEqual(json.loads(position.read_text())["logoPosition"]["pinnedPosition"], "CenterCenter")
 
     def test_uninstall_without_shortcut_is_safe(self):
         result = self.tree.cli("uninstall")
