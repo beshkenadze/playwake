@@ -223,18 +223,29 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|         "./lib/liblsfg-vk-layer.so" "./share/vulkan/implicit_layer.d/$manifest_name"
 #| }
 #|
-#| register_layer() {
-#|     local home target registered owned="$dir/lsfg-vk"
+#| layer_registration_path() {
+#|     local home target
 #|     home=$(realpath -- "$HOME") || return 1
 #|     target=$(realpath -m -- "$layer_dir") || return 1
-#|     [[ $target == "$home/"* && ! -L $owned ]] || return 1
-#|     mkdir -p -- "$target" || return 1
-#|     if [[ -d $owned ]]; then
-#|         IFS= read -r registered < "$owned/registration" || return 1
-#|         [[ $registered == "$target/$manifest_name" &&
-#|             -s $owned/$manifest_name && -s $owned/liblsfg-vk-layer.so ]] || return 1
-#|         ln -sT -- "$owned/$manifest_name" "$registered"
-#|         return
+#|     [[ $target == "$home/"* ]] || return 1
+#|     printf '%s\n' "$target/$manifest_name"
+#| }
+#|
+#| managed_layer_ready() {
+#|     local owned="$dir/lsfg-vk" registered
+#|     [[ ! -L $owned && -f $owned/registration ]] &&
+#|         IFS= read -r registered < "$owned/registration" &&
+#|         [[ $registered == "$1" && -s $owned/$manifest_name && -s $owned/liblsfg-vk-layer.so ]]
+#| }
+#|
+#| register_layer() {
+#|     local link owned="$dir/lsfg-vk"
+#|     link=$(layer_registration_path) || return 1
+#|     mkdir -p -- "${link%/*}" || return 1
+#|     if managed_layer_ready "$link"; then
+#|         [[ $(readlink -- "$link" 2>/dev/null) == "$owned/$manifest_name" ]] ||
+#|             ln -sT -- "$owned/$manifest_name" "$link" || return 1
+#|         return 0
 #|     fi
 #|     mkdir -- "$owned" || return 1
 #|     if install -m 644 "$work/layer/lib/liblsfg-vk-layer.so" "$owned/liblsfg-vk-layer.so" &&
@@ -251,8 +262,8 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #| target.write_text(json.dumps(manifest) + "\n")
 #| PY
 #|     then
-#|         if printf '%s\n' "$target/$manifest_name" > "$owned/registration" &&
-#|             ln -sT -- "$owned/$manifest_name" "$target/$manifest_name"; then
+#|         if printf '%s\n' "$link" > "$owned/registration" &&
+#|             ln -sT -- "$owned/$manifest_name" "$link"; then
 #|             return 0
 #|         fi
 #|     fi
@@ -360,7 +371,7 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     choose_options || exit 0
 #| fi
 #|
-#| if [[ $lsfg == 1 && $has_layer == 0 ]]; then
+#| if [[ $lsfg == 1 && $has_layer == 0 ]] && link=$(layer_registration_path) && ! managed_layer_ready "$link"; then
 #|     prepare_layer || fail "$(t 'Could not unpack the LSFG layer.' 'Не удалось распаковать слой LSFG.')"
 #| fi
 #|
@@ -394,8 +405,11 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     fail "$(t 'Playwake installation failed. See the terminal for details.' 'Установка Playwake завершилась ошибкой. Подробности в терминале.')"
 #| dir=$(realpath -- "$dir")
 #| layer_failed=0
+#| layer_registered=0
 #| if [[ $lsfg == 1 && $has_layer == 0 ]]; then
-#|     if ! register_layer; then
+#|     if register_layer; then
+#|         layer_registered=1
+#|     else
 #|         layer_failed=1
 #|     fi
 #| fi
@@ -410,6 +424,9 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     next=$(t 'Return to Game Mode: Library → Non-Steam → Playwake.' 'Вернитесь в игровой режим: Библиотека → Не из Steam → Playwake.')
 #| else
 #|     next=$(t "Launch Playwake via $dir/launch-steamos.sh." "Запускайте Playwake через $dir/launch-steamos.sh.")
+#| fi
+#| if [[ $layer_registered == 1 ]]; then
+#|     summary+=$'\n'"$(t 'LSFG: the Vulkan layer is installed.' 'LSFG: слой Vulkan установлен.')"
 #| fi
 #| if [[ $has_layer == 1 && $has_dll == 1 ]]; then
 #|     summary+=$'\n'"$(t 'LSFG: ready. Turn on frame generation in Playwake settings.' 'LSFG: готово. Включите генерацию кадров в настройках Playwake.')"

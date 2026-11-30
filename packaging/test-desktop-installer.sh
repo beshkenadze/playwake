@@ -93,13 +93,20 @@ run_installer --lsfg > "$work/no-deps.log"
 test -L "$layer_manifest"
 test -s "$dest/lsfg-vk/liblsfg-vk-layer.so"
 grep -F 'LSFG: Lossless Scaling on the lsfg-vk branch is required.' "$work/no-deps.log"
+grep -F 'LSFG: the Vulkan layer is installed.' "$work/no-deps.log"
 grep -Fx 'steam://store/993090' "$work/no-deps.log"
-mv "$layer_manifest" "$work/detached-layer-link"
-run_installer --lsfg
-test -L "$layer_manifest"
 
 # From here on a fresh LSFG download would fail checksum verification.
 printf 'corrupt asset' >> "$layer_archive"
+mv "$layer_manifest" "$work/detached-layer-link"
+printf 'unmanaged file\n' > "$layer_manifest"
+run_installer --lsfg > "$work/conflicting-layer.log"
+grep -F 'LSFG: could not register the layer in the user folder.' "$work/conflicting-layer.log"
+grep -Fx 'unmanaged file' "$layer_manifest"
+mv "$layer_manifest" "$work/conflicting-layer.json"
+run_installer --lsfg
+test -L "$layer_manifest"
+
 run_installer --lsfg > "$work/no-dll.log"
 grep -F 'LSFG: Lossless Scaling on the lsfg-vk branch is required.' "$work/no-dll.log"
 if grep -Fq 'Downloading and checking the LSFG Vulkan layer' "$work/no-dll.log"; then
