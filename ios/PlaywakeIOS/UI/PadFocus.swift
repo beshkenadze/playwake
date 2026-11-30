@@ -20,19 +20,29 @@ extension View {
         modifier(PadPage(scope: scope, page: page))
     }
 
-    /// Frames the item while the controller selects it; scrolls to it inside `padScroll`.
-    func padFocus(_ id: String, cornerRadius: CGFloat = 14) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false))
+    /// Frames the item while the controller selects it; scrolls to it inside
+    /// `padScroll`. The frame is drawn inside the item's edge, which should be
+    /// visible: a frame over empty space would change the item's visible size.
+    /// `ring: false` leaves the frame to the item itself.
+    /// `color` contrasts with the item: dark on a mint button.
+    func padFocus(_ id: String, cornerRadius: CGFloat = 14, ring: Bool = true, color: Color = Theme.mint) -> some View {
+        modifier(PadFocus(id: id, cornerRadius: cornerRadius, row: false, ring: ring, color: color))
     }
 
     /// `padFocus` for a Form row: the row lights up instead of a frame.
     func padRow(_ id: String) -> some View {
-        modifier(PadFocus(id: id, cornerRadius: 0, row: true))
+        modifier(PadFocus(id: id, cornerRadius: 0, row: true, ring: false, color: Theme.mint))
     }
 
     /// Keeps the selected item of the scroll view inside whole on screen.
     func padScroll(_ axis: Axis = .vertical) -> some View {
         modifier(PadScroll(axis: axis))
+    }
+
+    /// Shows all of this view, `id`, when the controller selects one of the
+    /// items `ids` inside it: a row with its buttons.
+    func padArea(_ id: String, for ids: [String]) -> some View {
+        modifier(PadArea(id: id, ids: ids))
     }
 
     /// A system alert or sheet the controller answers: A runs `accept` and
@@ -77,48 +87,82 @@ private struct PadFocus: ViewModifier {
     let id: String
     let cornerRadius: CGFloat
     let row: Bool
+    let ring: Bool
+    let color: Color
 
     func body(content: Content) -> some View {
         let focused = navigator.focused == id
         Group {
             if row {
                 content.listRowBackground(focused ? Theme.mint.opacity(0.22) : nil)
+            } else if !ring {
+                content
             } else {
+                // Every item has the same frame at the same place; the focus
+                // only colours it, so nothing changes size when it moves.
                 content.overlay {
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Theme.mint, lineWidth: focused ? 3 : 0)
-                        .padding(-5)
+                        .strokeBorder(focused ? color : Color.clear, lineWidth: PadReveal.ring)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .animation(.easeOut(duration: 0.12), value: focused)
                 }
             }
         }
         .id(id)
         .accessibilityAddTraits(focused ? .isSelected : [])
         .background {
-            if focused {
-                GeometryReader { geometry in
-                    Color.clear.preference(key: PadFrameKey.self, value: [id: geometry.frame(in: .global)])
-                }
-                .accessibilityHidden(true)
+            GeometryReader { geometry in
+                Color.clear.preference(key: PadFrameKey.self,
+                                       value: focused ? [id: PadTarget(frame: geometry.frame(in: .global), view: id)] : [:])
             }
+            .accessibilityHidden(true)
         }
     }
 }
 
+private struct PadArea: ViewModifier {
+    @ObservedObject private var navigator = PadNavigator.shared
+    let id: String
+    let ids: [String]
+
+    func body(content: Content) -> some View {
+        content
+            .id(id)
+            .background {
+                GeometryReader { geometry in
+                    let selected = navigator.focused.flatMap { ids.contains($0) ? $0 : nil }
+                    Color.clear.preference(key: PadFrameKey.self, value: selected.map {
+                        [$0: PadTarget(frame: geometry.frame(in: .global), view: id)]
+                    } ?? [:])
+                }
+                .accessibilityHidden(true)
+            }
+    }
+}
+
+/// What to show for a selection: its frame on screen and the view to scroll to.
+private struct PadTarget: Equatable {
+    let frame: CGRect
+    let view: String
+}
+
 /// Where the selected item is on screen, for the scroll view around it.
 private struct PadFrameKey: PreferenceKey {
-    static var defaultValue: [String: CGRect] = [:]
+    static var defaultValue: [String: PadTarget] = [:]
 
-    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
-        value.merge(nextValue()) { $1 }
+    /// An item inside an area reports both: the area, the larger, is shown.
+    static func reduce(value: inout [String: PadTarget], nextValue: () -> [String: PadTarget]) {
+        value.merge(nextValue()) { $0.frame.height * $0.frame.width >= $1.frame.height * $1.frame.width ? $0 : $1 }
     }
 }
 
 /// How far a selection must scroll to be seen whole.
 enum PadReveal {
-    /// The selection frame sits 5 points outside the item; 7 more keep it
-    /// clear of the bars.
-    static let margin: CGFloat = 12
+    /// The selection frame's width, drawn inside the item.
+    static let ring: CGFloat = 3
+    /// Room kept between a revealed item and the bars.
+    static let margin: CGFloat = 8
 
     /// The `scrollTo` anchor along one axis that puts an item spanning
     /// `item` just inside the nearer end of `visible`, the part of the scroll
@@ -144,6 +188,8 @@ private struct PadScroll: ViewModifier {
     /// The scroll view's frame, which is what the bars leave: its content
     /// runs on under them.
     @State private var visible: CGRect = .zero
+    /// The view shown for the selection: its item, or the area around it
+    /// once that reports its frame.
     @State private var shown: String?
 
     func body(content: Content) -> some View {
@@ -155,9 +201,9 @@ private struct PadScroll: ViewModifier {
                     shown = nil
                 }
                 .onPreferenceChange(PadFrameKey.self) { frames in
-                    guard let id = navigator.focused, id != shown, let frame = frames[id] else { return }
-                    shown = id
-                    reveal(id, frame, proxy)
+                    guard let id = navigator.focused, let target = frames[id], target.view != shown else { return }
+                    shown = target.view
+                    reveal(target.view, target.frame, proxy)
                 }
                 .onChange(of: navigator.focused, initial: true) { _, id in
                     shown = nil
@@ -165,7 +211,7 @@ private struct PadScroll: ViewModifier {
                     // bring it near, and its frame then places it exactly.
                     guard let id else { return }
                     DispatchQueue.main.async {
-                        if navigator.focused == id, shown != id { proxy.scrollTo(id) }
+                        if navigator.focused == id, shown == nil { proxy.scrollTo(id) }
                     }
                 }
         }

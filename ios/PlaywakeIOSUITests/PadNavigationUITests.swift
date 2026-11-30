@@ -86,6 +86,106 @@ final class PadNavigationUITests: XCTestCase {
                       "the controller did not work the screen after the alert")
     }
 
+    /// A PC library with a game running: the game is on a shelf of its own
+    /// above all the games and not among them. Up from the first row goes to
+    /// the shelf, Up from the shelf to the PCs to pair above it.
+    @MainActor
+    func testTheRunningGameHasAShelfAboveAllTheGames() {
+        walkShelf(sideways: false, shots: "shelf-portrait")
+    }
+
+    /// The same sideways.
+    @MainActor
+    func testTheRunningGameHasAShelfAboveAllTheGamesSideways() {
+        walkShelf(sideways: true, shots: "shelf-landscape")
+    }
+
+    @MainActor
+    private func walkShelf(sideways: Bool, shots: String, file: StaticString = #filePath, line: UInt = #line) {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "pclibrary", "-padKeys"] + (sideways ? ["-uiLandscape"] : [])
+        app.launch()
+        XCTAssertTrue(app.staticTexts["Running on PC"].waitForExistence(timeout: 20), "no shelf for the running game",
+                      file: file, line: line)
+        XCTAssertTrue(app.staticTexts["All games"].exists, file: file, line: line)
+        XCTAssertTrue(app.staticTexts["● Running"].exists, file: file, line: line)
+        // The first two by name; the running one would come first.
+        XCTAssertTrue(tile("Ash Garden", in: app).exists, file: file, line: line)
+        XCTAssertFalse(tile("Amber Coast", in: app).exists, "the running game is also among all the games",
+                       file: file, line: line)
+        let pair = app.buttons["Pair Living Room PC"], resume = app.buttons["Resume"], quit = app.buttons["Quit"]
+        // The first press that arrives shows the selection on the first item.
+        for _ in 0..<3 where !pair.isSelected {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            _ = waitFor("isSelected == true", pair, timeout: 2)
+        }
+        XCTAssertTrue(pair.isSelected, "the selection did not start on the PC to pair", file: file, line: line)
+        let steps: [(XCUIKeyboardKey, XCUIElement, String)] = [
+            (.downArrow, resume, "Down from the PCs did not reach the shelf"),
+            (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games"),
+            (.upArrow, resume, "Up from the first row did not reach the shelf"),
+            (.rightArrow, quit, "Right on the shelf did not reach Quit"),
+            (.upArrow, pair, "Up from the shelf did not reach the PCs above it"),
+            (.downArrow, resume, "Down from the PCs did not reach the shelf again"),
+            (.downArrow, tile("Ash Garden", in: app), "Down from the shelf did not reach all the games again"),
+            (.rightArrow, tile("Basalt Run", in: app), "Right in the first row did not reach the second game"),
+            // Quit ends the game: only a step aside reaches it, never Up from another column.
+            (.upArrow, resume, "Up from the second column did not reach Resume"),
+            (.rightArrow, quit, "Right on the shelf did not reach Quit again"),
+        ]
+        let cover = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'shelfCover:'")).firstMatch
+        for (index, (key, element, failure)) in steps.enumerated() {
+            app.typeKey(key, modifierFlags: [.control, .option])
+            XCTAssertTrue(waitFor("isSelected == true", element, timeout: 5), failure, file: file, line: line)
+            if element == resume || element == quit {
+                // The whole running game shows with its buttons, between the bars.
+                _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.6)
+                let top = app.navigationBars.firstMatch.frame.maxY, bottom = app.tabBars.firstMatch.frame.minY
+                XCTAssertGreaterThanOrEqual(cover.frame.minY, top, "step \(index): the shelf's cover is under the navigation bar",
+                                            file: file, line: line)
+                XCTAssertLessThanOrEqual(cover.frame.maxY, bottom, "step \(index): the shelf's cover is under the tab bar",
+                                         file: file, line: line)
+            }
+            let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            shot.name = "\(shots)-\(index)-\(element.label)"
+            shot.lifetime = .keepAlways
+            add(shot)
+        }
+    }
+
+    /// Quit asks first; A there ends the game, and it goes back among all
+    /// the games.
+    @MainActor
+    func testQuitEndsTheRunningGameOnceAsked() {
+        let app = launch("pclibrary", script: "down,down,right,accept,pause,accept")
+        let asked = app.alerts["Quit Amber Coast?"]
+        XCTAssertTrue(asked.waitForExistence(timeout: 20), "Quit did not ask first")
+        XCTAssertTrue(waitFor("exists == false", asked, timeout: 15), "A did not answer the question")
+        XCTAssertTrue(waitFor("exists == false", app.staticTexts["Running on PC"], timeout: 10), "the game still runs")
+        XCTAssertTrue(tile("Amber Coast", in: app).waitForExistence(timeout: 5), "the ended game is not among all the games")
+    }
+
+    /// A search lists every match together, the running game too.
+    @MainActor
+    func testASearchListsTheRunningGameWithTheOthers() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "pclibrary"]
+        app.launch()
+        let field = app.searchFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 20))
+        field.tap()
+        field.typeText("Amb")
+        XCTAssertTrue(tile("Amber Coast", in: app).waitForExistence(timeout: 10), "the search does not find the running game")
+        XCTAssertFalse(app.staticTexts["Running on PC"].exists, "a search still shows the shelf")
+        XCTAssertFalse(app.staticTexts["All games"].exists, "a search still shows the shelves")
+    }
+
+    /// A library tile: its label is the cover's monogram, if shown, and the name.
+    @MainActor
+    private func tile(_ name: String, in app: XCUIApplication) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "label == %@ OR label ENDSWITH %@", name, ", \(name)")).firstMatch
+    }
+
     /// Down to the last row of the cloud library and back up, a step at a
     /// time: after each step the selected game, its name and its frame lie
     /// whole between the navigation bar and the tab bar.
@@ -99,6 +199,18 @@ final class PadNavigationUITests: XCTestCase {
     @MainActor
     func testEveryRowOfTheLibraryIsWholeBetweenTheBarsSideways() {
         walk("library", steps: 6, sideways: true, rows: 3, shots: "library-landscape")
+    }
+
+    /// The PC's library, below its PCs to pair and the running game's shelf.
+    @MainActor
+    func testEveryRowOfThePcLibraryIsWholeBetweenTheBars() {
+        walk("pclibrary", steps: 9, rows: 6, shots: "pc-portrait")
+    }
+
+    /// The same sideways.
+    @MainActor
+    func testEveryRowOfThePcLibraryIsWholeBetweenTheBarsSideways() {
+        walk("pclibrary", steps: 6, sideways: true, rows: 4, shots: "pc-landscape")
     }
 
     /// The consoles sideways.
@@ -145,8 +257,165 @@ final class PadNavigationUITests: XCTestCase {
                                     file: file, line: line)
     }
 
-    /// The element and the selection frame around it (5 points outside it)
-    /// lie whole below the navigation bar and above the tab bar.
+    /// Moving the selection only recolours frames: every card keeps its
+    /// size, and all of them keep their places (or move together when the
+    /// grid scrolls).
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyCard() throws {
+        try keepSizes("cloud", sideways: false, shots: "sizes-portrait")
+    }
+
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyCardSideways() throws {
+        try keepSizes("library", sideways: true, shots: "sizes-landscape")
+    }
+
+    @MainActor
+    func testTheSelectionMovesWithoutResizingAnyConsole() throws {
+        try keepSizes("consoles", sideways: true, shots: "sizes-consoles")
+    }
+
+    @MainActor
+    private func keepSizes(_ fixture: String, sideways: Bool, shots: String,
+                           file: StaticString = #filePath, line: UInt = #line) throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", fixture, "-padKeys"] + (sideways ? ["-uiLandscape"] : [])
+        app.launch()
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 20), file: file, line: line)
+        let cards = app.scrollViews.descendants(matching: .button)
+        let consoles = app.scrollViews.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'console:'"))
+        let selected = app.scrollViews.descendants(matching: .any).matching(NSPredicate(format: "isSelected == true"))
+        func frames() -> [String: CGRect] {
+            let pairs = cards.allElementsBoundByIndex.map { ($0.label, $0.frame) }
+                + consoles.allElementsBoundByIndex.map { ($0.identifier, $0.frame) }
+            return Dictionary(pairs, uniquingKeysWith: { first, _ in first })
+        }
+        func selectedKey() -> String {
+            guard selected.count > 0 else { return "" }
+            let element = selected.element(boundBy: 0)
+            return element.identifier.isEmpty ? element.label : element.identifier
+        }
+        func settle() { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.8) }
+        for _ in 0..<3 where selected.count == 0 {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            settle()
+        }
+        let keys: [XCUIKeyboardKey] = [.rightArrow, .rightArrow, .downArrow, .leftArrow, .upArrow, .downArrow, .downArrow, .upArrow]
+        // A point just left of the selected cover: its name starts at the
+        // cover's left edge, 40 points under the cover's middle.
+        let selectedCard = app.scrollViews.buttons.matching(NSPredicate(format: "isSelected == true")).firstMatch
+        var checkedBeside = 0
+        func besideCover() -> [CGPoint] {
+            guard selectedCard.exists else { return [] }
+            // The name is the last text: the first is the cover's monogram.
+            let texts = selectedCard.staticTexts
+            guard texts.count > 0 else { return [] }
+            let name = texts.element(boundBy: texts.count - 1)
+            let y = selectedCard.frame.midY
+            return stride(from: 2.0, through: 6.0, by: 1.0).map { CGPoint(x: name.frame.minX - $0, y: y) }
+        }
+        // A point on the selected cover's own edge, where its frame is drawn.
+        func onCover() -> CGPoint? {
+            guard selectedCard.exists, selectedCard.staticTexts.count > 0 else { return nil }
+            let name = selectedCard.staticTexts.element(boundBy: selectedCard.staticTexts.count - 1)
+            return CGPoint(x: name.frame.minX + 1.5, y: selectedCard.frame.midY)
+        }
+        var moved = 0
+        var before = frames()
+        var beforeShot = XCUIScreen.main.screenshot()
+        for (step, key) in keys.enumerated() {
+            let left = besideCover()
+            let was = selectedKey()
+            app.typeKey(key, modifierFlags: [.control, .option])
+            settle()
+            let after = frames()
+            let afterShot = XCUIScreen.main.screenshot()
+            let entered = besideCover()
+            if selectedKey() != was { moved += 1 }
+            if let edge = onCover(), let colour = try Self.pixels(afterShot.image, [edge]).first {
+                XCTAssertTrue(Self.close(colour, 0x8DDCB3, by: 40), "step \(step): the selected cover has no mint frame at \(edge)",
+                              file: file, line: line)
+            }
+            for (name, screenshot) in [("before", beforeShot), ("after", afterShot)] {
+                let shot = XCTAttachment(screenshot: screenshot)
+                shot.name = "\(shots)-\(step)-\(name)"
+                shot.lifetime = .keepAlways
+                add(shot)
+            }
+            let shared = before.keys.filter { after[$0] != nil }
+            XCTAssertFalse(shared.isEmpty, "no card on screen at step \(step)", file: file, line: line)
+            // A scroll moves every card by the same amount; a resize does not.
+            let moves = shared.compactMap { label in after[label].map { ($0.minX - before[label]!.minX, $0.minY - before[label]!.minY) } }
+            let first = moves.first ?? (0, 0)
+            XCTAssertEqual(first.0, 0, accuracy: 0.5, "step \(step): the cards moved sideways", file: file, line: line)
+            for label in shared {
+                guard let old = before[label], let new = after[label] else { continue }
+                XCTAssertEqual(new.width, old.width, accuracy: 0.5, "step \(step): \(label) changed width \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.height, old.height, accuracy: 0.5, "step \(step): \(label) changed height \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.minX - old.minX, first.0, accuracy: 0.5, "step \(step): \(label) moved alone \(old) -> \(new)", file: file, line: line)
+                XCTAssertEqual(new.minY - old.minY, first.1, accuracy: 0.5, "step \(step): \(label) moved alone \(old) -> \(new)", file: file, line: line)
+            }
+            // Without a scroll, nothing outside any card may change: the
+            // selection frame is drawn inside the card.
+            if abs(first.0) < 0.5, abs(first.1) < 0.5 {
+                // Between the bars: their glass changes with what is under it.
+                let window = app.windows.firstMatch.frame
+                let room = CGRect(x: window.minX, y: app.navigationBars.firstMatch.frame.maxY, width: window.width,
+                                  height: app.tabBars.firstMatch.frame.minY - app.navigationBars.firstMatch.frame.maxY)
+                let points = shared.compactMap { after[$0] }.flatMap { frame in
+                    [CGPoint(x: frame.midX, y: frame.minY - 3), CGPoint(x: frame.midX, y: frame.maxY + 3),
+                     CGPoint(x: frame.minX - 3, y: frame.midY), CGPoint(x: frame.maxX + 3, y: frame.midY)]
+                } + left + entered
+                let checked = points.filter { room.insetBy(dx: 1, dy: 1).contains($0) }
+                checkedBeside += (left + entered).filter { checked.contains($0) }.count
+                let old = try Self.pixels(beforeShot.image, checked), new = try Self.pixels(afterShot.image, checked)
+                let changed = zip(checked, zip(old, new)).filter { !Self.close($1.0, $1.1) }.map(\.0)
+                XCTAssertTrue(changed.isEmpty, "step \(step): the selection drew outside its card at \(changed)", file: file, line: line)
+            }
+            before = after
+            beforeShot = afterShot
+        }
+        if fixture != "consoles" {
+            XCTAssertGreaterThan(checkedBeside, 0, "never looked beside a selected cover", file: file, line: line)
+        }
+        XCTAssertGreaterThanOrEqual(moved, 3, "the selection hardly moved", file: file, line: line)
+    }
+
+    /// Two packed RGB colours within `by` levels of each other.
+    private static func close(_ a: UInt32, _ b: UInt32, by: Int = 10) -> Bool {
+        (0..<3).allSatisfy { shift in
+            abs(Int((a >> (shift * 8)) & 0xFF) - Int((b >> (shift * 8)) & 0xFF)) <= by
+        }
+    }
+
+    /// On a mint button the selection frame is dark, not lost in the mint.
+    @MainActor
+    func testTheFrameShowsOnAMintButton() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiFixture", "welcome", "-padKeys"]
+        app.launch()
+        let button = app.buttons["Sign in with Microsoft"]
+        XCTAssertTrue(button.waitForExistence(timeout: 20))
+        for _ in 0..<3 where !button.isSelected {
+            app.typeKey(.downArrow, modifierFlags: [.control, .option])
+            _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settles")], timeout: 0.8)
+        }
+        XCTAssertTrue(button.isSelected)
+        let frame = button.frame
+        let screenshot = XCUIScreen.main.screenshot()
+        let shot = XCTAttachment(screenshot: screenshot)
+        shot.name = "mint-button-frame"
+        shot.lifetime = .keepAlways
+        add(shot)
+        let colours = try Self.pixels(screenshot.image, [CGPoint(x: frame.minX + 1.5, y: frame.midY),
+                                                         CGPoint(x: frame.midX, y: frame.minY + 1.5)])
+        for colour in colours {
+            XCTAssertFalse(Self.close(colour, 0x8DDCB3, by: 40), "the frame is lost in the mint: \(String(colour, radix: 16))")
+        }
+    }
+
+    /// The element, with its selection frame drawn inside it, and 5 points
+    /// of air lie whole below the navigation bar and above the tab bar.
     @MainActor
     private func assertBetweenTheBars(_ element: XCUIElement, _ app: XCUIApplication, step: Int,
                                       file: StaticString = #filePath, line: UInt = #line) {
@@ -188,14 +457,19 @@ final class PadNavigationUITests: XCTestCase {
 
     /// The RGB of `image` at `points` (in points), packed.
     private static func pixels(_ image: UIImage, _ points: [CGPoint]) throws -> [UInt32] {
-        let cgImage = try XCTUnwrap(image.cgImage)
+        // A sideways screenshot keeps its pixels upright and says how to turn
+        // them; draw it turned so points map to pixels.
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = image.scale
+        let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in image.draw(at: .zero) }
+        let cgImage = try XCTUnwrap(upright.cgImage)
         let width = cgImage.width, height = cgImage.height
         var data = [UInt8](repeating: 0, count: width * height * 4)
         let context = try XCTUnwrap(CGContext(data: &data, width: width, height: height, bitsPerComponent: 8,
                                               bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
-        let scale = CGFloat(width) / image.size.width
+        let scale = CGFloat(width) / upright.size.width
         return points.map { point in
             let x = min(Int(point.x * scale), width - 1), y = min(Int(point.y * scale), height - 1)
             let at = (y * width + x) * 4

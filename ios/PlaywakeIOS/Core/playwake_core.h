@@ -155,8 +155,10 @@ void pw_menu_pad_reset(pw_menu_pad *keys);
  * returns how many; a held direction repeats. Call it every input tick. */
 size_t pw_menu_pad_feed(pw_menu_pad *keys, const pw_pad *pad, double now_ms, uint8_t *out, size_t capacity);
 /* Moves `focus` for `key` over `groups` groups shown top to bottom,
- * `counts[i]` items in rows of `columns[i]`. */
-void pw_menu_step(const uint32_t *counts, const uint32_t *columns, size_t groups, pw_focus *focus, uint8_t key);
+ * `counts[i]` items in rows of `columns[i]`; Up or Down into a group with
+ * `row_starts[i]` reaches the start of a row. `row_starts` may be NULL. */
+void pw_menu_step(const uint32_t *counts, const uint32_t *columns, const bool *row_starts, size_t groups,
+                  pw_focus *focus, uint8_t key);
 
 /* The stream menu: what the client and the stream offer, the item codes
  * shown in order (returns how many, at most `capacity`), and an item's
@@ -185,6 +187,9 @@ void pw_pc_add(pw_emit callback, const char *address);
 /// Pairs with the unpaired PC at `address`: emits `pcPin` with the PIN to
 /// enter in Sunshine, then `pcPaired` or `error`.
 void pw_pc_pair(pw_emit callback, const char *address);
+/// Ends the game `game_id` (`id` from `pcs`) on its PC, as the core decides,
+/// then emits `pcs` again; `pcError` if it cannot.
+void pw_pc_quit(pw_emit callback, const char *game_id);
 /// One encoded frame: `data` holds 4-byte length-prefixed NAL units; a key
 /// frame also brings its `count` parameter sets. Valid for the call only.
 typedef void (*pw_pc_video)(const uint8_t *data, size_t length, const uint8_t *const *sets,

@@ -100,7 +100,7 @@ private struct WelcomeView: View {
                 }
                 Button("Sign in with Microsoft") { controller.signIn() }
                     .buttonStyle(.playwake)
-                    .padFocus("welcomeSignIn")
+                    .padFocus("welcomeSignIn", color: Theme.onMint)
                 Text("For Xbox consoles and Xbox Cloud: use the Microsoft account your console is signed in to.")
                     .font(.footnote)
                     .foregroundStyle(Theme.muted)
@@ -186,7 +186,7 @@ private struct SignInView: View {
                 if let url = device.url {
                     Button("Open \(Self.display(url))") { openURL(url) }
                         .buttonStyle(.playwake)
-                        .padFocus("signInOpenLink")
+                        .padFocus("signInOpenLink", color: Theme.onMint)
                     if device.prefilled {
                         Text("The link already includes the code.")
                             .font(.footnote)

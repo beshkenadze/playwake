@@ -106,6 +106,8 @@ struct ConsolesView: View {
                 LazyVGrid(columns: columns, spacing: 14) {
                     ForEach(controller.consoles) { console in
                         ConsoleCard(console: console) { controller.startHome(console) }
+                            .accessibilityElement(children: .contain)
+                            .accessibilityIdentifier("console:\(console.id)")
                             .padFocus("console:\(console.id)", cornerRadius: 22)
                     }
                 }
@@ -146,7 +148,11 @@ struct ConsolesView: View {
                 Text("Stream").foregroundStyle(Theme.muted)
                 Spacer()
                 Button("Edit") { controller.section = .settings }
-                    .padFocus("editStream", cornerRadius: 8)
+                    // A plate for the selection frame drawn on its edge.
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Theme.card, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padFocus("editStream", cornerRadius: 10)
             }
             .font(.system(size: 15))
             HStack(spacing: 8) {
@@ -251,7 +257,7 @@ private struct XboxSignIn: View {
                     Button("Sign in with Microsoft") { controller.signIn() }
                         .buttonStyle(.playwake)
                         .accessibilityIdentifier("xboxSignIn")
-                        .padFocus("xboxSignIn")
+                        .padFocus("xboxSignIn", color: Theme.onMint)
                         .padding(.top, 8)
                 }
                 Text("Streams from a PC need no account.")
@@ -330,6 +336,8 @@ struct PcView: View {
     @State private var address = ""
     /// The pairing whose PIN alert was closed; the PC still waits for the PIN.
     @State private var pinClosed: SessionController.Pairing?
+    /// The running game Quit asks about.
+    @State private var quitting: PcGame?
 
     private var pinShown: Binding<Bool> {
         Binding(get: { controller.pairing != nil && controller.pairing != pinClosed },
@@ -337,51 +345,37 @@ struct PcView: View {
     }
 
     var body: some View {
-        let games = searched(controller.pcGames, query)
+        let shelves = PcShelves(controller.pcGames, query: query)
         let others = controller.pcs.filter { $0.state != .paired }
         let unpaired = others.filter { $0.state == .unpaired }
-        VStack(alignment: .leading, spacing: 0) {
-            if !others.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(others) { computer in
-                            if computer.state == .unpaired {
-                                Button("Pair \(computer.name)") { controller.pair(computer) }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(Theme.mint)
-                                    .foregroundStyle(Theme.onMint)
-                                    .padFocus("pair:\(computer.id)", cornerRadius: 10)
-                            } else {
-                                Chip(text: "\(computer.name) · offline")
-                            }
+        Group {
+            if controller.pcGames.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    computers(others)
+                    VStack(spacing: 14) {
+                        if controller.pcLoading {
+                            ProgressView().tint(Theme.mint)
+                            Text("Looking for PCs with Sunshine…").foregroundStyle(Theme.muted)
+                        } else {
+                            Text(controller.pcs.isEmpty ? "No PC with Sunshine found on the network."
+                                 : "Pair a PC to see its games.")
+                                .foregroundStyle(Theme.muted)
                         }
                     }
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .padScroll(.horizontal)
-            }
-            if !controller.pcStatus.isEmpty {
-                Text(controller.pcStatus)
-                    .font(.footnote)
-                    .foregroundStyle(Theme.muted)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 6)
-            }
-            if controller.pcGames.isEmpty {
-                VStack(spacing: 14) {
-                    if controller.pcLoading {
-                        ProgressView().tint(Theme.mint)
-                        Text("Looking for PCs with Sunshine…").foregroundStyle(Theme.muted)
-                    } else {
-                        Text(controller.pcs.isEmpty ? "No PC with Sunshine found on the network."
-                             : "Pair a PC to see its games.")
-                            .foregroundStyle(Theme.muted)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LibraryGrid(games: games, query: query, columns: $columns) { controller.startPc($0) }
+                // The PCs scroll with the games: the library fills the page between the bars,
+                // as on the other tabs, so the selection scrolls into the room the bars leave.
+                LibraryGrid(games: shelves.all, query: query, columns: $columns) { controller.startPc($0) } header: {
+                    VStack(alignment: .leading, spacing: 0) {
+                        computers(others)
+                        if !shelves.running.isEmpty {
+                            RunningShelf(games: shelves.running, resume: { controller.startPc($0) }, quit: { quitting = $0 })
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
         .background(Theme.canvas)
@@ -397,10 +391,14 @@ struct PcView: View {
                         if let now = controller.pcs.first(where: { $0.id == computer.id }) { controller.pair(now) }
                     }
                 }, columns: max(unpaired.count, 1)),
-                PadNavigator.Group(items: games.map { game in .init(id: game.id) { controller.startPc(game) } },
+                PadNavigator.Group(items: shelves.running.flatMap { game -> [PadNavigator.Item] in [
+                    .init(id: "resume:\(game.id)") { controller.startPc(game) },
+                    .init(id: "quit:\(game.id)") { quitting = game },
+                ] }, columns: 2, rowStart: true),
+                PadNavigator.Group(items: shelves.all.map { game in .init(id: game.id) { controller.startPc(game) } },
                                    columns: columns),
             ],
-            games: games, query: $query, searching: $searching, refresh: { controller.refreshPcs() }))
+            games: shelves.all, query: $query, searching: $searching, refresh: { controller.refreshPcs() }))
         .toolbar {
             Button { adding = true } label: { Image(systemName: "plus") }
                 .help("Add a PC by its address")
@@ -435,6 +433,53 @@ struct PcView: View {
         .padDialog("pcReplace", isPresented: replaceShown, accept: { [controller] in
             if let replace = controller.pcReplace { controller.confirmReplace(replace) }
         }, guarded: true)
+        .alert(quitting.map { "Quit \($0.name)?" } ?? "", isPresented: quitShown, presenting: quitting) { game in
+            Button("Quit", role: .destructive) { controller.quitPc(game) }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("Unsaved progress in the game will be lost.")
+        }
+        .padDialog("pcQuit", isPresented: quitShown, accept: { [controller, quitting] in
+            if let quitting { controller.quitPc(quitting) }
+        }, guarded: true)
+    }
+
+    /// The PCs not paired yet or offline, and what is asked of the PCs.
+    @ViewBuilder
+    private func computers(_ others: [PcComputer]) -> some View {
+        if !others.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(others) { computer in
+                        if computer.state == .unpaired {
+                            Button("Pair \(computer.name)") { controller.pair(computer) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.mint)
+                                .foregroundStyle(Theme.onMint)
+                                .padFocus("pair:\(computer.id)", cornerRadius: 10, color: Theme.onMint)
+                        } else {
+                            Chip(text: "\(computer.name) · offline")
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.vertical, 10)
+            }
+            .padScroll(.horizontal)
+            // The library's scroll cannot reach inside this one: it shows the row.
+            .padArea("pcs", for: others.map { "pair:\($0.id)" })
+        }
+        if !controller.pcStatus.isEmpty {
+            Text(controller.pcStatus)
+                .font(.footnote)
+                .foregroundStyle(Theme.muted)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 6)
+        }
+    }
+
+    private var quitShown: Binding<Bool> {
+        Binding(get: { quitting != nil }, set: { if !$0 { quitting = nil } })
     }
 
     private var replaceShown: Binding<Bool> {
@@ -443,6 +488,58 @@ struct PcView: View {
 
     private static func replaceTitle(_ replace: SessionController.PcReplace) -> String {
         replace.other.name.isEmpty ? "The PC is running another app" : "The PC is running \(replace.other.name)"
+    }
+}
+
+/// A PC's library as it shows: the game the PC runs on a shelf of its own
+/// above all the others, as the core files them; a search lists every match
+/// together.
+struct PcShelves {
+    let running: [PcGame]
+    let all: [PcGame]
+
+    init(_ games: [PcGame], query: String) {
+        running = query.isEmpty ? games.filter { $0.shelf == .running } : []
+        all = query.isEmpty ? games.filter { $0.shelf == .all } : searched(games, query)
+    }
+}
+
+/// The games the PC runs, each with its cover, its name and what to do with
+/// it, above the heading of all the games.
+private struct RunningShelf: View {
+    let games: [PcGame]
+    let resume: (PcGame) -> Void
+    let quit: (PcGame) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Running on PC").font(.headline).foregroundStyle(Theme.muted)
+            ForEach(games) { game in
+                HStack(spacing: 16) {
+                    CoverArt(game: game).frame(width: 80).accessibilityIdentifier("shelfCover:\(game.id)")
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(game.name).font(.title3.weight(.semibold)).lineLimit(2)
+                        Text("● Running").font(.subheadline.weight(.medium)).foregroundStyle(Theme.mint)
+                        HStack(spacing: 10) {
+                            Button("Resume") { resume(game) }
+                                .buttonStyle(.borderedProminent)
+                                .tint(Theme.mint)
+                                .foregroundStyle(Theme.onMint)
+                                .padFocus("resume:\(game.id)", cornerRadius: 10, color: Theme.onMint)
+                            Button("Quit") { quit(game) }
+                                .buttonStyle(.bordered)
+                                .tint(Theme.mint)
+                                .padFocus("quit:\(game.id)", cornerRadius: 10)
+                        }
+                    }
+                }
+                .padArea("shelf:\(game.id)", for: ["resume:\(game.id)", "quit:\(game.id)"])
+            }
+            Text("All games").font(.headline).foregroundStyle(Theme.muted).padding(.top, 6)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.top, 12)
     }
 }
 

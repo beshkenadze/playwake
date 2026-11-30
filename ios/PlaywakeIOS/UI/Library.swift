@@ -14,14 +14,25 @@ func letterJump<Item: LibraryItem>(_ games: [Item], from id: String, _ direction
     return games.indices.contains(target) ? games[target].id : nil
 }
 
-/// A scrolling grid of game covers with a letter rail beside it while the
-/// whole catalog is on show.
-struct LibraryGrid<Item: LibraryItem>: View {
+/// A scrolling grid of game covers, below `header`, with a letter rail
+/// beside it while the whole catalog is on show.
+struct LibraryGrid<Item: LibraryItem, Header: View>: View {
     let games: [Item]
     let query: String
     /// How many tiles fit across, for the controller's Up and Down.
     @Binding var columns: Int
+    @ObservedObject private var navigator = PadNavigator.shared
     let play: (Item) -> Void
+    let header: Header
+
+    init(games: [Item], query: String, columns: Binding<Int>, play: @escaping (Item) -> Void,
+         @ViewBuilder header: () -> Header) {
+        self.games = games
+        self.query = query
+        _columns = columns
+        self.play = play
+        self.header = header()
+    }
 
     /// Tiles across a grid `width` wide whose rows have `height` between the
     /// bars: at least 140 points wide, 16 apart inside 20 on each side, and
@@ -45,7 +56,8 @@ struct LibraryGrid<Item: LibraryItem>: View {
         ScrollViewReader { proxy in
             HStack(spacing: 0) {
                 ScrollView {
-                    if games.isEmpty {
+                    header
+                    if games.isEmpty, !query.isEmpty {
                         Text("Nothing matches “\(query)”")
                             .foregroundStyle(Theme.muted)
                             .padding(.top, 80)
@@ -53,9 +65,9 @@ struct LibraryGrid<Item: LibraryItem>: View {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 16), count: max(columns, 1)),
                               alignment: .leading, spacing: 20) {
                         ForEach(games) { game in
-                            Button { play(game) } label: { CoverTile(game: game) }
+                            Button { play(game) } label: { CoverTile(game: game, focused: navigator.focused == game.id) }
                                 .buttonStyle(CoverButtonStyle())
-                                .padFocus(game.id)
+                                .padFocus(game.id, ring: false)
                         }
                     }
                     .padding(.horizontal, 20)
@@ -78,6 +90,12 @@ struct LibraryGrid<Item: LibraryItem>: View {
     }
 }
 
+extension LibraryGrid where Header == EmptyView {
+    init(games: [Item], query: String, columns: Binding<Int>, play: @escaping (Item) -> Void) {
+        self.init(games: games, query: query, columns: columns, play: play) { EmptyView() }
+    }
+}
+
 /// The space a tile's name takes below its cover: the gap and one line of
 /// the 13-point name.
 let coverNameHeight: CGFloat = 7 + 16
@@ -85,30 +103,47 @@ let coverNameHeight: CGFloat = 7 + 16
 /// A 2:3 cover with the game's name below it.
 struct CoverTile<Item: LibraryItem>: View {
     let game: Item
+    /// The controller's selection: a frame drawn on the cover's own edge,
+    /// always there and only coloured, so the tile keeps its size.
+    var focused = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            Color.clear
-                .aspectRatio(2 / 3, contentMode: .fit)
+            CoverArt(game: game)
                 .overlay {
-                    AsyncImage(url: game.cover(width: 360),
-                               transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
-                        switch phase {
-                        case .success(let image):
-                            image.resizable().scaledToFill()
-                        case .empty where game.hasCover:
-                            CoverPlaceholder(monogram: game.monogram, hue: game.hue, loading: true)
-                        default:
-                            CoverPlaceholder(monogram: game.monogram, hue: game.hue, loading: false)
-                        }
-                    }
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(focused ? Theme.mint : Color.clear, lineWidth: PadReveal.ring)
+                        .animation(.easeOut(duration: 0.12), value: focused)
                 }
-                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             Text(game.name)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Theme.muted)
                 .lineLimit(1)
         }
+    }
+}
+
+/// A game's 2:3 cover, or its placeholder.
+struct CoverArt<Item: LibraryItem>: View {
+    let game: Item
+
+    var body: some View {
+        Color.clear
+            .aspectRatio(2 / 3, contentMode: .fit)
+            .overlay {
+                AsyncImage(url: game.cover(width: 360),
+                           transaction: Transaction(animation: .easeOut(duration: 0.2))) { phase in
+                    switch phase {
+                    case .success(let image):
+                        image.resizable().scaledToFill()
+                    case .empty where game.hasCover:
+                        CoverPlaceholder(monogram: game.monogram, hue: game.hue, loading: true)
+                    default:
+                        CoverPlaceholder(monogram: game.monogram, hue: game.hue, loading: false)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -141,19 +176,21 @@ struct CoverPlaceholder: View {
     }
 }
 
-/// A cover that lifts under the pointer and gets a mint frame.
+/// A cover that gets a mint frame under the pointer: drawn on the cover's
+/// own edge at a fixed width, so the tile keeps its size and place.
 struct CoverButtonStyle: ButtonStyle {
     @State private var hovered = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .overlay(alignment: .top) {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Theme.mint, lineWidth: hovered ? 3 : 0)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(hovered ? Theme.mint : Color.clear, lineWidth: PadReveal.ring)
                     .aspectRatio(2 / 3, contentMode: .fit)
-                    .padding(-3)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
-            .scaleEffect(configuration.isPressed ? 0.97 : hovered ? 1.03 : 1)
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
             .animation(.easeOut(duration: 0.15), value: hovered)
             .animation(.easeOut(duration: 0.1), value: configuration.isPressed)
             .onHover { hovered = $0 }

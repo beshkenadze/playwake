@@ -71,6 +71,10 @@ pub struct Focus {
 pub struct Group {
     pub count: usize,
     pub columns: usize,
+    /// Up or Down into it selects the first item of the row it reaches,
+    /// whatever the column: a row whose other items end something is left
+    /// to a step aside (Resume, then Quit).
+    pub row_start: bool,
 }
 
 /// Where a direction key moves the selection over `groups`, shown top to
@@ -81,16 +85,17 @@ pub fn step(groups: &[Group], focus: Focus, key: Key) -> Focus {
         return focus;
     };
     if group != focus.group { return Focus { group, index: 0 }; }
-    let Group { count, columns } = groups[group];
+    let Group { count, columns, .. } = groups[group];
     let columns = columns.max(1);
     let index = focus.index.min(count - 1);
     let column = index % columns;
     let last_row = (count - 1) / columns;
     let enter = |group: usize, from_below: bool| {
-        let Group { count, columns } = groups[group];
+        let Group { count, columns, row_start: at_start } = groups[group];
         let columns = columns.max(1);
         let row_start = if from_below { (count - 1) / columns * columns } else { 0 };
-        Focus { group, index: (row_start + column.min(columns - 1)).min(count - 1) }
+        let column = if at_start { 0 } else { column.min(columns - 1) };
+        Focus { group, index: (row_start + column).min(count - 1) }
     };
     let index = match key {
         Key::Left => index.saturating_sub(1),
@@ -380,9 +385,9 @@ mod tests {
     //   6               (grid)
     //   0 1             (buttons)
     const SCREEN: [Group; 3] = [
-        Group { count: 5, columns: 1 },
-        Group { count: 7, columns: 3 },
-        Group { count: 2, columns: 2 },
+        Group { count: 5, columns: 1, row_start: false },
+        Group { count: 7, columns: 3, row_start: false },
+        Group { count: 2, columns: 2, row_start: false },
     ];
 
     fn at(group: usize, index: usize) -> Focus {
@@ -433,14 +438,26 @@ mod tests {
 
     #[test]
     fn the_column_is_kept_where_the_next_group_has_it() {
-        let groups = [Group { count: 3, columns: 3 }, Group { count: 6, columns: 3 }];
+        let groups = [Group { count: 3, columns: 3, row_start: false }, Group { count: 6, columns: 3, row_start: false }];
         assert_eq!(step(&groups, at(0, 2), Key::Down), at(1, 2));
         assert_eq!(step(&groups, at(1, 1), Key::Up), at(0, 1));
     }
 
     #[test]
+    fn a_row_entered_at_its_start_is_entered_there_from_any_column() {
+        // The running game's Resume and Quit above a grid of three across.
+        let shelf = Group { count: 2, columns: 2, row_start: true };
+        let groups = [shelf, Group { count: 6, columns: 3, row_start: false }];
+        assert_eq!(step(&groups, at(1, 2), Key::Up), at(0, 0), "Up from the third column reached Quit");
+        assert_eq!(step(&groups, at(1, 1), Key::Up), at(0, 0));
+        assert_eq!(step(&groups, at(0, 0), Key::Right), at(0, 1), "Quit is a step aside");
+        let above = [Group { count: 3, columns: 3, row_start: false }, shelf];
+        assert_eq!(step(&above, at(0, 2), Key::Down), at(1, 0));
+    }
+
+    #[test]
     fn empty_groups_are_skipped() {
-        let groups = [Group { count: 2, columns: 1 }, Group { count: 0, columns: 3 }, Group { count: 1, columns: 1 }];
+        let groups = [Group { count: 2, columns: 1, row_start: false }, Group { count: 0, columns: 3, row_start: false }, Group { count: 1, columns: 1, row_start: false }];
         assert_eq!(step(&groups, at(0, 1), Key::Down), at(2, 0));
         assert_eq!(step(&groups, at(2, 0), Key::Up), at(0, 1));
     }
@@ -449,14 +466,14 @@ mod tests {
     fn a_selection_that_is_gone_comes_back_inside() {
         assert_eq!(step(&SCREEN, at(1, 40), Key::Accept), at(1, 6), "a shorter group");
         assert_eq!(step(&SCREEN, at(9, 0), Key::Down), at(0, 0), "a group that is gone");
-        let groups = [Group { count: 0, columns: 1 }, Group { count: 2, columns: 1 }];
+        let groups = [Group { count: 0, columns: 1, row_start: false }, Group { count: 2, columns: 1, row_start: false }];
         assert_eq!(step(&groups, at(0, 0), Key::Up), at(1, 0));
         assert_eq!(step(&[], at(0, 0), Key::Down), at(0, 0));
     }
 
     #[test]
     fn zero_columns_count_as_one() {
-        let groups = [Group { count: 3, columns: 0 }];
+        let groups = [Group { count: 3, columns: 0, row_start: false }];
         assert_eq!(step(&groups, at(0, 0), Key::Down), at(0, 1));
     }
 

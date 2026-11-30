@@ -260,6 +260,26 @@ pub unsafe extern "C" fn pw_pc_panel(options: *const PwPcOptions) -> PwPanel {
     pc::mode(&unsafe { read_options(options) }, true, true).into()
 }
 
+/// The game of the library whose ID is `id`.
+unsafe fn listed_game(catalog: &pc::Catalog, id: *const c_char) -> Option<pc::Game> {
+    let id = unsafe { read_string(id) }.unwrap_or_default();
+    catalog.games.iter().find(|game| game.cover() == id).cloned()
+}
+
+/// Ends the game `game` on its PC as the core decides (`pc::quit`), then
+/// emits `pcs` again; `pcError` if it cannot.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_quit(callback: Emit, game: *const c_char) {
+    let Some(game) = lock(&CATALOG).as_ref().and_then(|catalog| unsafe { listed_game(catalog, game) }) else {
+        emit_error(callback, "Game not found");
+        return;
+    };
+    std::thread::spawn(move || match pc::quit(&game) {
+        Ok(()) => refresh(callback),
+        Err(error) => emit_error(callback, error),
+    });
+}
+
 /// Streams the game with this ID (`id` from `pcs`) in the mode `options`
 /// get from its PC (see `pw_pc_panel`). `end_other`: the app the user
 /// agreed to end, from `pcEnded`'s `other`, or 0. Returns the stream's
@@ -271,9 +291,8 @@ pub unsafe extern "C" fn pw_pc_panel(options: *const PwPcOptions) -> PwPanel {
 pub unsafe extern "C" fn pw_pc_stream(callback: Emit, game: *const c_char, options: *const PwPcOptions,
     end_other: u32, video: VideoSink) -> u64
 {
-    let id = unsafe { read_string(game) }.unwrap_or_default();
     let options = unsafe { read_options(options) };
-    let game = lock(&CATALOG).as_ref().and_then(|catalog| catalog.games.iter().find(|game| game.cover() == id).cloned()
+    let game = lock(&CATALOG).as_ref().and_then(|catalog| unsafe { listed_game(catalog, game) }
         .map(|game| agreed(game, end_other, catalog)));
     let Some(game) = game else { emit_error(callback, "Game not found"); return 0 };
     let Some(session) = lock(&SLOT).begin() else {
@@ -492,6 +511,20 @@ mod tests {
         assert_eq!(ended_event(4, Err("Lost the PC".into()), steam, Some(&catalog)), json!({ "event": "pcEnded",
             "session": 4, "error": "Lost the PC", "other": null }));
         assert_eq!(ended_event(4, Ok(()), steam, Some(&catalog))["error"], json!(null));
+    }
+
+    static HEARD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    extern "C" fn hear(event: *const std::ffi::c_char) {
+        HEARD.lock().unwrap().push(unsafe { std::ffi::CStr::from_ptr(event) }.to_string_lossy().into_owned());
+    }
+
+    #[test]
+    fn quitting_a_game_the_library_lacks_says_so_at_once() {
+        let id = std::ffi::CString::new("no-such-game").unwrap();
+        unsafe { super::pw_pc_quit(hear, id.as_ptr()) };
+        let heard = HEARD.lock().unwrap().clone();
+        assert_eq!(heard, [r#"{"event":"pcError","message":"Game not found"}"#]);
     }
 
     #[test]

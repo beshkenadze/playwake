@@ -61,10 +61,15 @@ struct PcGame: Decodable, LibraryItem, Equatable {
     let letter: String
     let monogram: String
     let hue: Double
+    /// Where the core files it.
+    var shelf: PcShelf = .all
 
     var hasCover: Bool { cover != nil }
     func cover(width: Int) -> URL? { cover.map { URL(fileURLWithPath: $0) } }
 }
+
+/// A part of a PC's library: the game the PC runs, or all the others.
+enum PcShelf: String, Decodable { case running, all }
 
 /// An app a PC runs and would end for a start, which needs the user's
 /// consent; `name` is empty when the PC does not list it.
@@ -276,6 +281,7 @@ final class PlaywakeCore {
     var hasPairedPc: Bool { pw_pc_has_paired() }
     func pairPc(address: String) { pw_pc_pair(trampoline, address) }
     func addPc(address: String) { pw_pc_add(trampoline, address) }
+    func quitPc(game id: String) { pw_pc_quit(trampoline, id) }
 
     /// The stream's session, or 0 when it could not start. `endOther`: the
     /// app the user agreed to end (`PcOtherApp.app`), or 0.
