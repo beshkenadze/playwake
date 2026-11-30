@@ -49,6 +49,9 @@ run_installer() {
 }
 
 make_release 1.2.3
+checksum="$release/playwake-1.2.3-steamos-x86_64.tar.gz.sha256"
+checksum_line=$(cat "$checksum")
+printf '%s' "$checksum_line" > "$checksum"
 run_installer
 test -x "$dest/launch-steamos.sh"
 test -x "$dest/playwake"
@@ -86,12 +89,18 @@ TERMINAL
     ln -s gnome-terminal "$work/bin/xdg-terminal-exec"
     cp "$desktop" "$work/Playwake Installer.desktop"
     PATH="$work/bin:$PATH" gio launch "$work/Playwake Installer.desktop"
-    for _ in {1..50}; do
+    for _ in {1..150}; do
         [[ ! -f $work/launcher.status ]] || break
         sleep 0.1
     done
+    if [[ ! -f $work/launcher.status ]]; then
+        echo 'error: gio launch did not finish within 15 seconds' >&2
+        exit 1
+    fi
     test "$(cat "$work/launcher.status")" = 1
     grep -F 'SHA-256 mismatch. Installation stopped.' "$work/launcher.log"
+else
+    echo 'Skipping the desktop launch check because gio is unavailable.'
 fi
 
 echo 'Desktop installer tests passed.'

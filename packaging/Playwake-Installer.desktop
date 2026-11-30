@@ -108,7 +108,8 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #| fetch "${release_assets[2]}" "$work/checksum" || fail 'Could not download the SHA-256 checksum.'
 #|
 #| progress 'Checking SHA-256…'
-#| read -r expected filename < "$work/checksum" || fail 'Invalid SHA-256 checksum file.'
+#| read -r expected filename < "$work/checksum" || [[ -n ${expected:-} ]] ||
+#|     fail 'Invalid SHA-256 checksum file.'
 #| [[ $expected =~ ^[0-9a-fA-F]{64}$ && ${filename#\*} == "${archive##*/}" ]] ||
 #|     fail 'Invalid SHA-256 checksum file.'
 #| actual=$(sha256sum < "$archive") || fail 'Could not read the downloaded archive.'
