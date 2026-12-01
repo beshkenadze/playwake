@@ -1,8 +1,9 @@
 //! stats / hud-stats / video-timing emission, mirroring the Python worker's
 //! cadence and field names (host journal mapping in src/media.rs).
 
-use crate::{clock, protocol, state::State};
+use crate::{clock, pipeline::VideoBranch, protocol, state::State};
 use gstreamer::prelude::*;
+use gstreamer_base::prelude::BaseSinkExt;
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
@@ -54,39 +55,45 @@ pub fn emit_video_timing(state: &mut State, pts: u64, sink_at: f64) {
     }));
 }
 
-pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element>, queue: Option<&gstreamer::Element>) {
+pub(crate) struct HudSample {
+    time: f64,
+    encoded: u64,
+    decoded: u64,
+    presented: Option<u64>,
+    rendered: u64,
+    bytes: u64,
+    output_drops: u64,
+}
+
+pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element>, video: Option<&VideoBranch>) {
     let now = clock::now_ms();
-    let snapshot = {
-        let mut st = state.lock().unwrap();
-        match st.hud_snapshot {
-            Some((prev_t, prev_dec, prev_bytes, prev_rendered)) => {
-                let dt = (now - prev_t).max(1e-3);
-                let fps = (st.decoded_frames.saturating_sub(prev_dec)) as f64 * 1000.0 / dt;
-                let shown = (st.rendered_frames.saturating_sub(prev_rendered)) as f64 * 1000.0 / dt;
-                let mbps = (st.encoded_bytes.saturating_sub(prev_bytes)) as f64 * 8.0 / dt / 1e3;
-                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes, st.rendered_frames));
-                let depth = st.queue_depth(queue);
-                let client_ms = median(st.hud_video_latency.iter().copied());
-                Some((fps, shown, mbps, st.encoded_bytes, st.encoded_frames, (st.width, st.height, st.viewport,
-                    depth, st.queue_drops(depth), st.sink_dropped,
-                    st.hud_transport.rtt_ms, st.hud_transport.jitter_ms, st.hud_transport.rtp_lost,
-                    st.decoder_name.clone(), client_ms)))
-            }
-            None => {
-                // First sample after the HUD was enabled: remember the
-                // counters so the next tick measures a real interval.
-                st.hud_snapshot = Some((now, st.decoded_frames, st.encoded_bytes, st.rendered_frames));
-                None
-            }
-        }
-    };
-    let Some((fps, shown, mbps, bytes, frames,
-        (width, height, viewport, depth, drops, sink_drops, rtt, jitter, lost, decoder, client_ms))) = snapshot else {
+    let sink_presented = video
+        .and_then(|video| video.sink.dynamic_cast_ref::<gstreamer_base::BaseSink>())
+        .and_then(|sink| sink.stats().get::<u64>("rendered").ok());
+    let mut st = state.lock().unwrap();
+    let presented = st.vulkan_presented.or(sink_presented);
+    let depth = st.queue_depth(video.and_then(|video| video.queue.as_ref()));
+    let drops = st.queue_drops(depth);
+    let sink_drops = st.sink_dropped;
+    let sample = HudSample { time: now, encoded: st.encoded_frames, decoded: st.decoded_frames,
+        presented, rendered: st.rendered_frames, bytes: st.encoded_bytes, output_drops: drops + sink_drops };
+    let Some(previous) = st.hud_snapshot.replace(sample) else {
+        drop(st);
         request_hud_transport(state, webrtc);
         return;
     };
+    let elapsed_ms = (now - previous.time).max(1e-3);
+    let per_second = |count, before| interval_rate(count, before, elapsed_ms);
+    let fps = per_second(st.decoded_frames, previous.decoded).unwrap_or_default();
+    let encoded_fps = per_second(st.encoded_frames, previous.encoded).unwrap_or_default();
+    let present_fps = presented.zip(previous.presented).and_then(|(count, before)| per_second(count, before));
+    let mbps = per_second(st.encoded_bytes, previous.bytes).unwrap_or_default() * 8.0 / 1e6;
+    let output_drops = (drops + sink_drops).saturating_sub(previous.output_drops);
+    let (width, height, viewport) = (st.width, st.height, st.viewport);
+    let transport = &st.hud_transport;
+    let (rtt, jitter, lost) = (transport.rtt_ms, transport.jitter_ms, transport.rtp_lost);
+    let client_ms = median(st.hud_video_latency.iter().copied());
     {
-        let mut st = state.lock().unwrap();
         let ms = |value: Option<f64>| match value {
             None => "—".to_string(),
             Some(v) if v < 1.0 => format!("{v:.2} ms"),
@@ -101,6 +108,7 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         st.hud_loss_base = now_lost.zip(now_received);
         // The decoder's picture once it has one, not the size the worker started with.
         let xbox = (st.xbox_codec, limit_kbps().map_or(0.0, |limit| limit as f32 / 1000.0));
+        let shown = present_fps.unwrap_or_else(|| per_second(st.rendered_frames, previous.rendered).unwrap_or_default());
         let mut stats = hud_stats(st.pc_stats, xbox, st.decoded_size(), (fps, shown), mbps, rtt, interval);
         (stats.lanczos_width, stats.lanczos_height) = st.lanczos_output.unwrap_or_default();
         st.hud_compact_rate = stats.compact();
@@ -115,13 +123,14 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         let hdr = st.hdr_peak_nits.map(|nits| if russian { format!("HDR10 · пик кадра ~{nits:.0} нит") }
             else { format!("HDR10 · frame peak ~{nits:.0} nits") });
         st.hud_metrics = vec![
-            format!("Video {} · {:.1} decoded FPS", stats.video(), fps),
-            format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, decoder,
+            frame_rate_line(russian, encoded_fps, fps, present_fps),
+            format!("Viewport {}×{} · {} · LSFG {}", viewport.0, viewport.1, st.decoder_name,
                 if st.lsfg { "on" } else { "off" }),
             format!("Video {}", stats.bitrate()),
             transport_line(rtt.map(|_| ms(rtt)), &ms(jitter), &loss),
             latency_line,
-            format!("Queue {} · queue drops ~{} · sink drops {}", depth, drops, sink_drops),
+            if russian { format!("Пропуски на выводе +{output_drops} · всего ~{} · очередь {depth}", drops + sink_drops) }
+            else { format!("Output drops +{output_drops} · total ~{} · queue {depth}", drops + sink_drops) },
         ];
         st.hud_metrics.extend(hdr);
         if let Some(((screen_width, screen_height), filter)) = st.scaled_to {
@@ -147,15 +156,17 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
             st.hud_metrics.clear();
         }
     }
-    protocol::event("hud-stats", json!({
+    let fields = json!({
         "width": width,
         "height": height,
         "viewportWidth": viewport.0,
         "viewportHeight": viewport.1,
         "decodedFps": fps,
+        "encodedFps": encoded_fps,
+        "presentFps": present_fps,
         "videoMbps": mbps,
-        "encodedBytes": bytes,
-        "encodedFrames": frames,
+        "encodedBytes": st.encoded_bytes,
+        "encodedFrames": st.encoded_frames,
         "limitKbps": limit_kbps(),
         "rttMs": rtt,
         "jitterMs": jitter,
@@ -164,8 +175,21 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         "queueDepth": depth,
         "queueDrops": drops,
         "sinkDrops": sink_drops,
-    }));
+        "outputDropsInSample": output_drops,
+    });
+    drop(st);
+    protocol::event("hud-stats", fields);
     request_hud_transport(state, webrtc);
+}
+
+fn interval_rate(count: u64, before: u64, elapsed_ms: f64) -> Option<f64> {
+    Some(count.checked_sub(before)? as f64 * 1000.0 / elapsed_ms)
+}
+
+fn frame_rate_line(russian: bool, encoded: f64, decoded: f64, presented: Option<f64>) -> String {
+    let output = presented.map_or_else(|| "—".into(), |fps| format!("{fps:.0}"));
+    if russian { format!("FPS · вход {encoded:.0} · декодер {decoded:.0} · вывод {output}") }
+    else { format!("FPS · input {encoded:.0} · decode {decoded:.0} · output {output}") }
 }
 
 fn median(samples: impl Iterator<Item = f64>) -> Option<f64> {
@@ -291,6 +315,17 @@ fn transport_line(rtt: Option<String>, jitter: &str, lost: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn diagnostics_use_measured_frame_rates_and_leave_unknown_output_blank() {
+        use super::{frame_rate_line, interval_rate};
+        let input = interval_rate(120, 0, 2_000.0).unwrap();
+        let decoded = interval_rate(180, 60, 2_000.0).unwrap();
+        let output = interval_rate(160, 80, 2_000.0);
+        assert_eq!(frame_rate_line(false, input, decoded, output), "FPS · input 60 · decode 60 · output 40");
+        assert_eq!(frame_rate_line(true, input, decoded, None), "FPS · вход 60 · декодер 60 · вывод —");
+        assert_eq!(interval_rate(5, 10, 1_000.0), None);
+    }
+
     #[test]
     fn the_transport_line_leaves_an_unknown_round_trip_out() {
         assert_eq!(super::transport_line(None, "0.40 ms", "0"), "jitter 0.40 ms · RTP lost 0");

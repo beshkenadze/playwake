@@ -137,6 +137,9 @@ fn audio_output(rtp: bool, sync: bool, sink: &str) -> (&'static str, &'static st
     let depay = if rtp { "rtpopusdepay ! " } else { "" };
     match (sync, sink) {
         (true, _) => (depay, "sync=true"),
+        // A PC can start the video without sending audio. Do not make the
+        // video wait for the first audio buffer to preroll the audio sink.
+        (false, "pulsesink") if !rtp => (depay, "sync=false async=false buffer-time=100000 latency-time=10000"),
         (false, "pulsesink") => (depay, "sync=false buffer-time=100000 latency-time=10000"),
         (false, _) => (depay, "sync=false"),
     }
@@ -274,6 +277,7 @@ pub fn attach_video(
         st.decoder_name = decoder.clone();
         st.renderer_name = renderer_name.clone();
         st.conversion = conversion.clone();
+        st.vulkan_presented = deep.then_some(0);
         st.lanczos_output = None;
     }
 
@@ -545,8 +549,7 @@ fn present_frames(sink: &gst::Element, xid: u64, state: Arc<Mutex<State>>, quit:
             let Some(sink) = sink.upgrade() else { break };
             let Some((sample, decoded_at)) = sample else { continue };
             let taken_at = sink.current_running_time();
-            let mut steps = [0.0; 2];
-            let mut show = || -> Result<(), String> {
+            let mut show = || -> Result<(bool, [f64; 2]), String> {
                 let info = gstreamer_video::VideoInfo::from_caps(sample.caps().ok_or("frame without a format")?)
                     .map_err(|error| format!("frame format: {error}"))?;
                 let frame = gstreamer_video::VideoFrameRef::from_buffer_ref_readable(sample.buffer().ok_or("empty frame")?, &info)
@@ -557,27 +560,31 @@ fn present_frames(sink: &gst::Element, xid: u64, state: Arc<Mutex<State>>, quit:
                     // Vulkan loads the layer with the presenter, not before.
                     if lsfg { lsfg_loaded()?; }
                 }
-                presenter.as_mut().unwrap().show(&frame, display, layer)?;
-                steps = presenter.as_ref().unwrap().steps;
+                let presented = presenter.as_mut().unwrap().show(&frame, display, layer)?;
                 // Once a second is enough for the stats.
                 if peak_read.elapsed() >= std::time::Duration::from_secs(1) {
                     peak_read = std::time::Instant::now();
                     state.lock().unwrap().hdr_peak_nits = crate::present::hdr_peak(&frame);
                 }
-                Ok(())
+                Ok((presented, presenter.as_ref().unwrap().steps))
             };
-            if let Err(error) = show() {
-                protocol::error(error);
-                quit.quit();
-                break;
-            }
+            let steps = match show() {
+                Ok((true, steps)) => steps,
+                Ok((false, _)) => {
+                    state.lock().unwrap().sink_dropped += 1;
+                    continue;
+                }
+                Err(error) => { protocol::error(error); quit.quit(); break; }
+            };
             // A frame is stamped with the pipeline's time when it arrives, so
             // the time since then is how long it took to reach the screen.
             let arrived = sample.buffer().and_then(|buffer| buffer.pts());
-            if let (Some(arrived), Some(decoded), Some(taken), Some(now)) = (arrived, decoded_at, taken_at, sink.current_running_time()) {
+            let shown_at = sink.current_running_time();
+            let mut state = state.lock().unwrap();
+            if let Some(count) = &mut state.vulkan_presented { *count += 1; }
+            if let (Some(arrived), Some(decoded), Some(taken), Some(now)) = (arrived, decoded_at, taken_at, shown_at) {
                 let between = |from: gst::ClockTime, to: gst::ClockTime| (to.nseconds() as f64 - from.nseconds() as f64) / 1e6;
                 let ms = between(arrived, now);
-                let mut state = state.lock().unwrap();
                 if state.hud_enabled && (0.0..10_000.0).contains(&ms) {
                     state.hud_video_latency.push_back(ms);
                     while state.hud_video_latency.len() > 60 { state.hud_video_latency.pop_front(); }
@@ -682,6 +689,7 @@ mod tests {
     #[test]
     fn the_fallback_audio_sink_gets_no_pulseaudio_options() {
         assert!(super::audio_output(false, false, "pulsesink").1.contains("buffer-time"));
+        assert!(super::audio_output(false, false, "pulsesink").1.contains("async=false"));
         assert_eq!(super::audio_output(false, false, "autoaudiosink").1, "sync=false");
         assert_eq!(super::audio_output(true, true, "autoaudiosink"), ("rtpopusdepay ! ", "sync=true"));
         // Xbox audio on its own plays as it comes, like a PC's.

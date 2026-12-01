@@ -3,7 +3,7 @@ mod input;
 mod lsfg;
 mod media;
 
-use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, shortcuts, stream_menu, xbox};
+use playwake_core::{cloud, covers, device, gamestream::{self, LaunchError}, journal, library, pc, retry, session_store, shortcuts, stream_menu, xbox};
 
 use deck::{Action, Key, Menu, Tab};
 use session_store::{Language, Preferences};
@@ -18,7 +18,7 @@ enum Event {
     Account { xbox: Arc<xbox::Xbox> },
     SignInEnded(xbox::Result<()>),
     Stream(media::StreamEvent),
-    StreamEnded(xbox::Result<()>),
+    StreamEnded(Result<(), LaunchError>),
     Preview(media::PreviewEvent),
     PreviewEnded(xbox::Result<()>),
     Menu(Key),
@@ -34,7 +34,7 @@ enum Event {
     /// A PC was added by its address, or the app it ran was quit.
     PcChanged(pc::Result<()>),
     /// Time to try again a PC stream that broke off.
-    RetryStream,
+    RetryStream(Instant),
 }
 
 
@@ -125,12 +125,10 @@ struct RemotePlay {
     pc_pairing: Option<(pc::Unpaired, String)>,
     /// The game the user chose and the app its start would end on the PC.
     pc_replace: Option<(pc::Game, pc::Game, deck::Confirm)>,
-    /// The app the PC runs and refused to end for the stream's start.
-    pc_other: Option<u32>,
     pc_dialog: Option<PcDialog>,
     reconnect: bool,
     /// A PC stream that broke off, waiting to be started again.
-    retry: Option<media::Target>,
+    retry: Option<(Instant, pc::Game)>,
     /// Tries made since a stream last played for STREAM_STABLE.
     retries: u32,
     video_ready: bool,
@@ -197,7 +195,8 @@ impl RemotePlay {
     }
 
     fn start_stream(&mut self, target: media::Target, window: &mut Window) {
-        if self.stream.is_some() || self.preview.is_some() || self.sign_in.is_some() { return; }
+        if self.stream.is_some() || self.preview.is_some() || self.sign_in.is_some() || self.retry.is_some() { return; }
+        let recovering = self.retries > 0;
         let account = self.account.clone();
         if account.is_none() && !matches!(&target, media::Target::Pc(_)) { return; }
         let native_window = x11_window(window);
@@ -214,9 +213,11 @@ impl RemotePlay {
         if self.restore_windowed { window.toggle_fullscreen(); }
         let cancel = Arc::new(AtomicBool::new(false));
         self.stream = Some(cancel.clone());
-        let t = deck::Text(self.prefs.russian());
-        self.status = if streaming_tab == Tab::Pc { t.t("Подключение к ПК…", "Connecting to PC…") }
-            else { t.t("Подключение к Xbox…", "Connecting to Xbox…") }.into();
+        if !recovering {
+            let t = deck::Text(self.prefs.russian());
+            self.status = if streaming_tab == Tab::Pc { t.t("Подключение к ПК…", "Connecting to PC…") }
+                else { t.t("Подключение к Xbox…", "Connecting to Xbox…") }.into();
+        }
         let tx = self.tx.clone();
         let resolution = self.resolution();
         let mut prefs = self.prefs;
@@ -227,8 +228,9 @@ impl RemotePlay {
         thread::spawn(move || {
             let notify = |event| { let _ = tx.send(Event::Stream(event)); };
             let result = match (target, account) {
-                (media::Target::Pc(game), _) => media::play_pc(game, native_window, cancel, prefs, rx, notify),
-                (target, Some(account)) => media::play(account, target, resolution, native_window, cancel, run, Some(rx), notify),
+                (media::Target::Pc(game), _) => media::play_pc(game, native_window, cancel, prefs, recovering, rx, notify),
+                (target, Some(account)) => media::play(account, target, resolution, native_window, cancel, run, Some(rx), notify)
+                    .map_err(LaunchError::from),
                 (_, None) => Ok(()),
             };
             let _ = tx.send(Event::StreamEnded(result));
@@ -334,6 +336,14 @@ impl RemotePlay {
 
     fn control_stream(&self, command: media::StreamCommand) {
         if let Some(controls) = &self.stream_commands { let _ = controls.send(command); }
+    }
+
+    fn cancel_pending_retry(&mut self, window: &mut Window) {
+        if self.retry.take().is_some() {
+            self.retries = 0;
+            self.status.clear();
+            if std::mem::take(&mut self.restore_windowed) && window.is_fullscreen() { window.toggle_fullscreen(); }
+        }
     }
 
     fn stop_stream(&mut self) {
@@ -553,11 +563,7 @@ impl RemotePlay {
         let editing = self.shortcut_edit.take();
         journal::record("deck_action", json!({"action": format!("{action:?}")}));
         if matches!(action, Action::Settings | Action::Section(_)) { self.check_lsfg(); }
-        // The user chose something else; a stream waiting to be tried again is not wanted.
-        if self.retry.take().is_some() {
-            self.retries = 0;
-            if std::mem::take(&mut self.restore_windowed) && window.is_fullscreen() { window.toggle_fullscreen(); }
-        }
+        self.cancel_pending_retry(window);
         let t = deck::Text(self.prefs.russian());
         let save = match action {
             Action::Settings | Action::Home => {
@@ -793,6 +799,13 @@ impl RemotePlay {
             if !self.video_ready && key == Key::Back { self.stop_stream(); }
             return;
         }
+        if self.retry.is_some() {
+            if key == Key::Back {
+                self.cancel_pending_retry(window);
+                cx.notify();
+            }
+            return;
+        }
         if self.menu.confirming_sign_out || self.device.is_some() || self.sign_in.is_some() {
             match key {
                 Key::Back => self.activate(Action::Cancel, 1, window, cx),
@@ -943,12 +956,13 @@ impl RemotePlay {
             Event::Stream(media::StreamEvent::VideoReady) => {
                 self.video_ready = true;
                 self.video_at.get_or_insert_with(Instant::now);
+                if self.retries > 0 { self.status.clear(); }
             }
-            Event::RetryStream => {
-                if let Some(target) = self.retry.take() {
+            Event::RetryStream(due) => {
+                if let Some((_, game)) = self.retry.take_if(|(scheduled, _)| *scheduled == due) {
                     let was_windowed = self.restore_windowed;
-                    self.start_stream(target, window);
-                    self.restore_windowed = was_windowed;
+                    self.start_stream(media::Target::Pc(game), window);
+                    self.restore_windowed |= was_windowed;
                 }
             }
             Event::Preview(media::PreviewEvent::Ready) => {
@@ -967,7 +981,6 @@ impl RemotePlay {
                 }
             }
             Event::Stream(media::StreamEvent::Status(status)) => self.status = status,
-            Event::Stream(media::StreamEvent::OtherApp(app)) => self.pc_other = Some(app),
             Event::Stream(media::StreamEvent::Overlay(open)) => {
                 self.overlay_open = open;
                 self.overlay_index = 0;
@@ -1008,7 +1021,7 @@ impl RemotePlay {
                 self.stream_commands = None;
                 self.overlay_open = false;
                 self.video_ready = false;
-                let other = self.pc_other.take();
+                let other = match &result { Err(LaunchError::OtherApp(app)) => Some(*app), _ => None };
                 if std::mem::take(&mut self.reconnect) {
                     if let Some(target) = self.active_target.take() {
                         // The PC may run something else by now; a reconnect must not end it.
@@ -1016,28 +1029,29 @@ impl RemotePlay {
                             media::Target::Pc(game) => media::Target::Pc(game.asking_again()),
                             other => other,
                         };
+                        self.retries = 0;
                         let was_windowed = self.restore_windowed;
                         self.start_stream(target, window);
-                        self.restore_windowed = was_windowed;
+                        self.restore_windowed |= was_windowed;
                         cx.notify();
                         return;
                     }
                 }
-                // A PC stream that broke off after it played, or a try that
-                // failed, is started again: the game still runs on the PC.
                 let asked = replace_asked(other, cancelled, self.active_target.as_ref(), &self.pc_catalog);
-                if let (Err(error), Some(media::Target::Pc(game))) = (&result, &self.active_target)
-                    && retry::tries_again(cancelled, had_video, self.retries, asked.is_some())
+                if let (Err(LaunchError::Interrupted(error)), Some(media::Target::Pc(game))) = (&result, &self.active_target)
+                    && let Some(delay) = retry::delay(cancelled, had_video, self.retries)
                 {
                     self.retries += 1;
                     journal::record("stream_retry", json!({"attempt": self.retries, "error": error}));
-                    self.retry = Some(media::Target::Pc(game.clone().asking_again()));
+                    let due = Instant::now() + delay;
+                    self.retry = Some((due, game.clone().asking_again()));
                     self.active_target = None;
-                    self.status = retry::status(self.retries, self.prefs.russian());
+                    let t = deck::Text(self.prefs.russian());
+                    self.status = format!("{} {}/{}…", t.t("Попытка", "Attempt"), self.retries, retry::RETRIES);
                     let tx = self.tx.clone();
                     thread::spawn(move || {
-                        thread::sleep(Duration::from_millis(retry::PAUSE_MS));
-                        let _ = tx.send(Event::RetryStream);
+                        thread::sleep(due.saturating_duration_since(Instant::now()));
+                        let _ = tx.send(Event::RetryStream(due));
                     });
                     cx.notify();
                     return;
@@ -1047,7 +1061,7 @@ impl RemotePlay {
                 if std::mem::take(&mut self.restore_windowed) && window.is_fullscreen() {
                     window.toggle_fullscreen();
                 }
-                self.status = result.err().unwrap_or_else(|| "Stream stopped".into());
+                self.status = result.err().map(String::from).unwrap_or_else(|| "Stream stopped".into());
                 if let Some((game, running)) = asked {
                     self.status.clear();
                     self.pc_replace = Some((game, running, deck::Confirm::opened(Instant::now())));
@@ -1107,7 +1121,7 @@ fn main() {
                     menu_player: None, keyboard_focus: cx.focus_handle(), library_scroll: ScrollHandle::new(),
                     library_scrolled: Default::default(), covers_loading: 0, active_target: None, preview: None,
                     cloud_catalog: None, cloud_refreshed_at: None, cloud_loading: false, cloud_error: None,
-                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_error: None, pc_pairing: None, pc_replace: None, pc_other: None,
+                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_error: None, pc_pairing: None, pc_replace: None,
                     pc_dialog: None, reconnect: false, retry: None, retries: 0, video_ready: false, video_at: None, refreshing: false,
                     status: if media::runtime_available() { String::new() } else { "GStreamer worker missing".into() } };
                 window.focus(&view.keyboard_focus, cx);

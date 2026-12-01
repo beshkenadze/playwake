@@ -232,7 +232,6 @@ fn run() -> Result<(), String> {
                         st.reset_hud();
                         st.hud_enabled = true;
                     }
-                    let queue = w.video.as_ref().and_then(|v| v.queue.clone());
                     let element = w.rtc.as_ref().map(|rtc| rtc.lock().unwrap().element.clone());
                     if let Some(pc) = &w.pc {
                         let mut st = w.state.lock().unwrap();
@@ -240,7 +239,7 @@ fn run() -> Result<(), String> {
                         hud::pc_transport(&mut st.hud_transport, &stats);
                         st.pc_stats = Some(stats);
                     }
-                    hud::refresh_hud(&w.state, element.as_ref(), queue.as_ref());
+                    hud::refresh_hud(&w.state, element.as_ref(), w.video.as_ref());
                 } else if w.hud_active {
                     w.hud_active = false;
                     let mut st = w.state.lock().unwrap();

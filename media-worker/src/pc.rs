@@ -26,6 +26,7 @@ fn source(caps: &str, delay: Duration) -> Result<AppSrc, String> {
 fn error_fields(error: &LaunchError) -> serde_json::Value {
     match error {
         LaunchError::OtherApp(app) => serde_json::json!({ "message": error.to_string(), "other": app }),
+        LaunchError::Interrupted(message) => serde_json::json!({ "message": message, "retryable": true }),
         LaunchError::Failed(message) => serde_json::json!({ "message": message }),
     }
 }
@@ -88,6 +89,7 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u3
                         if let Some(w) = slot.lock().unwrap().as_ref() { w.state.lock().unwrap().hdr_display = display; }
                     }
                     Event::Ended(result) => return Ok(result?),
+                    Event::Interrupted(message) => return Err(LaunchError::Interrupted(message)),
                 }
             }
             Ok(())

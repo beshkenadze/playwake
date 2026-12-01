@@ -295,9 +295,11 @@ impl Overlay {
                 text(ctx, 40.0, y + 33.0, name, 18.0, false, color);
             }
             let metrics = ITEMS_TOP + ITEM_STEP * names.len() as f64 + 25.0;
-            if self.diagnostics && height > metrics + 178.0 {
-                for (index, line) in self.metrics.iter().skip(1).enumerate() {
-                    text(ctx, 32.0, metrics + 19.0 * index as f64, line, 13.0, false, muted);
+            if self.diagnostics {
+                for (index, line) in self.metrics.iter().enumerate() {
+                    let y = metrics + 19.0 * index as f64;
+                    if y > height - 93.0 { break; }
+                    text(ctx, 32.0, y, line, 13.0, false, muted);
                 }
             }
             let paused = if self.pc { label("Ввод на ПК приостановлен", "PC input paused") }

@@ -352,6 +352,7 @@ fn play(callback: Emit, session: u64, codec: gamestream::Codec, events: std::syn
             gamestream::Event::Hdr(display) => emit_event(callback, hdr_event(session, display)),
             gamestream::Event::Rumble(..) => {}
             gamestream::Event::Ended(result) => return result,
+            gamestream::Event::Interrupted(message) => return Err(message),
         }
     }
     Ok(())
