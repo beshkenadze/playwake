@@ -7,8 +7,7 @@ struct LabView: View {
     var body: some View {
         ZStack(alignment: .topLeading) {
             LowLatencyVideoView(renderer: controller.renderer, upscaling: prefs.lanczosUpscale,
-                                frameInterpolation: prefs.frameInterpolation && VideoFrameInterpolation.isSupported
-                                    && LoopbackRTC.sourceFps == Int(VideoFrameInterpolation.sourceFps))
+                                frameInterpolation: prefs.frameInterpolation && VideoFrameInterpolation.isSupported)
                 .ignoresSafeArea()
                 .background(Color.black)
 

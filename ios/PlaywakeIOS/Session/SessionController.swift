@@ -509,13 +509,26 @@ final class SessionController: ObservableObject {
             status = "\(console.name) is no longer on this account"
             return
         }
-        beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name)
-        core.streamHome(console: index, height: height)
+        let interpolate = shouldInterpolateXbox
+        beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name,
+                       frameInterpolation: interpolate)
+        core.streamHome(console: index, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
     }
 
     func startCloud(_ game: CloudGame) {
-        beginStreaming(.game(game), title: game.name)
-        core.streamCloud(game: game.id, height: height)
+        let interpolate = shouldInterpolateXbox
+        beginStreaming(.game(game), title: game.name, frameInterpolation: interpolate)
+        core.streamCloud(game: game.id, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
+    }
+
+    private var shouldInterpolateXbox: Bool {
+        guard prefs.frameInterpolation, VideoFrameInterpolation.isSupported else { return false }
+        #if targetEnvironment(macCatalyst)
+        let displayHz = MacDisplayClock.maximumFramesPerSecond ?? Double(PcStream.screen.fps)
+        #else
+        let displayHz = Double(PcStream.screen.fps)
+        #endif
+        return pw_interpolation_refresh_supported(pw_xbox_fps(), displayHz)
     }
 
     func stop() {

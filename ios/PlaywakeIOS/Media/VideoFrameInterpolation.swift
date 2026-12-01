@@ -16,6 +16,10 @@ final class VideoFrameInterpolation {
     }
 
     static var sourceFps: Double { Double(pw_interpolation_source_fps()) }
+    static var xboxFps: Double { Double(pw_xbox_fps()) }
+    static let sourceHeight: UInt32 = 720
+
+    static func supportsSourceRate(_ fps: Double) -> Bool { fps == sourceFps || fps == xboxFps }
 
     static let isSupported: Bool = {
         #if !targetEnvironment(simulator)
@@ -40,7 +44,7 @@ final class VideoFrameInterpolation {
     private var pending: [Frame] = []
     private var processing = false
     private var presenting = false
-    private var fastRefresh = false
+    private var displayHz = 0.0
     private var epoch = 0
     private var generationWindow = CACurrentMediaTime()
     private var generationTimes: [Double] = []
@@ -58,7 +62,7 @@ final class VideoFrameInterpolation {
 
     /// Returns true when the display link owns this frame's presentation.
     func enqueue(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, fps: Double) -> Bool {
-        guard fps == Self.sourceFps,
+        guard Self.supportsSourceRate(fps),
               let buffer = (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer,
               CVPixelBufferGetWidth(buffer) == 1280, CVPixelBufferGetHeight(buffer) == 720,
               CVPixelBufferGetIOSurface(buffer) != nil else {
@@ -74,6 +78,8 @@ final class VideoFrameInterpolation {
 
         lock.lock()
         defer { lock.unlock() }
+        let sourceRate = UInt32(fps)
+        guard pw_interpolation_refresh_supported(sourceRate, displayHz) else { return false }
         guard let processPair else {
             if let prepare {
                 self.prepare = nil
@@ -84,7 +90,7 @@ final class VideoFrameInterpolation {
                         self.lock.lock()
                         self.processPair = process
                         self.lock.unlock()
-                        LabLog.write("frame interpolation ready (720p, 30 → 60)")
+                        LabLog.write("frame interpolation ready (720p, \(sourceRate) → \(sourceRate * 2))")
                     } catch {
                         LabLog.write("frame interpolation startup failed: \(error)")
                     }
@@ -94,7 +100,8 @@ final class VideoFrameInterpolation {
         }
 
         let prior = previous
-        let timing = pw_interpolation_times(receivedAt, prior?.receivedAt ?? 0, prior?.displayAt ?? 0, fastRefresh ? 1 : 0)
+        let timing = pw_interpolation_times(receivedAt, prior?.receivedAt ?? 0, prior?.displayAt ?? 0,
+                                           sourceRate, displayHz >= 90 ? 1 : 0)
         let current = Frame(video: frame, receivedAt: receivedAt, displayAt: timing.real)
         previous = current
         pending.append(current)
@@ -122,12 +129,15 @@ final class VideoFrameInterpolation {
         guard epoch == self.epoch else { return }
         guard let video else {
             processPair = nil
-            previous = nil
-            pending.removeAll { $0.generated }
+            clearFrames()
             LabLog.write("frame interpolation disabled after a processing failure")
             return
         }
         let finishedAt = CACurrentMediaTime()
+        // If the endpoint already left, this result was too late to show.
+        if let index = pending.firstIndex(where: { $0.receivedAt == endpoint.receivedAt && !$0.generated }) {
+            pending.insert(Frame(video: video, receivedAt: endpoint.receivedAt, displayAt: midpoint, generated: true), at: index)
+        }
         generationTimes.append((finishedAt - startedAt) * 1000)
         let elapsed = finishedAt - generationWindow
         if elapsed >= 5 {
@@ -138,15 +148,16 @@ final class VideoFrameInterpolation {
             generationWindow = finishedAt
             generationTimes.removeAll(keepingCapacity: true)
         }
-        // If the endpoint already left, this result was too late to show.
-        guard let index = pending.firstIndex(where: { $0.receivedAt == endpoint.receivedAt && !$0.generated }) else { return }
-        pending.insert(Frame(video: video, receivedAt: endpoint.receivedAt, displayAt: midpoint, generated: true), at: index)
     }
 
-    func take(readyAt: CFTimeInterval, submitBy: CFTimeInterval, fastRefresh: Bool) -> Frame? {
+    func take(readyAt: CFTimeInterval, submitBy: CFTimeInterval, displayHz: Double, sourceFps: Double) -> Frame? {
         lock.lock()
         defer { lock.unlock() }
-        self.fastRefresh = fastRefresh
+        self.displayHz = displayHz
+        guard Self.supportsSourceRate(sourceFps), pw_interpolation_refresh_supported(UInt32(sourceFps), displayHz) else {
+            if previous != nil || !pending.isEmpty { clearFrames() }
+            return nil
+        }
         guard !presenting else { return nil }
         // An overdue real frame wins. A real frame that can be submitted
         // early still gives an available midpoint its slot.
@@ -168,10 +179,14 @@ final class VideoFrameInterpolation {
 
     func reset() {
         lock.lock()
+        clearFrames()
+        lock.unlock()
+    }
+
+    private func clearFrames() {
         epoch += 1
         previous = nil
         pending.removeAll()
-        lock.unlock()
     }
 }
 

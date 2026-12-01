@@ -65,22 +65,37 @@ pub fn is_stall(gap_ms: f64, stream_fps: f64) -> bool {
 
 pub const INTERPOLATION_SOURCE_FPS: u32 = 30;
 
-/// Target display times, in host-clock seconds, for 2× interpolation. Buffer a
-/// source interval so the next decoded frame can be used to fill the midpoint.
-/// A gap restarts the schedule and has no midpoint.
+/// A 60 FPS stream needs a 120 Hz refresh to give its intermediate frames a
+/// slot. Allow small variations from the nominal refresh rate.
+pub fn interpolation_refresh_supported(source_fps: u32, display_hz: f64) -> bool {
+    match source_fps {
+        INTERPOLATION_SOURCE_FPS => true,
+        XBOX_FPS => display_hz >= f64::from(XBOX_FPS) * 1.9,
+        _ => false,
+    }
+}
+
+/// Target display times, in host-clock seconds, for 2× interpolation. A gap
+/// restarts the schedule and has no midpoint.
 pub fn interpolation_times(received: f64, previous_received: f64, previous_display: f64,
-                           fast_refresh: bool) -> (f64, f64) {
-    let fps = f64::from(INTERPOLATION_SOURCE_FPS);
+                           source_fps: u32, fast_refresh: bool) -> (f64, f64) {
+    let (initial_hold, minimum_hold, maximum_hold) = match source_fps {
+        // Reserve two source intervals for a midpoint on 60 FPS input. Longer jobs
+        // miss their display slot without holding back the real endpoint.
+        XBOX_FPS => (2.0, 1.9, 2.15),
+        INTERPOLATION_SOURCE_FPS => (1.0, 0.9, if fast_refresh { 1.1 } else { 1.35 }),
+        _ => return (received, 0.0),
+    };
+    let fps = f64::from(source_fps);
     let interval = 1.0 / fps;
     let gap = received - previous_received;
     if previous_display == 0.0 || gap < interval * 0.5 || is_stall(gap * 1000.0, fps) {
-        return (received + interval, 0.0);
+        return (received + interval * initial_hold, 0.0);
     }
     // On a faster display the next chance to present comes sooner. Bound
     // accumulated jitter more tightly there, leaving the 60 Hz path enough
     // time for a synthesized frame to make its only refresh slot.
-    let maximum_hold = if fast_refresh { 1.1 } else { 1.35 };
-    let real = (previous_display + interval).clamp(received + interval * 0.9, received + interval * maximum_hold);
+    let real = (previous_display + interval).clamp(received + interval * minimum_hold, received + interval * maximum_hold);
     (real, (previous_display + real) * 0.5)
 }
 
@@ -174,12 +189,12 @@ mod tests {
     #[test]
     fn interpolation_keeps_its_phase_through_jitter_and_skips_a_stall() {
         let interval = 1.0 / 30.0;
-        let (first, no_midpoint) = interpolation_times(1.0, 0.0, 0.0, false);
+        let (first, no_midpoint) = interpolation_times(1.0, 0.0, 0.0, INTERPOLATION_SOURCE_FPS, false);
         assert_eq!(no_midpoint, 0.0);
-        let (second, midpoint) = interpolation_times(1.0 + interval + 0.002, 1.0, first, false);
+        let (second, midpoint) = interpolation_times(1.0 + interval + 0.002, 1.0, first, INTERPOLATION_SOURCE_FPS, false);
         assert!((second - first - interval).abs() < 1e-9);
         assert!((midpoint - first - interval / 2.0).abs() < 1e-9);
-        let (after_stall, no_midpoint) = interpolation_times(2.0, 1.0 + interval + 0.002, second, false);
+        let (after_stall, no_midpoint) = interpolation_times(2.0, 1.0 + interval + 0.002, second, INTERPOLATION_SOURCE_FPS, false);
         assert_eq!(after_stall, 2.0 + interval);
         assert_eq!(no_midpoint, 0.0);
     }
@@ -187,12 +202,24 @@ mod tests {
     #[test]
     fn a_fast_display_bounds_arrival_jitter_more_tightly() {
         let interval = 1.0 / 30.0;
-        let (first, _) = interpolation_times(1.0, 0.0, 0.0, false);
+        let (first, _) = interpolation_times(1.0, 0.0, 0.0, INTERPOLATION_SOURCE_FPS, false);
         let received_early = 1.0 + interval - 0.007;
-        let (second, midpoint) = interpolation_times(received_early, 1.0, first, true);
+        let (second, midpoint) = interpolation_times(received_early, 1.0, first, INTERPOLATION_SOURCE_FPS, true);
         assert!((second - received_early - interval * 1.1).abs() < 1e-9);
         assert!((midpoint - (first + second) / 2.0).abs() < 1e-9);
-        let (at_sixty_hz, _) = interpolation_times(received_early, 1.0, first, false);
+        let (at_sixty_hz, _) = interpolation_times(received_early, 1.0, first, INTERPOLATION_SOURCE_FPS, false);
         assert!((at_sixty_hz - first - interval).abs() < 1e-9);
+    }
+
+    #[test]
+    fn xbox_interpolation_keeps_real_frames_at_sixty_with_room_for_a_midpoint() {
+        assert!(interpolation_refresh_supported(XBOX_FPS, 119.88));
+        assert!(!interpolation_refresh_supported(XBOX_FPS, 60.0));
+        let (first, _) = interpolation_times(1.0, 0.0, 0.0, XBOX_FPS, true);
+        let interval = 1.0 / f64::from(XBOX_FPS);
+        let (second, midpoint) = interpolation_times(1.0 + interval, 1.0, first, XBOX_FPS, true);
+        assert!((first - 1.0 - 2.0 * interval).abs() < 1e-9);
+        assert!((second - first - interval).abs() < 1e-9);
+        assert!((midpoint - first - interval / 2.0).abs() < 1e-9);
     }
 }

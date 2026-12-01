@@ -50,7 +50,7 @@ final class CAMetalVideoSink {
         let arguments = ProcessInfo.processInfo.arguments
         interpolation = interpolate ? VideoFrameInterpolation() : nil
         lanczos = upscaling ? LanczosVideoScaler() : nil
-        reportPresentation = interpolate || arguments.contains("-lab30")
+        reportPresentation = interpolate || arguments.contains("-autolab")
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         #if os(macOS) || targetEnvironment(macCatalyst)

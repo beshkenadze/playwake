@@ -18,6 +18,10 @@ final class PlaywakeMacDisplayClock: NSObject {
         screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
     }
 
+    @objc func maximumFramesPerSecond() -> NSNumber? {
+        screen.map { NSNumber(value: $0.maximumFramesPerSecond) }
+    }
+
     @objc(displayLinkForTarget:selectorName:)
     func displayLink(target: AnyObject, selectorName: String) -> CADisplayLink? {
         guard let screen else { return nil }

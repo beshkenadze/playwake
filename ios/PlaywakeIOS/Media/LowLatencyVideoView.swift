@@ -213,7 +213,7 @@ final class MetalHostView: UIView {
 
 #if targetEnvironment(macCatalyst)
 @MainActor
-private enum MacDisplayClock {
+enum MacDisplayClock {
     private static let provider: NSObject? = {
         guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("PlaywakeMacDisplayClock.bundle"),
               let bundle = Bundle(url: url) else { return nil }
@@ -232,6 +232,11 @@ private enum MacDisplayClock {
 
     static var screenNumber: NSNumber? {
         provider?.perform(NSSelectorFromString("screenNumber"))?.takeUnretainedValue() as? NSNumber
+    }
+
+    static var maximumFramesPerSecond: Double? {
+        let value = provider?.perform(NSSelectorFromString("maximumFramesPerSecond"))?.takeUnretainedValue() as? NSNumber
+        return value?.doubleValue
     }
 }
 #endif

@@ -114,10 +114,8 @@ final class LoopbackRTC: NSObject {
                 encoding.minBitrateBps = 2_000_000
                 encoding.maxBitrateBps = 12_000_000
                 encoding.maxFramerate = NSNumber(value: frames.fps)
-                if frames.fps == Int(pw_interpolation_source_fps()) {
-                    // Keep the 720p fixture fixed across the A/B runs.
-                    parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerateAndResolution.rawValue)
-                }
+                // Keep the 720p fixture fixed across the A/B runs.
+                parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerateAndResolution.rawValue)
                 senderTransceiver.sender.parameters = parameters
             }
         }

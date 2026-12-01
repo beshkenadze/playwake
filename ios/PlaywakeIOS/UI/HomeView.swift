@@ -605,7 +605,7 @@ struct SettingsView: View {
             } footer: {
                 Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter. Lanczos enlarges video smaller than the display. Changes apply to the next stream.")
                 if VideoFrameInterpolation.isSupported {
-                    Text("Frame interpolation uses 720p SDR at 30 FPS for PC streams and adds intermediate frames. It can increase input delay.")
+                    Text("Frame interpolation uses 720p SDR. PC streams use 30 FPS. Xbox streams use 60 FPS and require a 120 Hz display. It can increase input delay.")
                 }
             }
             Section {

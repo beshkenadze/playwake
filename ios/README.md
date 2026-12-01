@@ -53,10 +53,12 @@ transceivers, `max-bundle`, four ordered data channels (`input`/`1.0`,
 
 **Settings → All streams → Frame interpolation (experimental)** enables Apple
 VideoToolbox interpolation on compatible iOS 26+ and macOS 26+ hardware. It
-starts the next PC stream at 1280×720 SDR and 30 FPS and adds one frame between
-decoded frames. Fit and Lanczos are separate choices and work with interpolation.
-The mode is off by default. It can add input delay, and if interpolation fails,
-the stream continues with its decoded frames.
+starts the next PC stream at 1280×720 SDR and 30 FPS. With a 120 Hz display it
+also requests 720p at 60 FPS for Xbox Remote Play and Xbox Cloud Gaming.
+The renderer adds intermediate frames when they are ready for a display slot.
+Fit and Lanczos are separate choices and work with interpolation. The mode is
+off by default and can add delay. If interpolation is unavailable or fails, the
+stream continues with decoded frames.
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios

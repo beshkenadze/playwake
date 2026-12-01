@@ -297,7 +297,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     var displayFps: Double {
         lock.lock()
         defer { lock.unlock() }
-        return caMetalSink?.interpolation != nil && streamFpsValue == VideoFrameInterpolation.sourceFps
+        return caMetalSink?.interpolation != nil && VideoFrameInterpolation.supportsSourceRate(streamFpsValue)
             ? streamFpsValue * 2 : streamFpsValue
     }
 
@@ -314,15 +314,16 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     func displayTick(_ link: CADisplayLink) {
         lock.lock()
         let sink = caMetalSink
+        let sourceFps = streamFpsValue
         lock.unlock()
         let interval = link.targetTimestamp - link.timestamp
         let now = CACurrentMediaTime()
-        let fastRefresh = interval > 0 && interval <= 1.0 / 90.0
+        let displayHz = interval > 0 ? 1 / interval : 0
         // Encode into the upcoming refresh if a frame is almost due. A
         // half-refresh cap leaves a synthesis opportunity for the pair.
-        let submitBy = fastRefresh ? max(now, min(link.targetTimestamp, now + interval / 2)) : now
+        let submitBy = displayHz >= 90 ? max(now, min(link.targetTimestamp, now + interval / 2)) : now
         if let sink, let interpolation = sink.interpolation,
-           let frame = interpolation.take(readyAt: now, submitBy: submitBy, fastRefresh: fastRefresh) {
+           let frame = interpolation.take(readyAt: now, submitBy: submitBy, displayHz: displayHz, sourceFps: sourceFps) {
             renderQueue.async { [weak self] in
                 defer { interpolation.didSubmit() }
                 if let submission = sink.render(frame.video, receivedAt: frame.receivedAt, generated: frame.generated) {

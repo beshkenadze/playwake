@@ -592,9 +592,14 @@ pub extern "C" fn pw_interpolation_source_fps() -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn pw_interpolation_refresh_supported(source_fps: u32, display_hz: f64) -> bool {
+    pacing::interpolation_refresh_supported(source_fps, display_hz)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn pw_interpolation_times(received: f64, previous_received: f64, previous_display: f64,
-                                         fast_refresh: i32) -> pw_interpolation_timing {
-    let (real, midpoint) = pacing::interpolation_times(received, previous_received, previous_display, fast_refresh != 0);
+                                         source_fps: u32, fast_refresh: i32) -> pw_interpolation_timing {
+    let (real, midpoint) = pacing::interpolation_times(received, previous_received, previous_display, source_fps, fast_refresh != 0);
     pw_interpolation_timing { real, midpoint }
 }
 

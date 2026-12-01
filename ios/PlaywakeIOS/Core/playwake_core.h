@@ -90,9 +90,10 @@ int32_t pw_pacing_tick(uint32_t queued, int32_t smoothest, double stream_fps, do
                        uint32_t *drop);
 int32_t pw_is_stall(double gap_ms, double stream_fps);
 uint32_t pw_interpolation_source_fps(void);
+bool pw_interpolation_refresh_supported(uint32_t source_fps, double display_hz);
 typedef struct { double real; double midpoint; } pw_interpolation_timing;
 pw_interpolation_timing pw_interpolation_times(double received, double previous_received, double previous_display,
-                                               int32_t fast_refresh);
+                                               uint32_t source_fps, int32_t fast_refresh);
 char *pw_munge_offer(const char *sdp, uint32_t bitrate, int capture);
 char *pw_handshake(uint32_t width, uint32_t height);
 int32_t pw_is_handshake_ack(const char *json);
