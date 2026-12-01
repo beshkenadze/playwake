@@ -103,6 +103,7 @@ fn main() -> gamestream::Result<()> {
                     Ok(gamestream::Event::Rumble(low, high)) => println!("rumble {low} {high}"),
                     Ok(gamestream::Event::Hdr(display)) => println!("hdr {display:?}"),
                     Ok(gamestream::Event::Ended(result)) => { println!("ended: {result:?}"); break }
+                    Ok(gamestream::Event::Interrupted(message)) => { println!("interrupted: {message}"); break }
                     Err(_) => {}
                 }
             }

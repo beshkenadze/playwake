@@ -69,6 +69,8 @@ pub enum LaunchError {
     /// The host runs this other app, and starting the asked one ends it. That
     /// takes the user's consent, which `Launch::end_other` carries.
     OtherApp(u32),
+    /// A transport interruption can be tried again while the app still runs.
+    Interrupted(String),
     Failed(String),
 }
 
@@ -76,7 +78,7 @@ impl std::fmt::Display for LaunchError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::OtherApp(_) => f.write_str("The PC is running another app"),
-            Self::Failed(message) => f.write_str(message),
+            Self::Interrupted(message) | Self::Failed(message) => f.write_str(message),
         }
     }
 }
@@ -173,6 +175,20 @@ fn launch_query(request: &Launch, key: &[u8; 16], key_id: u32) -> String {
         request.app, request.width, request.height, request.fps, hex::encode(key), u8::from(request.host_audio))
 }
 
+fn request_session(request: &Launch, get: impl FnOnce(&str) -> std::result::Result<String, LaunchError>)
+    -> std::result::Result<Session, LaunchError>
+{
+    let mut key = [0u8; 16];
+    rand::fill(&mut key);
+    // The host reads the ID as a signed number.
+    let key_id = rand::random::<u32>() >> 1;
+    let xml = get(&launch_query(request, &key, key_id))?;
+    check_status(&xml)?;
+    let rtsp_url = value(&xml, "sessionUrl0").filter(|url| !url.is_empty())
+        .ok_or("The PC did not start the stream")?;
+    Ok(Session { rtsp_url, key, key_id })
+}
+
 impl Host {
     /// Starts the app, or rejoins it when it is the one already running.
     /// Another running app is ended only when the request names it.
@@ -182,18 +198,32 @@ impl Host {
         // Only a paired answer came over the pinned connection, and what the
         // host runs decides whether an app is ended.
         if !info.paired { return Err("This PC is not paired".into()); }
-        let mut key = [0u8; 16];
-        rand::fill(&mut key);
-        // The host reads the ID as a signed number.
-        let key_id = rand::random::<u32>() >> 1;
-        let query = launch_query(request, &key, key_id);
-        let xml = start_app(info.current_app, request,
-            |verb| self.get(identity, true, verb, if verb == "cancel" { "" } else { &query }, Some(LAUNCH_TIMEOUT)),
-            || { let info = self.ask(identity, true)?; Ok(if info.paired { info.current_app } else { 0 }) })?;
+        request_session(request, |query| start_app(info.current_app, request,
+            |verb| self.get(identity, true, verb, if verb == "cancel" { "" } else { query }, Some(LAUNCH_TIMEOUT)),
+            || { let info = self.ask(identity, true)?; Ok(if info.paired { info.current_app } else { 0 }) }))
+    }
+
+    /// Rejoins the same app after a connection loss. Checks the current app on
+    /// the authenticated connection and sends only `/resume`.
+    pub fn resume(&mut self, identity: &Identity, request: &Launch) -> std::result::Result<Session, LaunchError> {
+        if self.certificate.is_none() { return Err("This PC is not paired".into()); }
+        self.learn_https_port(identity).map_err(LaunchError::Interrupted)?;
+        // A public serverinfo answer cannot distinguish lost pairing from a
+        // TLS connection that failed during a network interruption.
+        let response = self.answer(identity, true, "serverinfo", "", Some(REQUEST_TIMEOUT))
+            .map_err(LaunchError::Interrupted)?;
+        let xml = body(&response)?;
         check_status(&xml)?;
-        let rtsp_url = value(&xml, "sessionUrl0").filter(|url| !url.is_empty())
-            .ok_or("The PC did not start the stream")?;
-        Ok(Session { rtsp_url, key, key_id })
+        let info = server_info(&xml, true);
+        if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
+        if info.current_app == 0 { return Err("The app is no longer running on the PC".into()); }
+        if info.current_app != request.app { return Err("The PC is running another app".into()); }
+        if request.hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
+        request_session(request, |query| {
+            let response = self.answer(identity, true, "resume", query, Some(REQUEST_TIMEOUT))
+                .map_err(LaunchError::Interrupted)?;
+            Ok(body(&response)?)
+        })
     }
 
     /// Ends the running app, which also restores the PC's display.
@@ -552,6 +582,59 @@ mod tests {
         // H.264 only, and a host that names no codecs.
         assert!(!host(0x1).encodes_hevc());
         assert!(!host(0).encodes_hevc());
+    }
+
+    #[test]
+    fn recovery_requests_resume_only_for_the_app_that_is_still_running() {
+        use std::{io::{BufRead, BufReader}, net::TcpListener};
+
+        let identity = Identity::generate().unwrap();
+        let config = rustls::ServerConfig::builder_with_provider(Arc::new(default_provider()))
+            .with_safe_default_protocol_versions().unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![CertificateDer::from(identity.certificate_der().unwrap())],
+                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(identity.key_der().unwrap()))).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut host = Host::new("127.0.0.1");
+        host.https_port = listener.local_addr().unwrap().port();
+        host.certificate = Some(identity.certificate_pem().unwrap());
+        let peer = std::thread::spawn(move || {
+            let config = Arc::new(config);
+            let serverinfo = |app, paired| format!("<root status_code=\"200\"><PairStatus>{paired}</PairStatus>\
+                <currentgame>{app}</currentgame></root>");
+            let replies = [
+                ("serverinfo", serverinfo(7, 1)),
+                ("resume", "<root status_code=\"200\"><sessionUrl0>rtsp://127.0.0.1:48010</sessionUrl0></root>".into()),
+                ("serverinfo", serverinfo(0, 1)),
+                ("serverinfo", serverinfo(9, 1)),
+                ("serverinfo", serverinfo(7, 0)),
+            ];
+            for (path, xml) in replies {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut tls = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut stream = rustls::Stream::new(&mut tls, &mut socket);
+                {
+                    let mut lines = BufReader::new(&mut stream).lines();
+                    let first = lines.next().unwrap().unwrap();
+                    assert!(first.starts_with(&format!("GET /{path}?")), "expected a {path} request");
+                    while !lines.next().unwrap().unwrap().is_empty() {}
+                }
+                write!(stream, "HTTP/1.1 200 OK\r\n\r\n{xml}").unwrap();
+                stream.flush().unwrap();
+                tls.send_close_notify();
+                tls.write_tls(&mut socket).unwrap();
+            }
+        });
+        // Even old consent to end the other app can't reach /cancel in recovery.
+        let request = Launch { app: 7, width: 1280, height: 800, fps: 60, hdr: false, host_audio: false, end_other: Some(9) };
+        assert_eq!(host.resume(&identity, &request).unwrap().rtsp_url, "rtsp://127.0.0.1:48010");
+        for expected in ["The app is no longer running on the PC", "The PC is running another app",
+            "This PC is no longer paired with Playwake"]
+        {
+            assert_eq!(host.resume(&identity, &request), Err(LaunchError::Failed(expected.into())));
+        }
+        peer.join().unwrap();
     }
 
     #[test]

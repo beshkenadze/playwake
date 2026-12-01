@@ -17,6 +17,13 @@ pub fn tries_again(cancelled: bool, had_video: bool, retries: u32, asks: bool) -
     !cancelled && !asks && (had_video || retries > 0) && retries < RETRIES
 }
 
+/// How long a transport interruption waits before the next retry on SteamOS.
+pub fn delay(cancelled: bool, had_video: bool, retries: u32) -> Option<std::time::Duration> {
+    const DELAYS_SECS: [u64; RETRIES as usize] = [1, 3, 7];
+    if !tries_again(cancelled, had_video, retries, false) { return None; }
+    DELAYS_SECS.get(retries as usize).copied().map(std::time::Duration::from_secs)
+}
+
 /// What the client shows while try `attempt` (from 1) waits.
 pub fn status(attempt: u32, russian: bool) -> String {
     let text = if russian { "Связь с ПК прервалась · переподключение" } else { "Lost the PC · reconnecting" };
@@ -42,6 +49,16 @@ mod tests {
         // A second launch would confirm the end on a Vibeshine PC.
         assert!(!tries_again(false, true, 0, true));
         assert!(!tries_again(false, false, 1, true));
+    }
+
+    #[test]
+    fn retries_have_a_bounded_backoff() {
+        let seconds = |value| Some(std::time::Duration::from_secs(value));
+        assert_eq!(delay(false, true, 0), seconds(1));
+        assert_eq!(delay(false, false, 1), seconds(3));
+        assert_eq!(delay(false, false, 2), seconds(7));
+        assert_eq!(delay(false, true, 3), None);
+        assert_eq!(delay(true, true, 0), None);
     }
 
     #[test]
