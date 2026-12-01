@@ -1,5 +1,6 @@
 use crate::{cloud, journal, lsfg, session_store::{self, Preferences}};
 use crate::xbox::{Console, Resolution, Result, Xbox};
+use playwake_core::gamestream::LaunchError;
 use serde_json::{Value, json};
 use std::{
     env, fs, io::{BufRead, BufReader, Write},
@@ -241,9 +242,6 @@ pub enum StreamEvent {
     Quit,
     /// The gamepad's statistics chord.
     ToggleStats,
-    /// The PC runs this app and refused to end it for the start; the stream
-    /// ends next.
-    OtherApp(u32),
 }
 
 pub enum OverlayKey { Left, Right, Activate, Back, Select(usize) }
@@ -302,7 +300,9 @@ fn pc_start(prefs: &Preferences, panel: crate::pc::Panel, bitrate: u32, vulkan: 
 }
 
 pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<AtomicBool>, prefs: Preferences,
-               controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent)) -> Result<()> {
+               recovering: bool, controls: mpsc::Receiver<StreamCommand>, notify: impl Fn(StreamEvent))
+    -> std::result::Result<(), LaunchError>
+{
     let enable_lsfg = prefs.lsfg_enabled && window.is_some();
     let lsfg = if enable_lsfg { Some(lsfg::Runtime::discover()?) } else { None };
     let vulkan = enable_lsfg || env::var("ALLY_VIDEO_RENDERER").as_deref() == Ok("vulkan");
@@ -321,8 +321,9 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
             }
         }
     });
-    command(&mut player, pc_start(&prefs, panel, bitrate, vulkan, enable_lsfg, window.is_some(), game.pc(),
-        json!(game.start(panel, prefs.pc_hdr))))?;
+    let request = game.start(panel, prefs.pc_hdr);
+    let request = if recovering { request.for_recovery() } else { request };
+    command(&mut player, pc_start(&prefs, panel, bitrate, vulkan, enable_lsfg, window.is_some(), game.pc(), json!(request)))?;
     let mut video = false;
     while !cancel.load(Ordering::Relaxed) {
         for control in controls.try_iter() { command(&mut player, control.message())?; }
@@ -336,35 +337,64 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
                 }
                 Some("stream-quit") => notify(StreamEvent::Quit),
                 Some("stream-stats") => notify(StreamEvent::ToggleStats),
+                Some("hud-stats") => record_diagnostics_sample(&event),
                 Some("video") if !video => {
                     video = true;
                     notify(StreamEvent::VideoReady);
                     if window.is_some() { command(&mut player, json!({"action":"overlay-hint"}))?; }
                 }
                 Some("error") => {
-                    let message = event.get("message").and_then(Value::as_str).unwrap_or("PC stream failed");
-                    journal::record("gstreamer_error", json!({"message": message}));
-                    if let Some(app) = other_app(&event) { notify(StreamEvent::OtherApp(app)); }
-                    return Err(message.to_owned());
+                    let error = pc_error(&event);
+                    journal::record("gstreamer_error", json!({"message": error.to_string()}));
+                    return Err(error);
                 }
                 _ => {}
             },
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             // The worker leaves when the PC ends the stream.
-            Err(mpsc::RecvTimeoutError::Disconnected) => return left(player.0.wait()),
+            Err(mpsc::RecvTimeoutError::Disconnected) => return left(player.0.wait()).map_err(LaunchError::from),
         }
     }
     Ok(())
 }
 
-/// The app the PC runs, from a worker's `error` when the PC refused to end it.
-fn other_app(event: &Value) -> Option<u32> {
-    event.get("other").and_then(Value::as_u64).and_then(|app| u32::try_from(app).ok())
+fn pc_error(event: &Value) -> LaunchError {
+    let message = event["message"].as_str().unwrap_or("PC stream failed").to_owned();
+    if let Some(app) = event["other"].as_u64().and_then(|app| u32::try_from(app).ok()) {
+        LaunchError::OtherApp(app)
+    } else if event["retryable"].as_bool() == Some(true) {
+        LaunchError::Interrupted(message)
+    } else {
+        LaunchError::Failed(message)
+    }
 }
 
 /// What a worker that left by itself means: the stream ended, or it crashed.
 fn left(status: std::io::Result<std::process::ExitStatus>) -> Result<()> {
     if status.is_ok_and(|status| status.success()) { Ok(()) } else { Err("The media worker stopped unexpectedly".into()) }
+}
+
+fn record_diagnostics_sample(event: &Value) {
+    journal::record("stream_diagnostics_sample", json!({
+        "width": event["width"].as_u64(),
+        "height": event["height"].as_u64(),
+        "viewport_width": event["viewportWidth"].as_u64(),
+        "viewport_height": event["viewportHeight"].as_u64(),
+        "encoded_fps": event["encodedFps"].as_f64(),
+        "decoded_fps": event["decodedFps"].as_f64(),
+        "present_fps": event["presentFps"].as_f64(),
+        "display_hz": event["displayHz"].as_u64(),
+        "video_mbps": event["videoMbps"].as_f64(),
+        "limit_kbps": event["limitKbps"].as_u64(),
+        "rtt_ms": event["rttMs"].as_f64(),
+        "video_client_ms": event["videoClientMs"].as_f64(),
+        "jitter_ms": event["jitterMs"].as_f64(),
+        "rtp_lost": event["rtpLost"].as_i64(),
+        "queue_depth": event["queueDepth"].as_u64(),
+        "estimated_queue_drops": event["queueDrops"].as_u64(),
+        "sink_drops": event["sinkDrops"].as_u64(),
+        "output_drops_in_sample": event["outputDropsInSample"].as_u64(),
+    }));
 }
 
 pub fn preview(window: VideoWindow, prefs: Preferences, cancel: Arc<AtomicBool>,
@@ -602,24 +632,7 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                     Some("stream-diagnostics") => journal::record("stream_diagnostics", json!({
                         "enabled": event.get("enabled").and_then(Value::as_bool),
                     })),
-                    Some("hud-stats") => journal::record("stream_diagnostics_sample", json!({
-                        "width": event.get("width").and_then(Value::as_u64),
-                        "height": event.get("height").and_then(Value::as_u64),
-                        "viewport_width": event.get("viewportWidth").and_then(Value::as_u64),
-                        "viewport_height": event.get("viewportHeight").and_then(Value::as_u64),
-                        "decoded_fps": event.get("decodedFps").and_then(Value::as_f64),
-                        "present_fps": event.get("presentFps").and_then(Value::as_f64),
-                        "display_hz": event.get("displayHz").and_then(Value::as_u64),
-                        "video_mbps": event.get("videoMbps").and_then(Value::as_f64),
-                        "limit_kbps": event.get("limitKbps").and_then(Value::as_u64),
-                        "rtt_ms": event.get("rttMs").and_then(Value::as_f64),
-                        "video_client_ms": event.get("videoClientMs").and_then(Value::as_f64),
-                        "jitter_ms": event.get("jitterMs").and_then(Value::as_f64),
-                        "rtp_lost": event.get("rtpLost").and_then(Value::as_i64),
-                        "queue_depth": event.get("queueDepth").and_then(Value::as_u64),
-                        "estimated_queue_drops": event.get("queueDrops").and_then(Value::as_u64),
-                        "sink_drops": event.get("sinkDrops").and_then(Value::as_u64),
-                    })),
+                    Some("hud-stats") => record_diagnostics_sample(&event),
                     Some("video-surface") => journal::record("video_surface", json!({
                         "width": event.get("width").and_then(Value::as_u64),
                         "height": event.get("height").and_then(Value::as_u64),
@@ -888,9 +901,11 @@ mod tests {
 
     #[test]
     fn a_worker_error_names_the_app_the_pc_refused_to_end() {
-        assert_eq!(other_app(&json!({"event":"error","message":"The PC is running another app","other":881448767})),
-            Some(881448767));
-        assert_eq!(other_app(&json!({"event":"error","message":"Lost the PC"})), None);
+        assert_eq!(pc_error(&json!({"event":"error","message":"The PC is running another app","other":881448767})),
+            LaunchError::OtherApp(881448767));
+        assert_eq!(pc_error(&json!({"event":"error","message":"Lost the PC"})), LaunchError::Failed("Lost the PC".into()));
+        assert_eq!(pc_error(&json!({"event":"error","message":"Lost the PC","retryable":true})),
+            LaunchError::Interrupted("Lost the PC".into()));
     }
 
     #[test]

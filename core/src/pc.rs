@@ -223,7 +223,7 @@ impl Game {
             address: self.pc.address.clone(), certificate: self.pc.certificate.clone(),
             client_key: saved.key, client_certificate: saved.certificate,
             app: self.app, resume: self.resume.filter(|_| self.running), fps: panel.fps, end_other: self.end_other,
-            hdr: hdr && self.hdr, hevc: self.hevc,
+            hdr: hdr && self.hdr, hevc: self.hevc, resume_only: false,
             // Only a smaller stream is left to SteamOS to scale up.
             scaled: panel.height < Panel::of(crate::device::current()).height,
         }
@@ -243,6 +243,8 @@ pub struct StreamRequest {
     /// The host's resume-only copy of the running app, if it lists one.
     #[serde(default)]
     pub resume: Option<u32>,
+    #[serde(default)]
+    resume_only: bool,
     pub fps: u32,
     /// The other app the user agreed to end if the PC still runs it.
     #[serde(default)]
@@ -272,6 +274,13 @@ pub fn video_format(forced: Option<&str>, hevc: bool, hdr: bool) -> (Codec, bool
 }
 
 impl StreamRequest {
+    /// An automatic retry can only rejoin the same app while it still runs.
+    pub fn for_recovery(mut self) -> Self {
+        self.resume_only = true;
+        self.end_other = None;
+        self
+    }
+
     /// The codec and HDR mode for a player that decodes HEVC in hardware if
     /// `hevc` and shows HDR if `hdr`; see `video_format`.
     pub fn video_format(&self, forced: Option<&str>, hevc: bool, hdr: bool) -> (Codec, bool) {
@@ -385,17 +394,20 @@ pub fn connect(request: &StreamRequest, width: u32, height: u32, bitrate_kbps: u
     let identity = Identity::from_pem(&request.client_key, &request.client_certificate)?;
     let mut host = Host::new(&request.address);
     host.certificate = Some(request.certificate.clone());
-    let info = host.info(&identity)?;
-    if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
-    if hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
-    let launch = Launch { app: launch_app(info.current_app, request.app, request.resume,
-            |copy| lists(&host, &identity, copy).unwrap_or(false)),
-        width, height,
-        fps: request.fps, hdr, host_audio: false,
+    let mut launch = Launch { app: request.app, width, height, fps: request.fps, hdr, host_audio: false,
         end_other: request.end_other };
-    let session = host.launch(&identity, &info, &launch)?;
+    let session = if request.resume_only {
+        host.resume(&identity, &launch)?
+    } else {
+        let info = host.info(&identity)?;
+        if !info.paired { return Err("This PC is no longer paired with Playwake".into()); }
+        if hdr && !info.encodes_hdr() { return Err("This PC cannot encode HDR".into()); }
+        launch.app = launch_app(info.current_app, request.app, request.resume,
+            |copy| lists(&host, &identity, copy).unwrap_or(false));
+        host.launch(&identity, &info, &launch)?
+    };
     let config = Config { width, height, fps: request.fps, bitrate_kbps, codec, hdr, full_range };
-    Ok(Stream::start(&host, &session, &config)?)
+    Stream::start(&host, &session, &config).map_err(LaunchError::Interrupted)
 }
 
 /// A routed pad state in the PC protocol's buttons, ranges and stick signs.

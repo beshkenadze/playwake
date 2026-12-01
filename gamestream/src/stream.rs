@@ -43,6 +43,8 @@ pub enum Event {
     Hdr(Option<control::HdrDisplay>),
     /// The stream is over; `Ok` when the host ended it on purpose.
     Ended(Result<()>),
+    /// The peer stopped acknowledging the control connection.
+    Interrupted(String),
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -281,13 +283,21 @@ impl Stream {
                 for event in events {
                     let packet = match event {
                         enet::Event::Packet(packet) => packet,
-                        enet::Event::Disconnected => { ended = Some(Err("The PC closed the stream".to_owned())); break }
+                        enet::Event::Disconnected => {
+                            ended = Some(Event::Ended(Err("The PC closed the stream".into())));
+                            break;
+                        }
+                        enet::Event::TimedOut => {
+                            ended = Some(Event::Interrupted("Connection to the PC timed out".into()));
+                            break;
+                        }
                     };
                     match link.cipher.lock().unwrap().open(&packet) {
                         Ok((control::TERMINATION, reason)) => {
                             let code = reason.get(..4).map(|code| u32::from_be_bytes(code.try_into().unwrap()));
-                            ended = Some(if code == Some(GRACEFUL) { Ok(()) }
-                                else { Err(format!("The PC ended the stream ({:#x})", code.unwrap_or(0))) });
+                            ended = Some(Event::Ended(if code == Some(GRACEFUL) { Ok(()) }
+                                else { Err(format!("The PC ended the stream ({:#x})", code.unwrap_or(0))) }));
+                            break;
                         }
                         Ok((control::RUMBLE, motors)) if motors.len() >= 10 => {
                             let motor = |at: usize| u16::from_le_bytes([motors[at], motors[at + 1]]);
@@ -295,13 +305,13 @@ impl Stream {
                         }
                         Ok((control::HDR_MODE, mode)) => hdr_mode(&mode, &counts, &sender),
                         Ok(_) => {}
-                        Err(error) => ended = Some(Err(error)),
+                        Err(error) => { ended = Some(Event::Ended(Err(error))); break; }
                     }
                 }
             }
             running.store(true, Ordering::Relaxed);
             link.enet.disconnect();
-            if let Some(result) = ended { let _ = sender.send(Event::Ended(result)); }
+            if let Some(event) = ended { let _ = sender.send(event); }
         }));
 
         let (running, sender, link) = (stop.clone(), events.clone(), control.clone());

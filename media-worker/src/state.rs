@@ -37,6 +37,8 @@ pub struct State {
     pub encoded_bytes: u64,
     pub decoded_frames: u64,
     pub rendered_frames: u64,
+    /// Frames accepted by the worker's own Vulkan presenter, when in use.
+    pub vulkan_presented: Option<u64>,
     pub sink_dropped: u64,
     pub queue_in: u64,
     pub queue_out: u64,
@@ -52,8 +54,7 @@ pub struct State {
     pub pc_stats: Option<gamestream::StreamStats>,
     /// An Xbox stream's video codec as WebRTC negotiated it (`Codec::code`).
     pub xbox_codec: u32,
-    /// Time, frames decoded, bytes and frames rendered at the last HUD sample.
-    pub hud_snapshot: Option<(f64, u64, u64, u64)>,
+    pub hud_snapshot: Option<crate::hud::HudSample>,
     pub benchmark: bool,
     pub capture_diagnostics: bool,
     pub decoder_name: String,
@@ -166,6 +167,7 @@ impl Default for State {
             encoded_bytes: 0,
             decoded_frames: 0,
             rendered_frames: 0,
+            vulkan_presented: None,
             sink_dropped: 0,
             queue_in: 0,
             queue_out: 0,

@@ -38,6 +38,7 @@ const SEND_RELIABLE: u8 = 6;
 pub(crate) enum Event {
     Packet(Vec<u8>),
     Disconnected,
+    TimedOut,
 }
 
 struct Unacknowledged {
@@ -325,7 +326,7 @@ impl Enet {
         let now = Instant::now();
         if state.unacknowledged.iter().any(|sent| now.duration_since(sent.first_sent) > DEAD_AFTER) {
             state.unacknowledged.clear();
-            events.push(Event::Disconnected);
+            events.push(Event::TimedOut);
         }
         let due: Vec<usize> = state.unacknowledged.iter().enumerate()
             .filter(|(_, sent)| now.duration_since(sent.last_sent) >= state.next_resend(sent.resent))

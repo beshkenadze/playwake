@@ -567,16 +567,16 @@ impl Presenter {
     }
 
     /// Shows one P010 frame, with the overlay's picture above it if there is
-    /// one. `display` is the host's HDR display, once known.
+    /// one. Returns whether the swapchain accepted it.
     pub fn show(&mut self, frame: &gst_video::VideoFrameRef<&gstreamer::BufferRef>, display: Option<HdrDisplay>,
-        layer: Option<Arc<Layer>>) -> Result<()> {
+        layer: Option<Arc<Layer>>) -> Result<bool> {
         let info = frame.info();
         if info.format() != gst_video::VideoFormat::P01010le { return Err(format!("unexpected picture format {:?}", info.format())); }
         let colorimetry = info.colorimetry();
         let pq = colorimetry.transfer() == gst_video::VideoTransferFunction::Smpte2084;
         let matrix = picture_matrix(&colorimetry);
         let size = (info.width(), info.height());
-        let (synced, copied);
+        let (synced, copied, presented);
         unsafe {
             self.device.wait_for_fences(&[self.fence], true, 1_000_000_000).map_err(failed("finish the last frame"))?;
             if self.picture.as_ref().is_none_or(|picture| picture.size != size) {
@@ -681,17 +681,18 @@ impl Presenter {
                 .map_err(failed("draw the frame"))?;
             self.held = None;
             let (swapchains, indices) = ([target.swapchain], [index]);
-            match self.swapchains.queue_present(self.queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals)
+            presented = match self.swapchains.queue_present(self.queue, &vk::PresentInfoKHR::default().wait_semaphores(&signals)
                 .swapchains(&swapchains).image_indices(&indices)) {
-                Ok(false) => {}
+                Ok(false) => true,
                 // Remade before the next frame.
-                Ok(true) | Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => { self.drop_target(false); }
+                Ok(true) => { self.drop_target(false); true }
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => { self.drop_target(false); false }
                 Err(error) => return Err(failed("show the frame")(error)),
-            }
+            };
         }
         let ms = |from: std::time::Instant, to: std::time::Instant| (to - from).as_secs_f64() * 1e3;
         self.steps = [ms(synced, copied), ms(copied, std::time::Instant::now())];
-        Ok(())
+        Ok(presented)
     }
 }
 

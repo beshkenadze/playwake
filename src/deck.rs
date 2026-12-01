@@ -858,14 +858,15 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
     if let Some(dialog) = &v.pc_dialog {
         return pc_dialog(v, dialog, &t, accent, unit, cx);
     }
-    let native_stream = v.stream.is_some() && super::x11_window(window).is_some();
+    let streaming = v.stream.is_some() || v.retry.is_some();
+    let native_stream = streaming && super::x11_window(window).is_some();
     if native_stream && v.video_ready {
         // The video window covers this one; it still takes what is typed.
         return div().id("stream").size_full().bg(rgb(0)).track_focus(&v.keyboard_focus)
             .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, _| { view.type_into_stream(&ev.keystroke); }))
             .into_any_element();
     }
-    let tabs_available = v.stream.is_none()
+    let tabs_available = !streaming
         && v.sign_in.is_none()
         && v.device.is_none()
         && !v.menu.confirming_sign_out;
@@ -931,7 +932,9 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
         // On the home screen B closes Playwake, after asking.
         ("B", if v.menu.tab == Tab::Xbox { t.t("Выход", "Exit") } else { t.t("Назад", "Back") }),
     ];
-    if v.menu.editing_value {
+    if (v.retries > 0 || native_stream) && !v.video_ready {
+        hints = vec![("B", t.t("Отмена", "Cancel"))];
+    } else if v.menu.editing_value {
         hints = vec![
             ("◀▶", t.t("Изменить значение", "Adjust value")),
             ("A", t.t("Готово", "Done")),
@@ -973,8 +976,6 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                 hints.insert(3, ("LT/RT", t.t("Буквы", "Letters")));
             }
         }
-    } else if native_stream {
-        hints = vec![("B", t.t("Отмена", "Cancel"))];
     } else if v.menu.tab == Tab::Settings {
         hints.push(("LB/RB", t.t("Вкладки", "Tabs")));
     }
@@ -1049,7 +1050,7 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                     )
                 }),
         );
-    } else if native_stream {
+    } else if native_stream || v.retries > 0 {
         body = hero(body, unit).child(
             div()
                 .relative()
@@ -1063,7 +1064,8 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                     div()
                         .text_size(s(38.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if v.menu.tab == Tab::Pc { t.t("Подключение к ПК", "Connecting to PC") }
+                        .child(if v.retries > 0 { t.t("Переподключение к ПК", "Reconnecting to PC") }
+                            else if v.menu.tab == Tab::Pc { t.t("Подключение к ПК", "Connecting to PC") }
                             else { t.t("Подключение к Xbox", "Connecting to Xbox") }),
                 )
                 .child(div().text_color(rgb(MUTED)).child(v.status.clone()))
