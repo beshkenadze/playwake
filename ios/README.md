@@ -51,6 +51,13 @@ transceivers, `max-bundle`, four ordered data channels (`input`/`1.0`,
 
 ## Build and run
 
+**Settings → All streams → Frame interpolation (experimental)** enables Apple
+VideoToolbox interpolation on compatible iOS 26+ and macOS 26+ hardware. It
+starts the next PC stream at 1280×720 SDR and 30 FPS and adds one frame between
+decoded frames. Fit and Lanczos are separate choices and work with interpolation.
+The mode is off by default. It can add input delay, and if interpolation fails,
+the stream continues with its decoded frames.
+
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 cd ios
@@ -84,7 +91,7 @@ Launch arguments:
   Add `-vsyncOff` on Mac to test immediate presentation, which can cause tearing.
   In debug builds, `frame presentation` in `lab.log`
   reports displayed real and generated FPS and real frame decode-to-display
-  latency. The same opt-in works for a 720p SDR PC stream configured at 30 FPS.
+  latency.
 * `-autostream` starts the first console as soon as the console list arrives.
 * `-inputMs <n>` sets the input send cadence in milliseconds, clamped to 1–16
   (default 8, i.e. 125 Hz). `lab.log` records the achieved packets/s and the

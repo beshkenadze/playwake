@@ -85,6 +85,8 @@ pub struct Preferences {
     pub lsfg_performance: bool,
     pub lsfg_flow_percent: u8,
     pub lanczos_upscale: bool,
+    /// Client-side interpolation of a PC stream on supported Apple hardware.
+    pub frame_interpolation: bool,
     pub height: u32,
     pub bitrate_mbps: u32,
     /// The bitrate asked from a PC, in Mbit/s, 0 for Auto (see
@@ -165,7 +167,7 @@ pub const DEFAULT_XBOX_HEIGHT: u32 = 1080;
 impl Default for Preferences {
     fn default() -> Self {
         Self { lsfg_enabled: false, lsfg_performance: true, lsfg_flow_percent: 100,
-            lanczos_upscale: false,
+            lanczos_upscale: false, frame_interpolation: false,
             height: DEFAULT_XBOX_HEIGHT, bitrate_mbps: 20, pc_bitrate_mbps: 0, old_pc_bitrate_mbps: None, pc_fps: 0,
             stats: StatsMode::Off, old_compact_stats: None,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,

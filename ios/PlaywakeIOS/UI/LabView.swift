@@ -2,10 +2,13 @@ import SwiftUI
 
 struct LabView: View {
     @ObservedObject var controller: LabController
+    private let prefs = PlaywakeCore.shared.preferences
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LowLatencyVideoView(renderer: controller.renderer)
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: prefs.lanczosUpscale,
+                                frameInterpolation: prefs.frameInterpolation && VideoFrameInterpolation.isSupported
+                                    && LoopbackRTC.sourceFps == Int(VideoFrameInterpolation.sourceFps))
                 .ignoresSafeArea()
                 .background(Color.black)
 

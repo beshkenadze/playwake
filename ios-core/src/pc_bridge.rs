@@ -193,13 +193,15 @@ pub struct PwPcOptions {
     pub bitrate_mbps: u32,
     /// The user turned HDR off.
     pub hdr_off: bool,
+    pub frame_interpolation: bool,
 }
 
 impl PwPcOptions {
     fn core(&self) -> pc::Options {
-        pc::Options { screen: pc::Panel::screen(self.screen_width, self.screen_height, self.screen_fps),
+        let options = pc::Options { screen: pc::Panel::screen(self.screen_width, self.screen_height, self.screen_fps),
             hevc: self.hevc, hdr_screen: self.hdr_screen, height: self.height, fps: self.fps,
-            bitrate_mbps: self.bitrate_mbps, hdr_off: self.hdr_off }
+            bitrate_mbps: self.bitrate_mbps, hdr_off: self.hdr_off };
+        if self.frame_interpolation { options.for_frame_interpolation() } else { options }
     }
 }
 
@@ -426,7 +428,14 @@ mod tests {
     /// iPhone 15 Pro, all set to Auto.
     fn iphone() -> PwPcOptions {
         PwPcOptions { screen_width: 1179, screen_height: 2556, screen_fps: 120, hevc: true, hdr_screen: true,
-            height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false }
+            height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false, frame_interpolation: false }
+    }
+
+    #[test]
+    fn client_interpolation_asks_the_pc_for_the_measured_sdr_profile() {
+        let interpolated = PwPcOptions { frame_interpolation: true, bitrate_mbps: 30, ..iphone() };
+        assert_eq!(unsafe { pw_pc_panel(&interpolated) },
+            PwPanel { width: 1280, height: 720, fps: 30, bitrate_kbps: 30_000, hevc: true, hdr: false });
     }
 
     #[test]

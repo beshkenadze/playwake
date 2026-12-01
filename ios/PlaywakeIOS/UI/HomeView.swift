@@ -594,10 +594,19 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("upscaling")
                 .padRow("upscaling")
+                if VideoFrameInterpolation.isSupported {
+                    Toggle("Frame interpolation (experimental)",
+                           isOn: controller.preference(\.frameInterpolation, "frame_interpolation"))
+                        .accessibilityIdentifier("frameInterpolation")
+                        .padRow("frameInterpolation")
+                }
             } header: {
                 Text("All streams")
             } footer: {
                 Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter. Lanczos enlarges video smaller than the display. Changes apply to the next stream.")
+                if VideoFrameInterpolation.isSupported {
+                    Text("Frame interpolation uses 720p SDR at 30 FPS for PC streams and adds intermediate frames. It can increase input delay.")
+                }
             }
             Section {
                 LabeledContent("Controller") {
@@ -788,6 +797,11 @@ struct SettingsView: View {
                                          .init(id: "upscaling",
                                                activate: { controller.setPreference("lanczos_upscale", !controller.prefs.lanczosUpscale) },
                                                adjust: { controller.setPreference("lanczos_upscale", $0 > 0) })]
+        if VideoFrameInterpolation.isSupported {
+            rows.append(.init(id: "frameInterpolation") {
+                controller.setPreference("frame_interpolation", !controller.prefs.frameInterpolation)
+            })
+        }
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
             let styles: [VirtualPad.Style] = [.custom, .system]

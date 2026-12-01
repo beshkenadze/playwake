@@ -17,6 +17,20 @@ final class VideoFrameInterpolation {
 
     static var sourceFps: Double { Double(pw_interpolation_source_fps()) }
 
+    static let isSupported: Bool = {
+        #if !targetEnvironment(simulator)
+        if #available(iOS 26.0, macOS 26.0, *), VTLowLatencyFrameInterpolationConfiguration.isSupported {
+            if #available(iOS 27.0, macOS 27.0, *) {
+                let dimension = VTLowLatencyFrameInterpolationConfiguration.maximumDimension(forSpatialScaleFactor: 1) ?? 0
+                let pixels = VTLowLatencyFrameInterpolationConfiguration.maximumPixelCount(forSpatialScaleFactor: 1) ?? 0
+                return dimension >= 1280 && pixels >= 1280 * 720
+            }
+            return true
+        }
+        #endif
+        return false
+    }()
+
     private typealias ProcessPair = (Frame, Frame, @escaping (RTCVideoFrame?) -> Void) -> Void
     private let worker = DispatchQueue(label: "io.playwake.interpolate", qos: .userInitiated)
     private let lock = NSLock()
@@ -33,7 +47,7 @@ final class VideoFrameInterpolation {
 
     init?() {
         #if !targetEnvironment(simulator)
-        if #available(iOS 26.0, macOS 26.0, *), VTLowLatencyFrameInterpolationConfiguration.isSupported {
+        if #available(iOS 26.0, macOS 26.0, *), Self.isSupported {
             prepare = { try FrameProcessor().process }
             return
         }

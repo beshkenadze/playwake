@@ -30,6 +30,14 @@ struct PcStreamTests {
         #expect(!panel.hevc && !panel.hdr)
     }
 
+    @Test func interpolationUses720p30SdrWithoutChangingSavedSettings() {
+        let interpolated = PcStream.options(auto, screen: iphone15Pro, hevc: true, frameInterpolation: true)
+        let panel = PcStream.panel(interpolated)
+        #expect([panel.width, panel.height, panel.fps] == [1280, 720, 30])
+        #expect(!panel.hdr)
+        #expect(PcStream.panel(auto, screen: iphone15Pro, hevc: true).hdr)
+    }
+
     @Test func aScreenShowsHdrWithHeadroomOutsideTheLabsMetalViews() {
         #expect(PcStream.showsHdr(headroom: 8, arguments: []))
         #expect(!PcStream.showsHdr(headroom: 1, arguments: []))

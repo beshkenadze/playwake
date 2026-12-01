@@ -12,7 +12,8 @@ struct StreamView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale)
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale,
+                                frameInterpolation: controller.frameInterpolationActive)
                 .ignoresSafeArea()
             if touchActive {
                 TouchSurface().ignoresSafeArea()

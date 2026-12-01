@@ -16,6 +16,7 @@ final class CAMetalVideoSink {
     private let drawQueue = DispatchQueue(label: "io.playwake.cametal", qos: .userInteractive)
     private let stateLock = NSLock()
     let interpolation: VideoFrameInterpolation?
+    private let lanczos: LanczosVideoScaler?
     private let reportPresentation: Bool
     private var displayed = FrameTimings()
     private var gpuCompleted = FrameTimings()
@@ -39,7 +40,7 @@ final class CAMetalVideoSink {
     /// `displaySync == false` presents immediately (tearing possible, lowest
     /// latency); with sync on, presents align to vsync and the drawable wait
     /// is capped at half a frame interval.
-    init?(layer: CAMetalLayer, displaySync: Bool) {
+    init?(layer: CAMetalLayer, displaySync: Bool, interpolate: Bool = false, upscaling: Bool = false) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { return nil }
         self.layer = layer
@@ -47,8 +48,8 @@ final class CAMetalVideoSink {
         self.commandQueue = queue
         self.displaySync = displaySync
         let arguments = ProcessInfo.processInfo.arguments
-        let interpolate = arguments.contains("-frameInterpolation")
         interpolation = interpolate ? VideoFrameInterpolation() : nil
+        lanczos = upscaling ? LanczosVideoScaler() : nil
         reportPresentation = interpolate || arguments.contains("-lab30")
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
@@ -107,22 +108,28 @@ final class CAMetalVideoSink {
         return got ? drawable : nil
     }
 
-    @discardableResult
-    func render(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, generated: Bool = false) -> Bool {
-        guard let cv = frame.buffer as? RTCCVPixelBuffer else { return false }
-        let pixelBuffer = cv.pixelBuffer
+    struct Submission {
+        let lanczosSize: (UInt32, UInt32)?
+    }
+
+    func render(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, generated: Bool = false) -> Submission? {
+        guard let cv = frame.buffer as? RTCCVPixelBuffer else { return nil }
+        let enlarged = lanczos?.scale(cv.pixelBuffer, to: layer.drawableSize)
+        let pixelBuffer = enlarged ?? cv.pixelBuffer
         let width = CVPixelBufferGetWidth(pixelBuffer)
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0,
               CVPixelBufferGetPlaneCount(pixelBuffer) >= 2,
               let cache = textureCache,
-              let drawable = acquireDrawable() else { return false }
+              let drawable = acquireDrawable() else { return nil }
 
         let videoRange = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        guard let yTexture = planeTexture(cache, pixelBuffer, plane: 0, format: .r8Unorm,
-                                          width: width, height: height),
-              let uvTexture = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm,
-                                           width: width / 2, height: height / 2) else { return false }
+        guard let yPlane = planeTexture(cache, pixelBuffer, plane: 0, format: .r8Unorm,
+                                        width: width, height: height),
+              let uvPlane = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm,
+                                         width: width / 2, height: height / 2),
+              let yTexture = CVMetalTextureGetTexture(yPlane),
+              let uvTexture = CVMetalTextureGetTexture(uvPlane) else { return nil }
 
         let videoAspect = Double(width) / Double(height)
         let drawableAspect = Double(drawable.texture.width) / Double(max(drawable.texture.height, 1))
@@ -148,7 +155,7 @@ final class CAMetalVideoSink {
         pass.colorAttachments[0].storeAction = .store
 
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
+              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(yTexture, index: 0)
@@ -169,19 +176,18 @@ final class CAMetalVideoSink {
             self?.recordFrame(displayed: true, at: time, receivedAt: receivedAt, generated: generated)
         }
         #endif
-        if reportPresentation {
-            commandBuffer.addCompletedHandler { [weak self] buffer in
-                // Keep the pool buffer while the GPU reads its planes.
-                withExtendedLifetime(pixelBuffer) {
-                    if buffer.status == .completed {
-                        self?.recordFrame(displayed: false, at: CACurrentMediaTime(), receivedAt: receivedAt, generated: generated)
-                    }
+        commandBuffer.addCompletedHandler { [weak self] buffer in
+            // A pool may reuse a generated or enlarged image once its last
+            // reference is gone. Keep its texture views alive through the draw.
+            withExtendedLifetime((pixelBuffer, yPlane, uvPlane)) {
+                if buffer.status == .completed {
+                    self?.recordFrame(displayed: false, at: CACurrentMediaTime(), receivedAt: receivedAt, generated: generated)
                 }
             }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
-        return true
+        return Submission(lanczosSize: enlarged.map { _ in (UInt32(width), UInt32(height)) })
     }
 
     private func recordFrame(displayed: Bool, at time: CFTimeInterval, receivedAt: CFTimeInterval, generated: Bool) {
@@ -222,12 +228,11 @@ final class CAMetalVideoSink {
 
     private func planeTexture(_ cache: CVMetalTextureCache, _ buffer: CVPixelBuffer,
                               plane: Int, format: MTLPixelFormat,
-                              width: Int, height: Int) -> MTLTexture? {
+                              width: Int, height: Int) -> CVMetalTexture? {
         var texture: CVMetalTexture?
         let status = CVMetalTextureCacheCreateTextureFromImage(
             kCFAllocatorDefault, cache, buffer, nil, format, width, height, plane, &texture)
-        guard status == kCVReturnSuccess, let texture else { return nil }
-        return CVMetalTextureGetTexture(texture)
+        return status == kCVReturnSuccess ? texture : nil
     }
 
     // BT.709 coefficients; HD console streams are 709.

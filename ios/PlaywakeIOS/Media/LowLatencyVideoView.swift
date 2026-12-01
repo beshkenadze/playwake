@@ -6,9 +6,10 @@ import WebRTC
 struct LowLatencyVideoView: UIViewRepresentable {
     let renderer: LowLatencyVideoRenderer
     var upscaling = false
+    var frameInterpolation = false
 
     func makeUIView(context: Context) -> DisplayView {
-        let view = DisplayView(upscaling: upscaling)
+        let view = DisplayView(upscaling: upscaling, frameInterpolation: frameInterpolation)
         view.renderer = renderer
         if let sink = view.caMetalSink {
             renderer.attachCAMetal(sink)
@@ -25,7 +26,8 @@ struct LowLatencyVideoView: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ uiView: DisplayView, coordinator: ()) {
-        uiView.renderer?.detach(uiView.displayLayer)
+        if let sink = uiView.caMetalSink { uiView.renderer?.detachCAMetal(sink) }
+        else { uiView.renderer?.detach(uiView.displayLayer) }
     }
 }
 
@@ -47,23 +49,26 @@ final class DisplayView: UIView {
     private var nextMacScreenCheck: CFTimeInterval = 0
     #endif
 
-    init(upscaling: Bool) {
+    init(upscaling: Bool, frameInterpolation: Bool) {
         self.upscaling = upscaling
         super.init(frame: .zero)
         backgroundColor = .black
         displayLayer.videoGravity = .resizeAspect
         displayLayer.preventsDisplaySleepDuringVideoPlayback = true
         let args = ProcessInfo.processInfo.arguments
-        if !upscaling, args.contains("-cametal") {
+        let interpolate = frameInterpolation || args.contains("-frameInterpolation")
+        if frameInterpolation || args.contains("-cametal") {
             let host = MetalHostView(frame: bounds)
-            host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            addSubview(host)
-            metalHost = host
             let defaults = UserDefaults.standard
             let vsyncOn = defaults.object(forKey: "vsyncOn") == nil
                 ? true : defaults.bool(forKey: "vsyncOn")
-            caMetalSink = CAMetalVideoSink(layer: host.metalLayer,
-                                           displaySync: vsyncOn && !args.contains("-vsyncOff"))
+            if let sink = CAMetalVideoSink(layer: host.metalLayer, displaySync: vsyncOn && !args.contains("-vsyncOff"),
+                                           interpolate: interpolate, upscaling: upscaling) {
+                host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                addSubview(host)
+                metalHost = host
+                caMetalSink = sink
+            }
         } else if !upscaling, args.contains("-metal") {
             let metal = RTCMTLVideoView(frame: bounds)
             metal.autoresizingMask = [.flexibleWidth, .flexibleHeight]

@@ -179,6 +179,7 @@ final class PlaywakeCore {
         var pcFps: UInt32
         var pcBitrateMbps: UInt32
         var pcHdr: Bool
+        var frameInterpolation = false
         var streamShortcuts: [Shortcut?] = []
 
         func shortcut(_ action: Int) -> Shortcut? {
@@ -188,6 +189,7 @@ final class PlaywakeCore {
         enum CodingKeys: String, CodingKey {
             case height, stats
             case lanczosUpscale = "lanczos_upscale"
+            case frameInterpolation = "frame_interpolation"
             case streamShortcuts = "stream_shortcuts"
             case bitrateMbps = "bitrate_mbps", jitterMs = "jitter_ms", pcStreamHeight = "pc_stream_height"
             case pcFps = "pc_fps", pcBitrateMbps = "pc_bitrate", pcHdr = "pc_hdr"
