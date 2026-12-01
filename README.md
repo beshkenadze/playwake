@@ -5,7 +5,7 @@
 <h1 align="center">Playwake</h1>
 
 <p align="center">
-  Stream from your Xbox, Xbox Cloud Gaming and your own PC on SteamOS and Linux.
+  Stream from your Xbox, Xbox Cloud Gaming and your own PC on SteamOS, Linux, Mac and iPhone.
 </p>
 
 <p align="center">
@@ -47,6 +47,20 @@ Sign in with Microsoft by scanning the QR code or opening the sign-in page in yo
 
 To uninstall an installer or archive install, run `packaging/uninstall.sh` from the release archive.
 
+## Install on Mac
+
+Playwake runs on Apple silicon with macOS 14 Sonoma or later.
+
+```sh
+brew install --cask bshk-app/tap/playwake
+```
+
+Or download the [Playwake DMG](https://github.com/bshk-app/playwake/releases/download/v0.3.2/Playwake-0.3.2.dmg), open it and drag `Playwake.app` to **Applications**.
+
+## Install on iPhone or iPad
+
+Playwake is available through invite-only TestFlight. Open your invitation on the device and install Playwake from TestFlight.
+
 ## Play your way
 
 - **Remote Play.** Wake and stream from your Xbox. Enable auto-connect to start streaming when exactly one console is available.
@@ -70,6 +84,6 @@ Tap both buttons at the same time; there is no need to hold them. The stream sho
 
 ## Project status
 
-SteamOS and Linux x86-64 are the current release target, tested with live streams on the Steam Deck OLED and the ROG Ally. An iPhone, iPad and Mac app built on the same core is in TestFlight testing. Windows support is in development.
+The SteamOS and Linux builds are tested with live streams on the Steam Deck OLED and the ROG Ally. The Mac, iPhone and iPad apps use the same Rust core. Windows support is in development.
 
 Playwake uses Rust, GPUI Kit and GStreamer. The media worker includes code developed alongside Greenlight. See the [MIT license and attribution](LICENSE).

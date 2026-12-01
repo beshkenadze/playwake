@@ -30,6 +30,8 @@ jobs:
           done
           shellcheck -S warning scripts/set-apple-secrets.sh \
             ios/scripts/{release-testflight,release-mac,ci-sign-and-release,ci-build}.sh
+          shellcheck -S warning scripts/publish-playwake-cask.sh ios/scripts/check-mac-dmg.sh
+          ruby -c packaging/homebrew/playwake.rb.in
           ruby -c ios/scripts/asc-release.rb
           bash ios/scripts/tests/release-common-test.sh
 
@@ -49,6 +51,14 @@ jobs:
           key: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-${{ github.sha }}
           restore-keys: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-
       - run: ios/scripts/ci-build.sh
+      - name: Check the Mac disk image layout
+        if: github.event_name == 'pull_request'
+        run: |
+          stage=$(mktemp -d "$RUNNER_TEMP/playwake-dmg.XXXXXX")
+          ditto ios/build/ci/DerivedData/Build/Products/Debug-maccatalyst/Playwake.app "$stage/Playwake.app"
+          ln -s /Applications "$stage/Applications"
+          hdiutil create -quiet -volname Playwake -format UDZO -srcfolder "$stage" "$RUNNER_TEMP/Playwake-dry-run.dmg"
+          ios/scripts/check-mac-dmg.sh "$RUNNER_TEMP/Playwake-dry-run.dmg"
 
   ui-tests:
     name: iOS UI tests

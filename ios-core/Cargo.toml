@@ -11,5 +11,5 @@ name = "playwake_ffi"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-playwake-core = { version = "0.3.1", path = "../core" }
+playwake-core = { version = "0.3.2", path = "../core" }
 serde_json = "1"
