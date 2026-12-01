@@ -11,11 +11,15 @@ esac
 # On a developer Mac, pass the existing simulator's UDID explicitly.
 simulator=${PLAYWAKE_SIMULATOR_UDID:-}
 if [[ -z "$simulator" ]]; then
+    [[ ${GITHUB_ACTIONS:-} == true ]] ||
+        die 'set PLAYWAKE_SIMULATOR_UDID to the existing iPhone 17 Pro simulator'
     simulator=$(xcrun simctl list devices available --json | jq -er '
-        .devices["com.apple.CoreSimulator.SimRuntime.iOS-26-2"][]
-        | select(.name == "iPhone 17 Pro") | .udid')
+        [(.devices["com.apple.CoreSimulator.SimRuntime.iOS-27-2"] // [])[]
+         | select(.name == "iPhone 18 Pro") | .udid]
+        | select(length == 1) | .[0]') ||
+        die 'expected one available iPhone 18 Pro simulator on iOS 27.2'
 fi
-[[ "$simulator" =~ ^[0-9A-Fa-f-]{36}$ ]] || die "expected one available iPhone 17 Pro simulator"
+[[ "$simulator" =~ ^[0-9A-Fa-f-]{36}$ ]] || die 'invalid simulator UDID'
 
 generate_project
 build=(xcodebuild -jobs 4 -workspace "$IOS_DIR/PlaywakeIOS.xcworkspace" -scheme PlaywakeIOS

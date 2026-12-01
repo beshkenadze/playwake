@@ -6,8 +6,8 @@ runs:
     - name: Select Xcode and Rust versions
       shell: bash
       run: |
-        test -d /Applications/Xcode_26.2.app/Contents/Developer
-        echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+        test -d /Applications/Xcode_27.2.app/Contents/Developer
+        echo 'DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer' >> "$GITHUB_ENV"
         echo 'RUSTUP_TOOLCHAIN=1.93.1' >> "$GITHUB_ENV"
         echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
@@ -15,7 +15,7 @@ runs:
       shell: bash
       run: |
         xcodebuild -version
-        xcodebuild -version | grep -Fx 'Build version 17C52'
+        xcodebuild -version | grep -Fx 'Build version 27B52'
         rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal \
           -t aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-ios-macabi
         tool_dir=$(mktemp -d "$RUNNER_TEMP/playwake-tools.XXXXXX")
@@ -33,5 +33,5 @@ runs:
           ~/.cargo/registry
           ~/.cargo/git
           ios-core/target
-        key: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode26.2-rust1.93.1-${{ hashFiles('ios-core/Cargo.lock', 'ios-core/src/**', 'core/src/**', 'gamestream/src/**') }}
-        restore-keys: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode26.2-rust1.93.1-
+        key: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode27.2-rust1.93.1-${{ hashFiles('ios-core/Cargo.lock', 'ios-core/src/**', 'core/src/**', 'gamestream/src/**') }}
+        restore-keys: apple-cargo-${{ github.job }}-${{ runner.arch }}-xcode27.2-rust1.93.1-

@@ -66,7 +66,7 @@ jobs:
   ios:
     name: Sign and upload iOS to TestFlight
     needs: apple-build-number
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
     environment: apple-release
     steps:
@@ -107,7 +107,7 @@ jobs:
   mac:
     name: Sign, notarize and draft Mac release in Zamok
     needs: [apple-build-number, ios]
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     environment: apple-release
     steps:
