@@ -1,0 +1,27 @@
+{
+  "name": "Playwake",
+  "identifier": "app.bshk.playwake.source",
+  "subtitle": "Playwake for iPhone and iPad",
+  "iconURL": "https://raw.githubusercontent.com/bshk-app/playwake/main/assets/branding/icon.png",
+  "website": "https://github.com/bshk-app/playwake",
+  "apps": [
+    {
+      "name": "Playwake",
+      "bundleIdentifier": "app.bshk.playwake",
+      "developerName": "Aleksandr Beshkenadze",
+      "subtitle": "Stream Xbox and PC games",
+      "localizedDescription": "Stream from your Xbox, Xbox Cloud Gaming, or a PC running Sunshine. Playwake supports touch controls and game controllers.",
+      "iconURL": "https://raw.githubusercontent.com/bshk-app/playwake/main/assets/branding/icon.png",
+      "category": "games",
+      "screenshots": [
+        {
+          "imageURL": "https://raw.githubusercontent.com/bshk-app/playwake/main/assets/screenshots/showcase-sources/ios-pc.png",
+          "width": 1206,
+          "height": 2622
+        }
+      ],
+      "versions": [],
+      "appPermissions": { "entitlements": [], "privacy": {} }
+    }
+  ]
+}
