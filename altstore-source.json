@@ -20,8 +20,24 @@
           "height": 2622
         }
       ],
-      "versions": [],
-      "appPermissions": { "entitlements": [], "privacy": {} }
+      "versions": [
+        {
+          "version": "0.3.4",
+          "buildVersion": "336",
+          "date": "2026-12-01T15:11:42Z",
+          "downloadURL": "https://github.com/bshk-app/playwake/releases/download/v0.3.4/Playwake-0.3.4.ipa",
+          "size": 11158041,
+          "sha256": "e2724ca19120c539ce678faa20241827e06c0ab79de76a001bf8f07c7b7da469",
+          "minOSVersion": "17.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSCameraUsageDescription": "Playwake never uses the camera. The streaming library it is built on includes camera support, so iOS asks for this note.",
+          "NSLocalNetworkUsageDescription": "Playwake streams Xbox video from consoles on your local network."
+        }
+      }
     }
   ]
 }
