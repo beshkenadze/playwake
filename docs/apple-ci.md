@@ -1,6 +1,6 @@
 # CI и релизы Playwake для Apple
 
-`Apple CI` на каждом PR в `main` и пуше в `main` собирает Rust-ядро и приложение для iOS, симулятора и Mac Catalyst. В GitHub Actions тесты идут на `iPhone 18 Pro` с iOS 27.2. Для UI-тестов выберите **Actions → Apple CI → Run workflow**. Локально передайте UDID существующего `iPhone 17 Pro` через `PLAYWAKE_SIMULATOR_UDID`. Линт идёт на Linux. Сборка использует раннер `xcode-27` (arm64), Xcode 27.2 (`27B52`), Tuist 4.206.0 и Rust 1.93.1. CI кэширует Cargo и DerivedData.
+`Apple CI` на каждом PR в `main` и пуше в `main` собирает Rust-ядро и приложение для iOS, симулятора и Mac Catalyst. В GitHub Actions тесты идут на `iPhone 18 Pro` с iOS 27.2. Для UI-тестов выберите **Actions → Apple CI → Run workflow**. Локально передайте UDID существующего `iPhone 17 Pro` через `PLAYWAKE_SIMULATOR_UDID`. Линт идёт на Linux. Сборка использует раннер `xcode-27` (arm64), Xcode 27.2 (`27B52`), Tuist 4.206.0 и Rust 1.99.1. CI кэширует Cargo и DerivedData.
 
 ## Секреты
 
