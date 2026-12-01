@@ -6,10 +6,10 @@ import WebRTC
 struct LowLatencyVideoView: UIViewRepresentable {
     let renderer: LowLatencyVideoRenderer
     var upscaling = false
-    var frameInterpolation = false
+    var interpolation: VideoFrameInterpolation.Backend?
 
     func makeUIView(context: Context) -> DisplayView {
-        let view = DisplayView(upscaling: upscaling, frameInterpolation: frameInterpolation)
+        let view = DisplayView(upscaling: upscaling, interpolation: interpolation)
         view.renderer = renderer
         if let sink = view.caMetalSink {
             renderer.attachCAMetal(sink)
@@ -49,21 +49,21 @@ final class DisplayView: UIView {
     private var nextMacScreenCheck: CFTimeInterval = 0
     #endif
 
-    init(upscaling: Bool, frameInterpolation: Bool) {
+    init(upscaling: Bool, interpolation: VideoFrameInterpolation.Backend?) {
         self.upscaling = upscaling
         super.init(frame: .zero)
         backgroundColor = .black
         displayLayer.videoGravity = .resizeAspect
         displayLayer.preventsDisplaySleepDuringVideoPlayback = true
         let args = ProcessInfo.processInfo.arguments
-        let interpolate = frameInterpolation || args.contains("-frameInterpolation")
-        if frameInterpolation || args.contains("-cametal") {
+        let backend = interpolation ?? (args.contains("-frameInterpolation") ? .videoToolbox : nil)
+        if backend != nil || args.contains("-cametal") {
             let host = MetalHostView(frame: bounds)
             let defaults = UserDefaults.standard
             let vsyncOn = defaults.object(forKey: "vsyncOn") == nil
                 ? true : defaults.bool(forKey: "vsyncOn")
             if let sink = CAMetalVideoSink(layer: host.metalLayer, displaySync: vsyncOn && !args.contains("-vsyncOff"),
-                                           interpolate: interpolate, upscaling: upscaling) {
+                                           interpolation: backend, upscaling: upscaling) {
                 host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 addSubview(host)
                 metalHost = host

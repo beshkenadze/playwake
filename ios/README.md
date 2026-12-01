@@ -81,6 +81,30 @@ xcodebuild -workspace PlaywakeIOS.xcworkspace -scheme PlaywakeIOS \
 The pre-build phase runs `scripts/build-rust-core.sh`, which builds the core
 for the platform Xcode targets and writes `ios/Rust/libplaywake_ffi.a`.
 
+## LSFG on Mac, iPhone and iPad
+
+LSFG runs on Apple silicon Macs and on iPhones or iPads with an Apple7 or newer
+GPU. Its shader package is prepared on a Mac from your Steam copy of
+Lossless Scaling. Install Xcode with the Metal Toolchain, `spirv-cross` and
+`spirv-tools`. With Homebrew, use `brew install spirv-cross spirv-tools`.
+From the repository root, run:
+
+```bash
+python3 ios/scripts/prepare-lsfg.py /path/to/Lossless.dll ~/Desktop/Playwake-LSFG.playwake-lsfg
+```
+
+In **Settings → All streams**, choose **Import LSFG package**. The same file
+works on both platforms. To import it on iPhone or iPad, transfer it to Files
+using AirDrop or iCloud Drive. The picker offers LSFG Performance, LSFG Quality,
+and VideoToolbox where supported. Lanczos remains an independent setting.
+Bring the package only to your own devices. The app and its release builds ship
+the MIT-licensed LSFGCore pass graph, while the package stays on your devices.
+
+Reconnect after changing the interpolation mode. Both Apple interpolators
+use a 720p SDR stream. PC streams use 30 FPS for 2× output on a 60 Hz display.
+Xbox Remote Play and Cloud use 60 FPS and require a 120 Hz display for 2×
+output. Other modes use ordinary presentation. See the [LSFGCore license](PlaywakeIOS/Resources/LSFG-LICENSE.txt).
+
 Launch arguments:
 
 * `-autosignin` starts the Microsoft device-code flow automatically.
@@ -94,6 +118,8 @@ Launch arguments:
   In debug builds, `frame presentation` in `lab.log`
   reports displayed real and generated FPS and real frame decode-to-display
   latency.
+* `-autolab -lab30 -lsfg` runs the debug lab with LSFG Performance. Pass
+  `-labLSFGPackage <absolute path>` to use a private fixture package for the lab.
 * `-autostream` starts the first console as soon as the console list arrives.
 * `-inputMs <n>` sets the input send cadence in milliseconds, clamped to 1–16
   (default 8, i.e. 125 Hz). `lab.log` records the achieved packets/s and the

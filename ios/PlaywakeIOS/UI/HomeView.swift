@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Consoles, Xbox Cloud and Settings: a tab bar on iPhone, a sidebar on iPad
 /// and Mac.
@@ -564,6 +565,9 @@ struct SettingsView: View {
     @ObservedObject var controller: SessionController
     @ObservedObject private var gamepad = Gamepad.shared
     @State private var confirmSignOut = false
+    @State private var selectLSFGPackage = false
+    @State private var importingLSFG = false
+    @State private var lsfgImportError: String?
     @AppStorage(VirtualPad.Mode.key) private var virtualPad = VirtualPad.Mode.auto
     @AppStorage(VirtualPad.Style.key) private var virtualPadStyle = VirtualPad.Style.custom
     @State private var editingPad = false
@@ -572,6 +576,15 @@ struct SettingsView: View {
         let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "–"
         return "\(app) · core \(PlaywakeCore.version)"
     }
+
+    private var interpolationModes: [FrameInterpolationMode] {
+        var modes: [FrameInterpolationMode] = [.off]
+        if VideoFrameInterpolation.videoToolboxSupported { modes.append(.videoToolbox) }
+        if LSFGPack.isSupported && LSFGPack.isInstalled { modes += [.lsfgPerformance, .lsfgQuality] }
+        return modes
+    }
+
+    private var canImportLSFG: Bool { LSFGPack.isSupported && !importingLSFG }
 
     var body: some View {
         Form {
@@ -594,18 +607,31 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("upscaling")
                 .padRow("upscaling")
-                if VideoFrameInterpolation.isSupported {
-                    Toggle("Frame interpolation (experimental)",
-                           isOn: controller.preference(\.frameInterpolation, "frame_interpolation"))
-                        .accessibilityIdentifier("frameInterpolation")
-                        .padRow("frameInterpolation")
+                if interpolationModes.count > 1 {
+                    Picker("Frame interpolation", selection: Binding(get: { controller.prefs.interpolationMode },
+                                                                       set: controller.setInterpolationMode)) {
+                        ForEach(interpolationModes, id: \.self) { Text($0.title).tag($0) }
+                    }
+                    .accessibilityIdentifier("frameInterpolation")
+                    .padRow("frameInterpolation")
+                }
+                if LSFGPack.isSupported {
+                    Button(LSFGPack.isInstalled ? "Replace LSFG package…" : "Import LSFG package…") {
+                        selectLSFGPackage = true
+                    }
+                    .disabled(!canImportLSFG)
+                    .padRow("lsfgPackage")
+                    if importingLSFG { ProgressView("Checking LSFG package…") }
                 }
             } header: {
                 Text("All streams")
             } footer: {
                 Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter. Lanczos enlarges video smaller than the display. Changes apply to the next stream.")
-                if VideoFrameInterpolation.isSupported {
+                if interpolationModes.count > 1 {
                     Text("Frame interpolation uses 720p SDR. PC streams use 30 FPS. Xbox streams use 60 FPS and require a 120 Hz display. It can increase input delay.")
+                }
+                if LSFGPack.isSupported && !LSFGPack.isInstalled {
+                    Text("LSFG needs a package prepared from your copy of Lossless Scaling.")
                 }
             }
             Section {
@@ -744,6 +770,12 @@ struct SettingsView: View {
         .background(Theme.canvas)
         .padScroll()
         .navigationTitle("Settings")
+        .fileImporter(isPresented: $selectLSFGPackage, allowedContentTypes: [.init(exportedAs: "app.bshk.playwake.lsfg-package")],
+                      onCompletion: importLSFGPackage)
+        .alert("LSFG package could not be imported", isPresented: Binding(get: { lsfgImportError != nil },
+                                                                          set: { if !$0 { lsfgImportError = nil } })) {
+            Button("OK", role: .cancel) {}
+        } message: { Text(lsfgImportError ?? "") }
         .padPage(.section(.settings), page)
         .fullScreenCover(isPresented: $editingPad) { TouchPadEditor(game: nil) }
         // The editor is for touches; the controller leaves it alone.
@@ -752,6 +784,20 @@ struct SettingsView: View {
             Button("Sign out", role: .destructive) { controller.signOut() }
         }
         .padDialog("signOut", isPresented: $confirmSignOut, accept: { controller.signOut() }, guarded: true)
+    }
+
+    private func importLSFGPackage(_ result: Result<URL, Error>) {
+        importingLSFG = true
+        Task {
+            defer { importingLSFG = false }
+            do {
+                let url = try result.get()
+                try await Task.detached(priority: .userInitiated) { try LSFGPack.install(from: url) }.value
+                if !controller.prefs.interpolationMode.usesLSFG { controller.setInterpolationMode(.lsfgPerformance) }
+            } catch {
+                lsfgImportError = error.localizedDescription
+            }
+        }
     }
 
     private var keyboardShortcuts: some View {
@@ -797,10 +843,14 @@ struct SettingsView: View {
                                          .init(id: "upscaling",
                                                activate: { controller.setPreference("lanczos_upscale", !controller.prefs.lanczosUpscale) },
                                                adjust: { controller.setPreference("lanczos_upscale", $0 > 0) })]
-        if VideoFrameInterpolation.isSupported {
-            rows.append(.init(id: "frameInterpolation") {
-                controller.setPreference("frame_interpolation", !controller.prefs.frameInterpolation)
-            })
+        let modes = interpolationModes
+        if modes.count > 1 {
+            rows.append(.init(id: "frameInterpolation",
+                              activate: { controller.setInterpolationMode(padCycle(modes, controller.prefs.interpolationMode, 1, wraps: true)) },
+                              adjust: { controller.setInterpolationMode(padCycle(modes, controller.prefs.interpolationMode, $0)) }))
+        }
+        if canImportLSFG {
+            rows.append(.init(id: "lsfgPackage") { selectLSFGPackage = true })
         }
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
