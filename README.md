@@ -55,34 +55,6 @@ To uninstall an installer or archive install, run `packaging/uninstall.sh` from 
 - **Fullscreen video.** Hardware decoding on AMD and Intel (VA-API) and NVIDIA (NVDEC), with software decoding as the fallback. Playwake ships a patched GStreamer codec library so that hardware H.264 decoding hands each frame on at once instead of one frame late. Configurable bitrate and resolution, Fit or Lanczos scaling that keeps the picture's shape, and optional Vulkan frame generation via [lsfg-vk](https://lsfg-vk.dev/); the desktop installer can set up its layer.
 - **Live diagnostics.** Compact or detailed statistics: codec and HDR, stream resolution and rate, requested and actual bitrate, decoded and presented FPS, RTT where known, video delay, and separate network and client frame-drop counters.
 
-## Screenshots
-
-### Steam Deck
-
-| Xbox Cloud stream with compact statistics | Video settings |
-| --- | --- |
-| ![An Xbox Cloud stream on a Steam Deck with the compact statistics line](assets/screenshots/deck-xbox-cloud-stream.png) | ![Playwake video settings on a Steam Deck](assets/screenshots/deck-video-settings.png) |
-
-![Playwake's tile in the Steam Deck library](assets/screenshots/deck-steam-home.png)
-
-### iPhone
-
-<p>
-  <img src="assets/screenshots/ios-pc.png" width="24%" alt="iPhone: the PC tab with Running on PC and All games">
-  <img src="assets/screenshots/ios-cloud.png" width="24%" alt="iPhone: the Xbox Cloud tab under a see-through header">
-  <img src="assets/screenshots/ios-settings.png" width="24%" alt="iPhone: Settings">
-</p>
-
-![iPhone in landscape: a PC stream in HDR with the compact statistics line](assets/screenshots/ios-stream.png)
-
-### Mac
-
-| PC library | Settings |
-| --- | --- |
-| ![Mac: the PC library with Running on PC and All games](assets/screenshots/mac-pc.png) | ![Mac: Settings](assets/screenshots/mac-settings.png) |
-
-The iPhone and Mac screenshots use sample games and artwork.
-
 ## Controls
 
 | Input | Action |
