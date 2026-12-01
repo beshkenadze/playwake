@@ -68,10 +68,15 @@ zamokctl release --config "$IOS_DIR/zamok.config.json" --artifact "$APP" --no-co
     --notary-api-key "$ASC_KEY_PATH" --notary-key-id "$ASC_KEY_ID" --notary-issuer "$ASC_ISSUER_ID" \
     --require-clean --git-directory "$IOS_DIR" --no-publish --no-verify
 
-DMG=$(find "$WORK" -type f -name '*.dmg')
-[[ -f "$DMG" ]] || die "expected one DMG from zamokctl in $WORK"
+DMG=$(find "$WORK" -type f -name "Playwake-$VERSION.dmg")
+[[ -f "$DMG" ]] || die "expected one Playwake-$VERSION.dmg from zamokctl in $WORK"
+"$IOS_DIR/scripts/check-mac-dmg.sh" "$DMG"
 spctl -a -vvv -t open --context context:primary-signature "$DMG"
 xcrun stapler validate "$DMG"
+if [[ -n ${PLAYWAKE_DMG_DIR:-} ]]; then
+    mkdir -p "$PLAYWAKE_DMG_DIR"
+    cp "$DMG" "$PLAYWAKE_DMG_DIR/"
+fi
 printf 'Zamok draft: Playwake %s (%s), %s\n' "$VERSION" "$BUILD" "$DMG"
 printf 'Publish only with approval: zamokctl promote --config ios/zamok.config.json --short-version %s --version %s\n' \
     "$VERSION" "$BUILD"
