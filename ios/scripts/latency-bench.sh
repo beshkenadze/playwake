@@ -5,7 +5,7 @@
 set -eu
 
 IOS_ROOT=$(cd "$(dirname "$0")/.." && pwd)
-BUNDLE=io.github.beshkenadze.playwake.ios
+BUNDLE=app.bshk.playwake
 WARMUP=${WARMUP:-44}
 SAMPLES=${SAMPLES:-60}
 

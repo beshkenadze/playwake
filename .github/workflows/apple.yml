@@ -1,0 +1,68 @@
+name: Apple CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apple-ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Check release scripts
+        run: |
+          bash -n scripts/set-apple-secrets.sh
+          for script in ios/scripts/{release-common,release-testflight,release-mac,ci-sign-and-release,ci-build}.sh; do
+            bash -n "$script"
+          done
+          shellcheck -S warning scripts/set-apple-secrets.sh \
+            ios/scripts/{release-testflight,release-mac,ci-sign-and-release,ci-build}.sh
+          ruby -c ios/scripts/asc-release.rb
+          bash ios/scripts/tests/release-common-test.sh
+
+  build:
+    name: iOS and Mac Catalyst builds and iOS unit tests
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-apple
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ios/build/ci/DerivedData
+          key: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-${{ github.sha }}
+          restore-keys: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-
+      - run: ios/scripts/ci-build.sh
+
+  ui-tests:
+    name: iOS UI tests
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-apple
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: ios/build/ci/DerivedData
+          key: apple-ui-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-${{ github.sha }}
+          restore-keys: apple-ui-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-
+      - run: ios/scripts/ci-build.sh --ui-tests

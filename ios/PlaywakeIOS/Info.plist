@@ -17,13 +17,25 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.1.0</string>
+	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
+	<key>NSCameraUsageDescription</key>
+	<string>Playwake never uses the camera. The streaming library it is built on includes camera support, so iOS asks for this note.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Playwake streams Xbox video from consoles on your local network.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUFeedURL</key>
+	<string>https://dl.bshk.app/products/playwake/appcast/stable.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>7p6FKPMwUPJlUS7ES9P1CYftrnR3koQ2wtW5r9Gx1n4=</string>
+	<key>SUShowReleaseNotes</key>
+	<false/>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

@@ -107,7 +107,7 @@ Exec=/bin/bash -c "source <(sed -n 's/^#| //p' \\"\\$0\\")" %k
 #|     command -v "$tool" >/dev/null || fail "$(t "Required tool missing: $tool." "Не найдена программа $tool.")"
 #| done
 #|
-#| api=${PLAYWAKE_RELEASE_API:-https://api.github.com/repos/beshkenadze/playwake/releases}
+#| api=${PLAYWAKE_RELEASE_API:-https://api.github.com/repos/bshk-app/playwake/releases}
 #| protocols='=https'
 #| [[ $api != file://* ]] || protocols='=file'
 #| requested=${PLAYWAKE_RELEASE:-latest}

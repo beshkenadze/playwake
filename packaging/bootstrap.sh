@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # One-line installer entry point for Steam Deck / SteamOS (run in Desktop Mode):
 #
-#   curl -fsSL https://raw.githubusercontent.com/beshkenadze/playwake/main/packaging/bootstrap.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/bshk-app/playwake/main/packaging/bootstrap.sh | bash
 #
 # Downloads the latest release bundle, verifies its checksum, unpacks it and
 # hands over to packaging/install.sh. All arguments are passed through, e.g.
 #   curl -fsSL .../bootstrap.sh | bash -s -- --yes --dir "$HOME/games/playwake"
 set -euo pipefail
 
-repo=${PLAYWAKE_REPO:-beshkenadze/playwake}
+repo=${PLAYWAKE_REPO:-bshk-app/playwake}
 
 for tool in curl python3 tar sha256sum; do
     command -v "$tool" >/dev/null || { echo "error: $tool is required" >&2; exit 1; }
