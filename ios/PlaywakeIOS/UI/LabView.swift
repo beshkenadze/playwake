@@ -2,10 +2,12 @@ import SwiftUI
 
 struct LabView: View {
     @ObservedObject var controller: LabController
+    private let prefs = PlaywakeCore.shared.preferences
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            LowLatencyVideoView(renderer: controller.renderer)
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: prefs.lanczosUpscale,
+                                frameInterpolation: prefs.frameInterpolation && VideoFrameInterpolation.isSupported)
                 .ignoresSafeArea()
                 .background(Color.black)
 
@@ -42,7 +44,7 @@ struct LabView: View {
                             .clipShape(Capsule())
                     }
                     Spacer()
-                    Text("H.264 · 720p60 · loopback")
+                    Text("H.264 · 720p\(LoopbackRTC.sourceFps) · loopback")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.7))
                 }

@@ -45,6 +45,7 @@ let project = Project(
             dependencies: [
                 .package(product: "WebRTC"),
                 .target(name: "PlaywakeMacUpdater", condition: .when([.catalyst])),
+                .target(name: "PlaywakeMacDisplayClock", condition: .when([.catalyst])),
             ],
             settings: .settings(
                 base: [
@@ -90,6 +91,21 @@ let project = Project(
                 "CODE_SIGN_IDENTITY": "Apple Development",
                 "ENABLE_HARDENED_RUNTIME": "YES",
                 "LD_RUNPATH_SEARCH_PATHS": ["@loader_path/../Frameworks"],
+            ])
+        ),
+        .target(
+            name: "PlaywakeMacDisplayClock",
+            destinations: .macOS,
+            product: .bundle,
+            bundleId: "app.bshk.playwake.display-clock",
+            deploymentTargets: .macOS("14.0"),
+            infoPlist: .extendingDefault(with: ["NSPrincipalClass": "PlaywakeMacDisplayClock"]),
+            sources: ["PlaywakeMacDisplayClock/**"],
+            settings: .settings(base: [
+                "CODE_SIGN_STYLE": "Automatic",
+                "DEVELOPMENT_TEAM": "Q8H6GWJ658",
+                "CODE_SIGN_IDENTITY": "Apple Development",
+                "ENABLE_HARDENED_RUNTIME": "YES",
             ])
         ),
         .target(

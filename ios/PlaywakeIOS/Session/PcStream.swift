@@ -17,15 +17,20 @@ enum PcStream {
     /// What the core is told: the screen, whether this device decodes HEVC
     /// in hardware, and the setting.
     static func options(_ prefs: PlaywakeCore.Preferences, screen: Screen,
-                        hevc: Bool = decodesHevc) -> pw_pc_options {
+                        hevc: Bool = decodesHevc, frameInterpolation: Bool = false) -> pw_pc_options {
         pw_pc_options(screen_width: screen.width, screen_height: screen.height, screen_fps: screen.fps,
                       hevc: hevc, hdr_screen: screen.hdr, height: prefs.pcStreamHeight, fps: prefs.pcFps,
-                      bitrate_mbps: prefs.pcBitrateMbps, hdr_off: !prefs.pcHdr)
+                      bitrate_mbps: prefs.pcBitrateMbps, hdr_off: !prefs.pcHdr,
+                      frame_interpolation: frameInterpolation)
     }
 
     /// The stream from a PC that encodes HEVC and HDR.
     static func panel(_ prefs: PlaywakeCore.Preferences, screen: Screen, hevc: Bool = decodesHevc) -> pw_panel {
-        var options = options(prefs, screen: screen, hevc: hevc)
+        panel(options(prefs, screen: screen, hevc: hevc))
+    }
+
+    static func panel(_ input: pw_pc_options) -> pw_panel {
+        var options = input
         return pw_pc_panel(&options)
     }
 

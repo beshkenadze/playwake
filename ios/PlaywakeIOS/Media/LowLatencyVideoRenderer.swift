@@ -112,6 +112,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     func attach(_ layer: AVSampleBufferDisplayLayer, upscaling: Bool = false) {
         let lanczos = upscaling ? LanczosVideoScaler() : nil
         lock.lock()
+        caMetalSink = nil
+        metalView = nil
         targetLayer = layer
         self.lanczos = lanczos
         displaySize = .zero
@@ -135,6 +137,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// drawable, skipping AVSampleBufferDisplayLayer's queue and compositor.
     func attachMetal(_ view: RTCMTLVideoView) {
         lock.lock()
+        targetLayer = nil
+        caMetalSink = nil
         metalView = view
         lock.unlock()
         LabLog.write("renderer attached to RTCMTLVideoView (Metal)")
@@ -145,17 +149,52 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     func attachCAMetal(_ sink: CAMetalVideoSink) {
         // Metal reports when each frame reached the display, so `pres` is
         // measured rather than modelled from the display link.
-        sink.onPresented = { [weak self] wait in
-            guard let self, wait >= 0, wait < 0.1 else { return }
+        sink.onPresented = { [weak self, weak sink] wait in
+            guard let self, let sink, wait >= 0, wait < 0.1 else { return }
             self.lock.lock()
-            self.presentSum += wait
-            self.presentCount += 1
+            if self.caMetalSink === sink {
+                self.presentSum += wait
+                self.presentCount += 1
+            }
             self.lock.unlock()
         }
         lock.lock()
+        targetLayer = nil
+        metalView = nil
+        lanczos = nil
+        submittedLanczosSize = nil
         caMetalSink = sink
         lock.unlock()
         LabLog.write("renderer attached to CAMetalLayer sink")
+    }
+
+    func detachCAMetal(_ sink: CAMetalVideoSink) {
+        lock.lock()
+        if caMetalSink === sink {
+            caMetalSink = nil
+            submittedLanczosSize = nil
+        }
+        lock.unlock()
+        sink.interpolation?.reset()
+    }
+
+    private func recordMetalSubmission(_ submission: CAMetalVideoSink.Submission, on sink: CAMetalVideoSink,
+                                       receivedAt: CFTimeInterval, generated: Bool) {
+        let submittedAt = CACurrentMediaTime()
+        lock.lock()
+        defer { lock.unlock() }
+        guard caMetalSink === sink else { return }
+        if let size = submission.lanczosSize, submittedLanczosSize?.0 != size.0 || submittedLanczosSize?.1 != size.1 {
+            LabLog.write("cametal Lanczos \(size.0)x\(size.1)")
+        }
+        submittedLanczosSize = submission.lanczosSize
+        shownFrames += 1
+        shownCount += 1
+        if !generated {
+            submitSum += submittedAt - receivedAt
+            submitCount += 1
+        }
+        enqueuedAt = submittedAt
     }
 
     func setDisplaySize(_ size: CGSize) {
@@ -187,14 +226,11 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer setSize \(Int(size.width))x\(Int(size.height))")
     }
 
-    /// Frames shown since the renderer was made: handed to the screen, less
-    /// those the Metal layer had no drawable for.
+    /// Frames handed to the screen, including successful Metal submissions.
     func snapshotShown() -> UInt64 {
         lock.lock()
-        let (handed, sink) = (shownFrames, caMetalSink)
-        lock.unlock()
-        let dropped = UInt64(max(sink?.droppedFrames ?? 0, 0))
-        return handed > dropped ? handed - dropped : 0
+        defer { lock.unlock() }
+        return shownFrames
     }
 
     /// Frames a second that reached the screen since the last call; paced,
@@ -202,7 +238,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     func snapshotFPS() -> Double {
         lock.lock()
         defer { lock.unlock() }
-        guard paced, targetLayer != nil else { return frameFps }
+        guard (paced && targetLayer != nil) || caMetalSink != nil else { return frameFps }
         let now = CACurrentMediaTime()
         let shown = Double(shownCount) / max(now - shownWindowStart, 0.001)
         shownCount = 0
@@ -244,7 +280,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// counted in its frame intervals. A new stream starts with no frames
     /// waiting and the current pacing preference.
     func setStreamFps(_ fps: Double) {
-        pending.clear()
+        clearPending()
         let smoothest = PlaywakeCore.shared.smoothestPacing
         lock.lock()
         streamFpsValue = fps
@@ -258,19 +294,43 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer stream \(Int(fps)) fps, pacing \(smoothest ? "smoothest" : "lowest latency")")
     }
 
-    var streamFps: Double {
+    var displayFps: Double {
         lock.lock()
         defer { lock.unlock() }
-        return streamFpsValue
+        return caMetalSink?.interpolation != nil && VideoFrameInterpolation.supportsSourceRate(streamFpsValue)
+            ? streamFpsValue * 2 : streamFpsValue
     }
 
     func clearPending() {
         pending.clear()
+        lock.lock()
+        let interpolation = caMetalSink?.interpolation
+        lock.unlock()
+        interpolation?.reset()
     }
 
     /// Called from the view's CADisplayLink on each refresh: hands the frame
     /// the pacing rule picks to the layer, then counts the refresh.
     func displayTick(_ link: CADisplayLink) {
+        lock.lock()
+        let sink = caMetalSink
+        let sourceFps = streamFpsValue
+        lock.unlock()
+        let interval = link.targetTimestamp - link.timestamp
+        let now = CACurrentMediaTime()
+        let displayHz = interval > 0 ? 1 / interval : 0
+        // Encode into the upcoming refresh if a frame is almost due. A
+        // half-refresh cap leaves a synthesis opportunity for the pair.
+        let submitBy = displayHz >= 90 ? max(now, min(link.targetTimestamp, now + interval / 2)) : now
+        if let sink, let interpolation = sink.interpolation,
+           let frame = interpolation.take(readyAt: now, submitBy: submitBy, displayHz: displayHz, sourceFps: sourceFps) {
+            renderQueue.async { [weak self] in
+                defer { interpolation.didSubmit() }
+                if let submission = sink.render(frame.video, receivedAt: frame.receivedAt, generated: frame.generated) {
+                    self?.recordMetalSubmission(submission, on: sink, receivedAt: frame.receivedAt, generated: frame.generated)
+                }
+            }
+        }
         if paced {
             lock.lock()
             let layer = targetLayer
@@ -439,7 +499,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         latencyMs = decodedLatency ?? (plausibleTimestamp ? timeStampLatency : 0)
         frameCount += 1
         // Paced, a frame counts as shown when a refresh hands it to the layer.
-        if !(paced && targetLayer != nil) { shownFrames += 1 }
+        if caMetalSink == nil && !(paced && targetLayer != nil) { shownFrames += 1 }
         lastFrameAt = CFAbsoluteTimeGetCurrent()
         let now = lastFrameAt
         if now - windowStart >= 1.0 {
@@ -452,16 +512,14 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         let caSink = caMetalSink
         let scaler = lanczos
         let viewport = displaySize
+        let expectedFps = streamFpsValue
         lock.unlock()
 
         if let sink = caSink {
-            sink.render(frame)
-            let submittedAt = CACurrentMediaTime()
-            lock.lock()
-            submitSum += submittedAt - entryTime
-            submitCount += 1
-            enqueuedAt = submittedAt
-            lock.unlock()
+            if sink.interpolation?.enqueue(frame, receivedAt: entryTime, fps: expectedFps) == true { return }
+            if let submission = sink.render(frame, receivedAt: entryTime) {
+                recordMetalSubmission(submission, on: sink, receivedAt: entryTime, generated: false)
+            }
             if now - lastLog > 5 {
                 lastLog = now
                 LabLog.write(String(format: "render fps %.1f  dropped %d  (cametal, sink drops %d)",

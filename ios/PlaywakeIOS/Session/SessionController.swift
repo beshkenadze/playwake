@@ -138,6 +138,7 @@ final class SessionController: ObservableObject {
     @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
     /// The core's shared preference; a change applies to the next stream.
     @Published var smoothestPacing = PlaywakeCore.shared.smoothestPacing
+    private(set) var frameInterpolationActive = false
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -313,7 +314,9 @@ final class SessionController: ObservableObject {
     /// gives it its tries anew.
     func startPc(_ game: PcGame, endOther: UInt32 = 0, retry: Bool = false) {
         if !retry { retries = 0 }
-        beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…")
+        let interpolate = prefs.frameInterpolation && VideoFrameInterpolation.isSupported
+        beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…",
+                       frameInterpolation: interpolate)
         let player = PcPlayer(renderer: renderer)
         player.onFirstFrame = { [weak self] in
             self?.firstFrame = true
@@ -323,9 +326,10 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
-        renderer.setStreamFps(Double(PcStream.panel(prefs, screen: screen).fps))
+        let options = PcStream.options(prefs, screen: screen, frameInterpolation: interpolate)
+        renderer.setStreamFps(Double(PcStream.panel(options).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
-        if !player.start(game: game.id, options: PcStream.options(prefs, screen: screen), endOther: endOther) {
+        if !player.start(game: game.id, options: options, endOther: endOther) {
             stop()
             return
         }
@@ -505,13 +509,26 @@ final class SessionController: ObservableObject {
             status = "\(console.name) is no longer on this account"
             return
         }
-        beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name)
-        core.streamHome(console: index, height: height)
+        let interpolate = shouldInterpolateXbox
+        beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name,
+                       frameInterpolation: interpolate)
+        core.streamHome(console: index, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
     }
 
     func startCloud(_ game: CloudGame) {
-        beginStreaming(.game(game), title: game.name)
-        core.streamCloud(game: game.id, height: height)
+        let interpolate = shouldInterpolateXbox
+        beginStreaming(.game(game), title: game.name, frameInterpolation: interpolate)
+        core.streamCloud(game: game.id, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
+    }
+
+    private var shouldInterpolateXbox: Bool {
+        guard prefs.frameInterpolation, VideoFrameInterpolation.isSupported else { return false }
+        #if targetEnvironment(macCatalyst)
+        let displayHz = MacDisplayClock.maximumFramesPerSecond ?? Double(PcStream.screen.fps)
+        #else
+        let displayHz = Double(PcStream.screen.fps)
+        #endif
+        return pw_interpolation_refresh_supported(pw_xbox_fps(), displayHz)
     }
 
     func stop() {
@@ -655,11 +672,13 @@ final class SessionController: ObservableObject {
         }
     }
 
-    private func beginStreaming(_ target: StreamTarget, title: String, status: String = "Starting the Xbox session…") {
+    private func beginStreaming(_ target: StreamTarget, title: String, status: String = "Starting the Xbox session…",
+                                frameInterpolation: Bool = false) {
         // A stream the user starts while a try waits replaces the try.
         retryTask?.cancel()
         retryTask = nil
         lastTarget = target
+        frameInterpolationActive = frameInterpolation
         if case .pc = target { pcStream = true } else { pcStream = false }
         streamTitle = title
         firstFrame = false

@@ -305,6 +305,17 @@ pub struct Options {
     pub hdr_off: bool,
 }
 
+impl Options {
+    /// The profile used by the experimental client-side interpolator. The
+    /// original display remains the destination, including for upscaling.
+    pub fn for_frame_interpolation(self) -> Self {
+        Self {
+            screen: Panel { width: 1280, height: 720, fps: crate::pacing::INTERPOLATION_SOURCE_FPS },
+            height: 720, fps: 0, hdr_off: true, ..self
+        }
+    }
+}
+
 /// The stream to ask a PC for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Mode {

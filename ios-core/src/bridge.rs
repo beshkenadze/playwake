@@ -580,6 +580,29 @@ pub extern "C" fn pw_is_stall(gap_ms: f64, stream_fps: f64) -> i32 {
     pacing::is_stall(gap_ms, stream_fps) as i32
 }
 
+#[repr(C)]
+pub struct pw_interpolation_timing {
+    pub real: f64,
+    pub midpoint: f64,
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_interpolation_source_fps() -> u32 {
+    pacing::INTERPOLATION_SOURCE_FPS
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_interpolation_refresh_supported(source_fps: u32, display_hz: f64) -> bool {
+    pacing::interpolation_refresh_supported(source_fps, display_hz)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_interpolation_times(received: f64, previous_received: f64, previous_display: f64,
+                                         source_fps: u32, fast_refresh: i32) -> pw_interpolation_timing {
+    let (real, midpoint) = pacing::interpolation_times(received, previous_received, previous_display, source_fps, fast_refresh != 0);
+    pw_interpolation_timing { real, midpoint }
+}
+
 // MARK: - Wire helpers
 
 /// The data channels (`[{label, protocol}]`) of an Xbox stream.

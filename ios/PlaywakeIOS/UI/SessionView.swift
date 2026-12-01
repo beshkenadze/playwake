@@ -27,7 +27,8 @@ struct SessionView: View {
 
     private var stream: some View {
         ZStack(alignment: .topLeading) {
-            LowLatencyVideoView(renderer: controller.renderer)
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale,
+                                frameInterpolation: controller.frameInterpolationActive)
                 .ignoresSafeArea()
                 .background(Color.black)
 

@@ -7,6 +7,10 @@ import WebRTC
 /// pings so we can measure transport RTT with the same cadence as the
 /// Xbox input stream.
 final class LoopbackRTC: NSObject {
+    static var sourceFps: Int {
+        ProcessInfo.processInfo.arguments.contains("-lab30") ? Int(pw_interpolation_source_fps()) : 60
+    }
+
     weak var delegate: LoopbackRTCDelegate?
     private(set) var stats = LabStats()
 
@@ -57,9 +61,10 @@ final class LoopbackRTC: NSObject {
         self.source = factory.videoSource()
         self.track = factory.videoTrack(with: source, trackId: "playwake-video")
         self.capturer = RTCVideoCapturer(delegate: source)
-        self.frames = SyntheticFrameSource(width: 1280, height: 720, fps: 60)
+        let fps = Self.sourceFps
+        self.frames = SyntheticFrameSource(width: 1280, height: 720, fps: fps)
         super.init()
-        source.adaptOutputFormat(toWidth: 1280, height: 720, fps: 60)
+        source.adaptOutputFormat(toWidth: 1280, height: 720, fps: Int32(fps))
         frames.onFrame = { [weak self] pixelBuffer, hostTime in
             guard let self else { return }
             self.captured += 1
@@ -72,6 +77,7 @@ final class LoopbackRTC: NSObject {
     func start() {
         guard !started else { return }
         started = true
+        renderer.setStreamFps(Double(frames.fps))
         LabLog.write("loopback start")
 
         let config = RTCConfiguration()
@@ -107,7 +113,9 @@ final class LoopbackRTC: NSObject {
             if let encoding = parameters.encodings.first {
                 encoding.minBitrateBps = 2_000_000
                 encoding.maxBitrateBps = 12_000_000
-                encoding.maxFramerate = 60
+                encoding.maxFramerate = NSNumber(value: frames.fps)
+                // Keep the 720p fixture fixed across the A/B runs.
+                parameters.degradationPreference = NSNumber(value: RTCDegradationPreference.maintainFramerateAndResolution.rawValue)
                 senderTransceiver.sender.parameters = parameters
             }
         }
