@@ -55,7 +55,7 @@ jobs:
         if: github.event_name == 'pull_request'
         run: |
           stage=$(mktemp -d "$RUNNER_TEMP/playwake-dmg.XXXXXX")
-          ditto ios/build/ci/DerivedData/Build/Products/Debug-maccatalyst/Playwake.app "$stage/Playwake.app"
+          ditto ios/build/ci/DerivedData/Build/Products/Release-maccatalyst/Playwake.app "$stage/Playwake.app"
           ln -s /Applications "$stage/Applications"
           hdiutil create -quiet -volname Playwake -format UDZO -srcfolder "$stage" "$RUNNER_TEMP/Playwake-dry-run.dmg"
           ios/scripts/check-mac-dmg.sh "$RUNNER_TEMP/Playwake-dry-run.dmg"

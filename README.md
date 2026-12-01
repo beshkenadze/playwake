@@ -55,7 +55,7 @@ Playwake runs on Apple silicon with macOS 14 Sonoma or later.
 brew install --cask bshk-app/tap/playwake
 ```
 
-Or download the [Playwake DMG](https://github.com/bshk-app/playwake/releases/download/v0.3.2/Playwake-0.3.2.dmg), open it and drag `Playwake.app` to **Applications**.
+Or download the [Playwake DMG](https://github.com/bshk-app/playwake/releases/download/v0.3.3/Playwake-0.3.3.dmg), open it and drag `Playwake.app` to **Applications**.
 
 ## Install on iPhone or iPad
 

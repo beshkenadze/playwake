@@ -201,6 +201,7 @@ def distribute(api, group, version, number)
               'filter[preReleaseVersion.platform]' => 'IOS',
               'fields[builds]' => 'processingState,buildAudienceType' }
   deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 35 * 60
+  last_error = nil
   loop do
     api.list('/v1/builds', filters) do |build|
       attributes = build.fetch('attributes')
@@ -215,17 +216,19 @@ def distribute(api, group, version, number)
       begin
         api.request(path, data: [{ type: 'builds', id: id }])
       rescue AppStoreConnect::RequestError => error
-        # Apple can add the build automatically between our GET and POST.
+        # A VALID build can still be unavailable to TestFlight groups while
+        # Apple finishes processing it. Recheck membership before retrying.
         raise unless [409, 422].include?(error.status)
 
-        sleep 5
-        api.list(path) { |member| return if member.fetch('id') == id }
-        raise
+        last_error = error.message
+        break
       end
       return
     end
-    abort "Timed out waiting for Apple to process #{version} (#{number})" if
-      Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+    if Process.clock_gettime(Process::CLOCK_MONOTONIC) >= deadline
+      reason = last_error ? " (last response: #{last_error})" : ''
+      abort "Timed out waiting for TestFlight Internal to accept #{version} (#{number})#{reason}"
+    end
     sleep 30
   end
 end

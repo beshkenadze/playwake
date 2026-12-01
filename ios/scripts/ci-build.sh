@@ -27,7 +27,7 @@ build=(xcodebuild -jobs 4 -workspace "$IOS_DIR/PlaywakeIOS.xcworkspace" -scheme 
 
 if [[ "$tests" == PlaywakeIOSTests ]]; then
     "${build[@]}" -destination 'generic/platform=iOS' build
-    "${build[@]}" -destination 'generic/platform=macOS,variant=Mac Catalyst' ARCHS=arm64 build
+    "${build[@]}" -configuration Release -destination 'generic/platform=macOS,variant=Mac Catalyst' ARCHS=arm64 build
 fi
 "${build[@]}" -destination "platform=iOS Simulator,id=$simulator" \
     -parallel-testing-enabled NO -only-testing:"$tests" test
