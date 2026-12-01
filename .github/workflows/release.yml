@@ -161,6 +161,7 @@ jobs:
           name: playwake-macos-arm64
           path: ${{ runner.temp }}/playwake-release/Playwake-*.dmg
           if-no-files-found: error
+
   # Publish once with every artifact: immutable releases reject asset
   # uploads after publication, so two independent publishers race and lose.
   release:
@@ -169,11 +170,9 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    outputs:
+      mac-sha256: ${{ steps.checksums.outputs.mac-sha256 }}
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: playwake-steamos-x86_64
@@ -189,9 +188,15 @@ jobs:
           name: playwake-macos-arm64
           path: dist
 
-      - name: Write release checksums
+      - id: checksums
+        name: Write release checksums
         working-directory: dist
-        run: sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop Playwake-*.dmg > SHA256SUMS
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          dmg="Playwake-$version.dmg"
+          sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop "$dmg" > SHA256SUMS
+          checksum=$(sha256sum -- "$dmg")
+          printf 'mac-sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -204,10 +209,19 @@ jobs:
             dist/SHA256SUMS
           generate_release_notes: true
 
-      - name: Update the Homebrew cask
+  homebrew:
+    name: Update the Homebrew cask
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Publish the cask
         env:
           TAP_GITHUB_TOKEN: ${{ secrets.TAP_GITHUB_TOKEN }}
+          MAC_SHA256: ${{ needs.release.outputs.mac-sha256 }}
         run: |
           version=${GITHUB_REF_NAME#v}
-          checksum=$(sha256sum "dist/Playwake-$version.dmg")
-          scripts/publish-playwake-cask.sh "$version" "${checksum%% *}"
+          scripts/publish-playwake-cask.sh "$version" "$MAC_SHA256"
