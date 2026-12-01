@@ -103,6 +103,12 @@ jobs:
           APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
           APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
           APP_STORE_PROFILE_BASE64: ${{ needs.apple-build-number.outputs.app-store-profile }}
+          PLAYWAKE_IPA_DIR: ${{ runner.temp }}/playwake-ios
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: playwake-ios-sideload
+          path: ${{ runner.temp }}/playwake-ios
+          if-no-files-found: error
 
   testflight-internal:
     needs: [validate-apple-tag, apple-build-number, ios]
@@ -165,13 +171,14 @@ jobs:
   # Publish once with every artifact: immutable releases reject asset
   # uploads after publication, so two independent publishers race and lose.
   release:
-    needs: [tarball, flatpak, mac]
+    needs: [tarball, flatpak, ios, mac]
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     outputs:
       mac-sha256: ${{ steps.checksums.outputs.mac-sha256 }}
+      ios-app: ${{ steps.checksums.outputs.ios-app }}
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
@@ -188,15 +195,22 @@ jobs:
           name: playwake-macos-arm64
           path: dist
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: playwake-ios-sideload
+          path: dist
+
       - id: checksums
         name: Write release checksums
         working-directory: dist
         run: |
           version=${GITHUB_REF_NAME#v}
           dmg="Playwake-$version.dmg"
-          sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop "$dmg" > SHA256SUMS
+          sha256sum -- *.tar.gz *.flatpak Playwake-Installer.desktop "$dmg" "Playwake-$version.ipa" > SHA256SUMS
           checksum=$(sha256sum -- "$dmg")
           printf 'mac-sha256=%s\n' "${checksum%% *}" >> "$GITHUB_OUTPUT"
+          app=$(jq -erc --arg version "$version" 'select(.version == $version)' ios-app.json)
+          printf 'ios-app=%s\n' "$app" >> "$GITHUB_OUTPUT"
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -205,6 +219,7 @@ jobs:
             dist/*.sha256
             dist/*.flatpak
             dist/Playwake-*.dmg
+            dist/Playwake-*.ipa
             dist/Playwake-Installer.desktop
             dist/SHA256SUMS
           generate_release_notes: true
@@ -225,3 +240,19 @@ jobs:
         run: |
           version=${GITHUB_REF_NAME#v}
           scripts/publish-playwake-cask.sh "$version" "$MAC_SHA256"
+
+  altstore:
+    name: Update the AltStore and SideStore source
+    needs: release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - run: scripts/publish-altstore-source.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IOS_APP_METADATA: ${{ needs.release.outputs.ios-app }}

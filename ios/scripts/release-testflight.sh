@@ -88,6 +88,11 @@ nice -n 10 xcodebuild archive -quiet -jobs 4 \
     CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM="$TEAM_ID" CODE_SIGN_IDENTITY="$CERT_SHA1" \
     PROVISIONING_PROFILE_SPECIFIER="$PROFILE_UUID"
 
+if [[ -n ${PLAYWAKE_IPA_DIR:-} ]]; then
+    python3 "$IOS_DIR/scripts/package-sideload-ipa.py" \
+        "$ARCHIVE/Products/Applications/Playwake.app" "$PLAYWAKE_IPA_DIR/Playwake-$VERSION.ipa"
+fi
+
 cat > "$WORK/ExportOptions.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

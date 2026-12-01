@@ -55,11 +55,17 @@ Playwake runs on Apple silicon with macOS 14 Sonoma or later.
 brew install --cask bshk-app/tap/playwake
 ```
 
-Or download the [Playwake DMG](https://github.com/bshk-app/playwake/releases/download/v0.3.3/Playwake-0.3.3.dmg), open it and drag `Playwake.app` to **Applications**.
+Or download the [Playwake DMG](https://github.com/bshk-app/playwake/releases/download/v0.3.4/Playwake-0.3.4.dmg), open it and drag `Playwake.app` to **Applications**.
 
 ## Install on iPhone or iPad
 
-Playwake is available through invite-only TestFlight. Open your invitation on the device and install Playwake from TestFlight.
+**TestFlight.** Open your invitation on the device and install Playwake from TestFlight.
+
+**AltStore Classic or SideStore.** Add the [Playwake source](https://raw.githubusercontent.com/bshk-app/playwake/altstore/altstore-source.json) to your store. The store signs the app with your Apple Account.
+
+[Open the AltStore and SideStore buttons](https://bshk-app.github.io/playwake/) · [Download the IPA](https://github.com/bshk-app/playwake/releases/download/v0.3.4/Playwake-0.3.4.ipa)
+
+To add it manually, copy the JSON URL above into the store’s **Sources** screen.
 
 ## Play your way
 

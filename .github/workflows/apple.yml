@@ -31,7 +31,10 @@ jobs:
           shellcheck -S warning scripts/set-apple-secrets.sh \
             ios/scripts/{release-testflight,release-mac,ci-sign-and-release,ci-build}.sh
           shellcheck -S warning scripts/publish-playwake-cask.sh ios/scripts/check-mac-dmg.sh
+          shellcheck -S warning scripts/publish-altstore-source.sh
           ruby -c packaging/homebrew/playwake.rb.in
+          python3 -m py_compile ios/scripts/package-sideload-ipa.py
+          jq -e '.apps[0].bundleIdentifier == "app.bshk.playwake"' altstore-source.json
           ruby -c ios/scripts/asc-release.rb
           bash ios/scripts/tests/release-common-test.sh
 
@@ -51,6 +54,13 @@ jobs:
           key: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-${{ github.sha }}
           restore-keys: apple-derived-${{ runner.arch }}-xcode27.2-${{ hashFiles('ios/.package.resolved', 'ios/Project.swift') }}-
       - run: ios/scripts/ci-build.sh
+      - name: Check the iOS package for personal signing
+        if: github.event_name == 'pull_request'
+        run: |
+          python3 ios/scripts/package-sideload-ipa.py \
+            ios/build/ci/DerivedData/Build/Products/Debug-iphoneos/Playwake.app \
+            "$RUNNER_TEMP/playwake-ios/Playwake-dry-run.ipa"
+          unzip -tq "$RUNNER_TEMP/playwake-ios/Playwake-dry-run.ipa"
       - name: Check the Mac disk image layout
         if: github.event_name == 'pull_request'
         run: |
