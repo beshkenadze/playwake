@@ -15,7 +15,7 @@
   · <a href="docs/development.md">Build from source</a>
 </p>
 
-![Playwake on a Steam Deck: the PC tab with a paired PC's game library](assets/screenshots/deck-pc-library.png)
+![Playwake on a Steam Deck, an iPhone and a Mac](assets/screenshots/showcase-alternate.png)
 
 ## Install on SteamOS
 
