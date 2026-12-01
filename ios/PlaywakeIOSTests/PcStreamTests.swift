@@ -8,7 +8,8 @@ struct PcStreamTests {
     private let iphone15Pro = PcStream.Screen(width: 1179, height: 2556, fps: 120, hdr: true)
 
     private let auto = PlaywakeCore.Preferences(height: 1080, bitrateMbps: 20, jitterMs: 10, stats: .off,
-                                                pcStreamHeight: 0, pcFps: 0, pcBitrateMbps: 0, pcHdr: true)
+                                                lanczosUpscale: false, pcStreamHeight: 0, pcFps: 0,
+                                                pcBitrateMbps: 0, pcHdr: true)
 
     @Test func autoIsTheDefaultAndTakesTheScreensSizeRateAndHdrInHevc() throws {
         let panel = PcStream.panel(auto, screen: iphone15Pro, hevc: true)

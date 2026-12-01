@@ -55,14 +55,33 @@ struct KeyboardMouseTests {
     }
 
     @Test func theMacsShortcutsStayOnTheMacWithNoStartTap() {
-        // Cmd+K opens the stream menu, Cmd+Tab switches apps: nothing reaches the PC.
-        for key: UInt16 in [0x0E, 0x2B] {
+        // Cmd+Tab switches apps, Cmd+Q quits or ends the stream.
+        for key: UInt16 in [0x2B, 0x14] {
             var command = CommandKey()
             #expect(keys(&command, 0xE7, true) == [])
             #expect(keys(&command, key, true) == [])
             #expect(keys(&command, key, false) == ["\(String(key, radix: 16))-"])
             #expect(keys(&command, 0xE7, false) == [])
         }
+    }
+
+    @Test func changedShortcutsStayLocalEvenWhenCommandIsReleasedFirst() {
+        let gate = InputGate(), command = CommandKey.Box()
+        command.shortcuts = [.init(key: "e", shift: true)]
+        gate.set(open: true, desktop: false) { _, _ in }
+        var sent: [String] = []
+        func change(_ usage: UInt16, _ pressed: Bool, commandDown: Bool, shift: Bool = false) {
+            command.keyChanged(usage, pressed, command: commandDown, shift: shift, gate: gate) {
+                sent.append("\(String($0, radix: 16))\($1 ? "+" : "-")")
+            }
+        }
+        change(0xE3, true, commandDown: true)
+        change(0xE1, true, commandDown: true, shift: true)
+        change(0x08, true, commandDown: true, shift: true)
+        change(0xE3, false, commandDown: false, shift: true)
+        change(0x08, false, commandDown: false, shift: true)
+        change(0xE1, false, commandDown: false)
+        #expect(sent == ["e1+", "e1-"])
     }
 
     @Test func bothCommandKeysMakeOnePress() {
@@ -115,10 +134,10 @@ struct KeyboardMouseTests {
     }
 
     @Test func theMacsShortcutsStayOnTheMacWithACommandTheStateMissed() {
-        // Command held through Resume (the gate was closed when it went down): Cmd+K
-        // still opens the menu here and sends no K; other keys go plain, with no Win.
+        // Command held while the gate is closed still keeps Cmd+Tab local.
+        // Another key goes plain, with no Win.
         var command = CommandKey()
-        #expect(command.keys(usage: 0x0E, pressed: true, command: true).isEmpty)
+        #expect(command.keys(usage: 0x2B, pressed: true, command: true).isEmpty)
         #expect(command.keys(usage: 0x07, pressed: true, command: true).map(\.usage) == [0x07])
     }
 

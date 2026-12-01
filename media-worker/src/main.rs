@@ -84,6 +84,7 @@ struct Worker {
     renderer: String,
     window: Option<u64>,
     lsfg: bool,
+    lanczos_upscale: bool,
     volume: u32,
     /// Xbox audio plays by the clock, in step with the video.
     audio_sync: bool,
@@ -264,6 +265,7 @@ fn run() -> Result<(), String> {
                 if let Some(x11) = w.x11.as_mut() { x11.keyboard = keyboard; }
                 let keys_active = w.keys_active();
                 if let Some(x11) = w.x11.as_mut() {
+                    x11.stream_menu_open = w.input.route.overlay;
                     match x11.tick(now) {
                         Ok(tick) => {
                             // The video window has the keyboard focus: what is
@@ -292,6 +294,7 @@ fn run() -> Result<(), String> {
                                 protocol::event("video-surface", serde_json::json!({ "width": width, "height": height }));
                                 w.state.lock().unwrap().viewport = (width, height);
                             }
+                            if let Some(video) = w.video.as_mut() { video.resize_lanczos(x11.size); }
                             if let Some(overlay) = w.overlay.as_mut() {
                                 overlay.menu = w.input.route.overlay;
                                 let st = w.state.lock().unwrap();
@@ -393,10 +396,10 @@ fn run() -> Result<(), String> {
 fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
     use protocol::Command;
     match command {
-        Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
+        Command::Start { bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg, lanczos_upscale,
                          interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, stun, av_sync, pc } => {
             let source = match pc { Some(pc) => Source::Pc(pc), None => Source::Xbox { stun, av_sync } };
-            start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg,
+            start(slot, quit, bitrate, width, height, benchmark, capture_diagnostics, renderer, lsfg, lanczos_upscale,
                 interactive, russian, xbox_palette, compact_stats, volume, console_name, jitter_ms, source);
         }
         Command::Preview { width, height, fps, lsfg, performance, flow_scale, russian, xbox_palette } => {
@@ -407,7 +410,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
                 (true, false, true) => format!("LSFG 2× Качество · Flow Scale {flow_scale}"),
                 (true, false, false) => format!("LSFG 2× Quality · Flow Scale {flow_scale}"),
             };
-            start(slot, quit, Some(20000), width, height, false, false, "vulkan".into(), lsfg,
+            start(slot, quit, Some(20000), width, height, false, false, "vulkan".into(), lsfg, false,
                 true, russian, xbox_palette, true, 100, "Playwake".into(), None, Source::Scene { fps, title });
         }
         Command::Answer { sdp } => {
@@ -569,7 +572,7 @@ fn dispatch(slot: &Slot, quit: &glib::MainLoop, command: protocol::Command) {
 fn start(
     slot: &Slot, quit: &glib::MainLoop,
     bitrate: Option<u32>, width: u32, height: u32, benchmark: bool, capture_diagnostics: bool,
-    renderer: String, lsfg: bool, interactive: bool, russian: bool, xbox_palette: bool,
+    renderer: String, lsfg: bool, lanczos_upscale: bool, interactive: bool, russian: bool, xbox_palette: bool,
     compact_stats: bool, volume: u32, console_name: String, jitter_ms: Option<u32>, source: Source,
 ) {
     LIMIT_KBPS.store(bitrate.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
@@ -581,7 +584,8 @@ fn start(
     // Always create our own child (inside the GPUI parent when embedded):
     // ximagesink paints for the default visual, the GPUI parent is ARGB32.
     let window = if std::env::var_os("DISPLAY").is_some() {
-        let fixed = matches!(&source, Source::Pc(pc) if pc.scaled);
+        // A fixed surface delegates enlargement to Gamescope.
+        let fixed = matches!(&source, Source::Pc(pc) if pc.scaled && !lanczos_upscale);
         match x11::X11Window::create(width, height, parent, adopt, fixed, renderer == "vulkan") {
             Ok(mut created) => {
                 if !adopt && std::env::var("GREENLIGHT_GAMESCOPE_FOCUS").as_deref() == Ok("1") {
@@ -623,7 +627,12 @@ fn start(
     let preview = matches!(source, Source::Scene { .. });
     // The app takes the gamepad during the preview.
     if !preview { input.connect_gamepad(); }
-    if let Some(x) = x11_window.as_ref() { x.sync(); }
+    if let Some(x) = x11_window.as_mut() {
+        if interactive && !preview {
+            x.stream_shortcuts = Some(playwake_core::session_store::load_preferences().stream_shortcuts);
+        }
+        x.sync();
+    }
     let overlay = if interactive {
         x11_window.as_ref()
             .and_then(|x| overlay::Overlay::new(x.display, x.xid as u32, matches!(source, Source::Pc(_))).ok())
@@ -676,7 +685,7 @@ fn start(
     *slot.lock().unwrap() = Some(Worker {
         pipeline: pipeline.clone(), rtc: rtc.clone(), pc: None, state: state.clone(), video: None,
         x11: x11_window, overlay, focus, target_app,
-        input, renderer: renderer.clone(), window, lsfg, volume,
+        input, renderer: renderer.clone(), window, lsfg, lanczos_upscale, volume,
         audio_sync: matches!(source, Source::Xbox { av_sync: true, .. }),
         tracked: std::collections::HashSet::new(), quit: quit.clone(), start_time, input_retry: false,
         hud_active: false, preview, bus_watch: None, pointer, mouse: input::Mouse::default(), keys: input::Keys::new(std::env::var_os("ALLY_MOUSE_DEBUG").is_some()),
@@ -697,7 +706,10 @@ fn start(
                 let codec = caps.structure(0).and_then(|s| s.get::<String>("encoding-name").ok())
                     .and_then(|name| gamestream::Codec::from_webrtc(&name));
                 w.state.lock().unwrap().xbox_codec = codec.map_or(0, gamestream::Codec::code);
-                match pipeline::attach_video(&w.pipeline, pad, w.state.clone(), &w.renderer, w.window, w.lsfg, w.quit.clone(), true, gamestream::Codec::H264, false) {
+                match pipeline::attach_video(
+                    &w.pipeline, pad, w.state.clone(), &w.renderer, w.window, w.lsfg, w.lanczos_upscale,
+                    w.quit.clone(), true, gamestream::Codec::H264, false,
+                ) {
                     Ok(branch) => {
                         w.video = Some(branch);
                         if let Some(x11) = w.x11.as_mut() {
@@ -823,6 +835,7 @@ impl Worker {
     fn send_keys(&mut self) {
         let active = self.keys_active();
         let Some(x11) = self.x11.as_mut() else { return };
+        x11.stream_menu_open = self.input.route.overlay;
         let keys = x11.take_keys();
         if let Some(pc) = self.pc.as_ref().filter(|_| !self.input.route.overlay) {
             self.keys.send(pc.as_ref(), &keys, active);

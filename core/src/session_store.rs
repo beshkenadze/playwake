@@ -121,6 +121,7 @@ pub struct Preferences {
     pub audio_video_sync: bool,
     /// When a client shows decoded frames, the same on every client.
     pub frame_pacing: crate::pacing::FramePacing,
+    pub stream_shortcuts: crate::shortcuts::Bindings,
 }
 
 /// What the statistics overlay shows.
@@ -169,7 +170,8 @@ impl Default for Preferences {
             stats: StatsMode::Off, old_compact_stats: None,
             auto_connect: false, xbox_palette: false, language: Language::System, volume: 100, mute: false,
             jitter_ms: DEFAULT_JITTER_MS, pc_hdr: true, pc_stream_height: 0, audio_video_sync: false,
-            frame_pacing: crate::pacing::FramePacing::LowestLatency }
+            frame_pacing: crate::pacing::FramePacing::LowestLatency,
+            stream_shortcuts: crate::shortcuts::Bindings::default() }
     }
 }
 
@@ -267,6 +269,7 @@ fn normalized(mut prefs: Preferences) -> Preferences {
     if !PC_STREAM_HEIGHTS.contains(&prefs.pc_stream_height) { prefs.pc_stream_height = 0; }
     prefs.volume = prefs.volume.min(100);
     prefs.jitter_ms = nearest_jitter(prefs.jitter_ms);
+    prefs.stream_shortcuts = prefs.stream_shortcuts.normalized();
     prefs
 }
 

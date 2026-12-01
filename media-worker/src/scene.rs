@@ -73,7 +73,7 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, width: u32, height: u32, fps
     {
         let mut guard = slot.lock().unwrap();
         let w = guard.as_mut().ok_or("worker stopped")?;
-        let branch = pipeline::attach_video(&w.pipeline, &pad, w.state.clone(), &w.renderer, w.window, w.lsfg,
+        let branch = pipeline::attach_video(&w.pipeline, &pad, w.state.clone(), &w.renderer, w.window, w.lsfg, false,
             quit, false, Codec::H264, false)?;
         w.video = Some(branch);
     }

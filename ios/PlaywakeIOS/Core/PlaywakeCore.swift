@@ -173,14 +173,22 @@ final class PlaywakeCore {
         /// Smoothing: how long Xbox video waits for late packets.
         var jitterMs: Int
         var stats: StatsMode
+        var lanczosUpscale: Bool
         /// The PC stream's height, frame rate and bitrate in Mbit/s, each 0 for Auto.
         var pcStreamHeight: UInt32
         var pcFps: UInt32
         var pcBitrateMbps: UInt32
         var pcHdr: Bool
+        var streamShortcuts: [Shortcut?] = []
+
+        func shortcut(_ action: Int) -> Shortcut? {
+            streamShortcuts.indices.contains(action) ? streamShortcuts[action] : nil
+        }
 
         enum CodingKeys: String, CodingKey {
             case height, stats
+            case lanczosUpscale = "lanczos_upscale"
+            case streamShortcuts = "stream_shortcuts"
             case bitrateMbps = "bitrate_mbps", jitterMs = "jitter_ms", pcStreamHeight = "pc_stream_height"
             case pcFps = "pc_fps", pcBitrateMbps = "pc_bitrate", pcHdr = "pc_hdr"
         }
@@ -204,6 +212,17 @@ final class PlaywakeCore {
         return pw_update_preferences(text) == 0
     }
 
+    enum ShortcutAction: Int {
+        case menu, end, reconnect, statistics, guide
+    }
+
+    struct Shortcut: Decodable, Hashable, Sendable {
+        var key: String
+        var shift: Bool
+
+        var code: UInt32 { key.unicodeScalars.first?.value ?? 0 }
+    }
+
     /// What the settings offer, from the core.
     struct Choices: Decodable {
         struct Labeled: Decodable, Hashable {
@@ -214,9 +233,16 @@ final class PlaywakeCore {
         var xboxHeights: [UInt32]
         var pcHeights: [UInt32]
         var pcFps: [UInt32]
+        struct ShortcutChoice: Decodable {
+            var chord: Shortcut
+            var label: String
+        }
+        var streamShortcutActions: [Labeled]
+        var streamShortcutChoices: [[ShortcutChoice]]
 
         enum CodingKeys: String, CodingKey {
             case jitterMs = "jitter_ms", xboxHeights = "xbox_heights", pcHeights = "pc_heights", pcFps = "pc_fps"
+            case streamShortcutActions = "stream_shortcut_actions", streamShortcutChoices = "stream_shortcut_choices"
         }
     }
 

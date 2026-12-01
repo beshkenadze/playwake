@@ -224,7 +224,6 @@ impl Game {
             client_key: saved.key, client_certificate: saved.certificate,
             app: self.app, resume: self.resume.filter(|_| self.running), fps: panel.fps, end_other: self.end_other,
             hdr: hdr && self.hdr, hevc: self.hevc, resume_only: false,
-            // Only a smaller stream is left to SteamOS to scale up.
             scaled: panel.height < Panel::of(crate::device::current()).height,
         }
     }
@@ -255,7 +254,7 @@ pub struct StreamRequest {
     /// The PC can encode HEVC.
     #[serde(default)]
     pub hevc: bool,
-    /// The stream is smaller than the screen and SteamOS scales it up.
+    /// The stream is smaller than the screen and can be enlarged by the compositor.
     #[serde(default)]
     pub scaled: bool,
 }

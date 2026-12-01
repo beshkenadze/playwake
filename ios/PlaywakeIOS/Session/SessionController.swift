@@ -334,7 +334,8 @@ final class SessionController: ObservableObject {
             var ticks = 0
             await Self.repeating(every: .seconds(1)) {
                 guard let self else { return false }
-                guard let stats = self.pcPlayer?.stats() else { return true }
+                guard let raw = self.pcPlayer?.stats() else { return true }
+                let stats = self.renderer.withOutputScaling(raw)
                 self.overlay = StatsOverlay(stats, core: self.core)
                 ticks += 1
                 // Every 5 s, so the log shows where the sound and the picture stumble.
@@ -423,6 +424,14 @@ final class SessionController: ObservableObject {
         if !saved { LabLog.write("settings: \(key) not saved") }
         prefs = core.preferences
         return saved
+    }
+
+    func setStreamShortcut(_ action: Int, _ shortcut: PlaywakeCore.Shortcut?) {
+        guard pw_set_stream_shortcut(UInt32(action), shortcut?.code ?? 0, shortcut?.shift ?? false) == 0 else {
+            LabLog.write("settings: stream shortcut not saved")
+            return
+        }
+        prefs = core.preferences
     }
 
     /// A binding to the preference at `path`, saved under the core's `key`.
@@ -577,6 +586,19 @@ final class SessionController: ObservableObject {
         case .controls: editingPad = true
         case .reconnect: reconnect()
         case .end: stop()
+        }
+    }
+
+    func performShortcut(_ action: Int) {
+        guard streaming, !editingPad,
+              let shortcut = PlaywakeCore.ShortcutAction(rawValue: action),
+              pw_stream_shortcut_available(UInt32(action), firstFrame) else { return }
+        switch shortcut {
+        case .menu: menuOpen ? closeMenu() : openMenu()
+        case .end: perform(.end)
+        case .reconnect: perform(.reconnect)
+        case .statistics: perform(.statistics)
+        case .guide: perform(.guide)
         }
     }
 
@@ -774,7 +796,7 @@ final class SessionController: ObservableObject {
         rtc.onStats = { [weak self] stats in
             guard let self else { return }
             self.stats = stats
-            self.overlay = StatsOverlay(stats.streamStats, core: self.core)
+            self.overlay = StatsOverlay(self.renderer.withOutputScaling(stats.streamStats), core: self.core)
             // The renderer outlives sessions, so its last frame must be from this one.
             if !self.firstFrame, stats.decodeFps > 0 || self.renderer.lastFrameAt > self.streamStartedAt {
                 self.firstFrame = true

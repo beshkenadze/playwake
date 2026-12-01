@@ -2,7 +2,8 @@
 //! video child, the overlay child and the button grab; x11rb is used only for
 //! XRes adoption and Gamescope focus queries.
 
-use std::collections::HashSet;
+use playwake_core::shortcuts;
+use std::collections::{HashMap, HashSet};
 use x11_dl::xlib;
 use x11rb::connection::Connection;
 use x11rb::protocol::res::{ConnectionExt as ResExt, ClientIdSpec, ClientIdMask};
@@ -26,6 +27,11 @@ pub struct X11Window {
     baselayer_previous: Option<u32>,
     /// Steam's on-screen keyboard is up, so the video sits above it.
     pub keyboard: bool,
+    pub stream_shortcuts: Option<shortcuts::Bindings>,
+    pub stream_menu_open: bool,
+    /// All held keycodes, and which of them the local stream controls took.
+    held_keys: HashMap<u32, bool>,
+    detectable_repeat: bool,
     /// Where the video window was last put.
     placed: Option<(i32, i32, u32, u32)>,
     /// Keeps its size for SteamOS to scale up.
@@ -116,7 +122,7 @@ impl X11Window {
                 (xlib.XStoreName)(display, xid, b"Greenlight Native Video\0".as_ptr() as *const i8);
                 (xlib.XSetWMProtocols)(display, xid, &mut delete_atom, 1);
                 (xlib.XSelectInput)(display, xid,
-                    xlib::ExposureMask | xlib::ButtonPressMask | xlib::StructureNotifyMask | xlib::KeyPressMask | xlib::KeyReleaseMask);
+                    xlib::ExposureMask | xlib::ButtonPressMask | xlib::StructureNotifyMask | xlib::KeyPressMask | xlib::KeyReleaseMask | xlib::FocusChangeMask);
                 if parent_xid != root && !fixed {
                     let mut pr: xlib::Window = 0;
                     let mut px: i32 = 0; let mut py: i32 = 0;
@@ -134,9 +140,8 @@ impl X11Window {
             // A held key repeats as presses alone, not as a release and a
             // press, so the PC does not see it let go.
             let mut supported = 0;
-            if (xlib.XkbSetDetectableAutoRepeat)(display, 1, &mut supported) == 0 || supported == 0 {
-                eprintln!("pw-key no detectable auto-repeat");
-            }
+            let detectable_repeat = (xlib.XkbSetDetectableAutoRepeat)(display, 1, &mut supported) != 0 && supported != 0;
+            if !detectable_repeat { eprintln!("pw-key no detectable auto-repeat"); }
             (xlib.XFlush)(display);
             (xlib.XSync)(display, 0);
             let known_children = if let Some(conn) = res_conn.as_ref() {
@@ -149,6 +154,7 @@ impl X11Window {
                 xlib, display, xid, parent: parent_xid, size: (width, height), delete_atom,
                 deleted: false, adopt, adopted: false, adopt_started: None, known_children,
                 res_conn, root, baselayer_previous: None, keyboard: false, placed: None, fixed,
+                stream_shortcuts: None, stream_menu_open: false, held_keys: HashMap::new(), detectable_repeat,
                 embedded: Vec::new(), pending: Tick::default(), alive: std::sync::Arc::new(()),
             })
         }
@@ -220,7 +226,6 @@ impl X11Window {
 
     /// Reads the events that arrived into `pending`.
     fn read_events(&mut self) {
-        let tick = &mut self.pending;
         unsafe {
             while (self.xlib.XPending)(self.display) > 0 {
                 let mut event: xlib::XEvent = std::mem::zeroed();
@@ -232,14 +237,16 @@ impl X11Window {
                     }
                     xlib::ButtonPress => {
                         let button: xlib::XButtonEvent = event.into();
-                        tick.buttons.push((button.window as u32, button.button, button.x, button.y));
+                        self.pending.buttons.push((button.window as u32, button.button, button.x, button.y));
                     }
                     xlib::Expose => {
                         let expose: xlib::XExposeEvent = event.into();
-                        tick.exposes.push(expose.window as u32);
+                        self.pending.exposes.push(expose.window as u32);
                     }
+                    xlib::FocusOut => self.held_keys.clear(),
                     xlib::KeyPress | xlib::KeyRelease => {
                         let mut key: xlib::XKeyEvent = event.into();
+                        if self.take_stream_shortcut(&key) { continue; }
                         let mut text = [0u8; 32];
                         let mut keysym: xlib::KeySym = 0;
                         let length = (self.xlib.XLookupString)(&mut key, text.as_mut_ptr() as *mut i8, text.len() as i32,
@@ -248,11 +255,55 @@ impl X11Window {
                         let shortcut = key.state & (xlib::ControlMask | xlib::Mod1Mask) != 0;
                         let typed = if !down || shortcut { String::new() }
                             else { typed_text(keysym as u64, &text[..length.max(0) as usize]) };
-                        tick.keys.push(Key { keycode: key.keycode, keysym: keysym as u64, text: typed, shortcut, down });
+                        self.pending.keys.push(Key { keycode: key.keycode, keysym: keysym as u64, text: typed, shortcut, down });
                     }
                     _ => {}
                 }
             }
+        }
+    }
+
+    fn take_stream_shortcut(&mut self, key: &xlib::XKeyEvent) -> bool {
+        let Some(bindings) = self.stream_shortcuts else { return false; };
+        if key.type_ == xlib::KeyRelease {
+            // Without detectable repeat, X11 sends a synthetic release
+            // immediately before a repeated press, with the same timestamp.
+            if !self.detectable_repeat && self.held_keys.get(&key.keycode) == Some(&true) && self.repeat_release(key) {
+                return true;
+            }
+            return self.held_keys.remove(&key.keycode).unwrap_or(false);
+        }
+        if let Some(taken) = self.held_keys.get(&key.keycode) { return *taken; }
+
+        let group = ((key.state >> 13) & 3) as i32;
+        // Level zero preserves the base key even while Shift is held.
+        let symbol = unsafe { (self.xlib.XkbKeycodeToKeysym)(self.display, key.keycode as u8, group, 0) };
+        let mods = key.state & (xlib::ShiftMask | xlib::ControlMask | xlib::Mod1Mask | xlib::Mod4Mask | xlib::Mod5Mask);
+        let mut taken = false;
+        if mods == 0 && symbol == 0xff1b && self.stream_menu_open && !self.keyboard {
+            crate::protocol::event("stream-overlay-key", serde_json::json!({ "key": "back" }));
+            taken = true;
+        } else if mods & !xlib::ShiftMask == xlib::ControlMask && !self.keyboard {
+            let letter = u32::try_from(symbol).ok().and_then(char::from_u32);
+            if let Some(action) = letter.and_then(|letter| shortcuts::Chord::new(letter, mods & xlib::ShiftMask != 0))
+                .and_then(|chord| bindings.action(chord))
+            {
+                crate::protocol::event("stream-shortcut", serde_json::json!({ "shortcut": action }));
+                taken = true;
+            }
+        }
+        self.held_keys.insert(key.keycode, taken);
+        taken
+    }
+
+    fn repeat_release(&self, key: &xlib::XKeyEvent) -> bool {
+        unsafe {
+            if (self.xlib.XPending)(self.display) == 0 { return false; }
+            let mut next: xlib::XEvent = std::mem::zeroed();
+            (self.xlib.XPeekEvent)(self.display, &mut next);
+            if next.get_type() != xlib::KeyPress { return false; }
+            let next: xlib::XKeyEvent = next.into();
+            next.keycode == key.keycode && next.time == key.time && next.window == key.window
         }
     }
 

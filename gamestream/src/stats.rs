@@ -62,6 +62,9 @@ pub struct StreamStats {
     pub audio_concealed: u64,
     /// Sound packets left out to bring the delay back down.
     pub audio_skipped: u64,
+    /// The output size of the latest frame enlarged by Lanczos, or 0 when inactive.
+    pub lanczos_width: u32,
+    pub lanczos_height: u32,
 }
 
 /// Packets lost of those sent over an interval, from how many were lost and
@@ -121,7 +124,12 @@ impl StreamStats {
         let mut picture = if self.width > 0 && self.height > 0 { format!("{}×{}", self.width, self.height) }
             else { String::new() };
         if self.fps > 0 && !picture.is_empty() { picture += &format!("@{}", self.fps); }
-        [kind, picture].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+        let scaling = if self.lanczos_width > 0 && self.lanczos_height > 0 {
+            format!("Lanczos → {}×{}", self.lanczos_width, self.lanczos_height)
+        } else {
+            String::new()
+        };
+        [kind, picture, scaling].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
     }
 
     /// The bitrate that comes, and the one asked for when known:
@@ -383,6 +391,8 @@ impl Tally {
             audio_late: audio.late,
             audio_concealed: audio.lost + audio.stretched,
             audio_skipped: audio.skipped,
+            lanczos_width: 0,
+            lanczos_height: 0,
         }
     }
 }
@@ -390,6 +400,18 @@ impl Tally {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reports_applied_lanczos_alongside_the_input_size() {
+        let mut stats = StreamStats { width: 1280, height: 720, ..Default::default() };
+        assert_eq!(stats.video(), "1280×720");
+
+        (stats.lanczos_width, stats.lanczos_height) = (2560, 1440);
+        let video = "1280×720 · Lanczos → 2560×1440";
+        assert!(stats.compact().starts_with(video));
+        assert!(stats.pills()[0].starts_with(video));
+        assert!(stats.log_line(&stats).starts_with(video));
+    }
 
     #[test]
     fn counts_the_packets_that_never_came() {
@@ -492,6 +514,7 @@ mod tests {
             audio_buffer_ms: 20.0, network: 0,
             packets: 598 + 199, packets_lost: 3, packets_recovered: 3 + 2, frames_lost: 1,
             audio_late: 3, audio_concealed: 5, audio_skipped: 5,
+            lanczos_width: 0, lanczos_height: 0,
         });
     }
 

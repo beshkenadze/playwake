@@ -27,6 +27,8 @@ pub enum Command {
         #[serde(default)]
         lsfg: bool,
         #[serde(default)]
+        lanczos_upscale: bool,
+        #[serde(default)]
         interactive: bool,
         #[serde(default)]
         russian: bool,
@@ -165,14 +167,14 @@ mod tests {
             "action": "start", "bitrate": 20000, "width": 1920, "height": 1080,
             "benchmark": false, "capture_diagnostics": false, "renderer": "auto",
             "lsfg": false, "interactive": true, "cloud": false, "stun": null,
-            "lanczos_upscale": false, "russian": false, "xbox_palette": true,
+            "lanczos_upscale": true, "russian": false, "xbox_palette": true,
             "compact_stats": true, "control_layout": "ally", "control_device": "ROG Ally",
             "volume": 100, "console_name": "Xbox"
         });
-        let Command::Start { bitrate, width, height, interactive, compact_stats, volume, .. } =
+        let Command::Start { bitrate, width, height, interactive, compact_stats, volume, lanczos_upscale, .. } =
             parse(&line.to_string()).expect("start parses") else { panic!("wrong variant") };
         assert_eq!((bitrate, width, height, volume), (Some(20000), 1920, 1080, 100));
-        assert!(interactive && compact_stats);
+        assert!(interactive && compact_stats && lanczos_upscale);
     }
 
     #[test]
@@ -202,12 +204,12 @@ mod tests {
 
     #[test]
     fn start_defaults_fill_missing_options() {
-        let Command::Start { width, height, renderer, volume, console_name, benchmark, .. } =
+        let Command::Start { width, height, renderer, volume, console_name, benchmark, lanczos_upscale, .. } =
             parse(r#"{"action":"start","bitrate":10000}"#).expect("minimal start") else { panic!() };
         assert_eq!((width, height, volume), (1920, 1080, 100));
         assert_eq!(renderer, "auto");
         assert_eq!(console_name, "Xbox");
-        assert!(!benchmark);
+        assert!(!benchmark && !lanczos_upscale);
     }
 
     #[test]

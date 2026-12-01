@@ -93,7 +93,7 @@ pub unsafe extern "C" fn pw_route_open(route: *mut Route) -> u32 {
     unsafe { route.as_mut() }.map_or(0, |route| report(route, &route.open_overlay()))
 }
 
-/// Closes the stream menu; `guide` sends one Xbox Guide press afterwards.
+/// Closes the stream menu. `guide` sends one Xbox Guide press even if the menu is already closed.
 ///
 /// # Safety
 /// `route` must be valid, or null.

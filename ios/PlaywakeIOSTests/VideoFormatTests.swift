@@ -21,6 +21,13 @@ struct VideoFormatTests {
                                                         sampleBufferOut: &sample) == noErr && sample != nil
     }
 
+    @Test func lanczosEnlargesOnlyInsideTheAspectFittedArea() {
+        #expect(LanczosVideoScaler.dimensions(width: 1280, height: 720, in: CGSize(width: 1920, height: 1200))
+                == CGSize(width: 1920, height: 1080))
+        #expect(LanczosVideoScaler.dimensions(width: 1280, height: 720, in: CGSize(width: 1281, height: 800)) == nil)
+        #expect(LanczosVideoScaler.dimensions(width: 1280, height: 720, in: CGSize(width: 2000, height: 700)) == nil)
+    }
+
     @Test func aSameSizeBufferOfAnotherFormatGetsItsOwnDescription() throws {
         let pc = try buffer(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
         let xbox = try buffer(kCVPixelFormatType_420YpCbCr8BiPlanarFullRange)

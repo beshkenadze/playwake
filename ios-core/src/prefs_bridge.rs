@@ -2,7 +2,7 @@
 //! what the settings offer, the saved values, and changes to them.
 
 use crate::bridge::{json_pointer, read_string};
-use playwake_core::{session_store, xbox};
+use playwake_core::{session_store, shortcuts, xbox};
 use serde_json::{Value, json};
 use std::ffi::c_char;
 
@@ -38,13 +38,44 @@ pub extern "C" fn pw_settings_choices() -> *mut c_char {
 }
 
 fn choices() -> Value {
+    let stream_shortcuts = [false, true].map(|shift| shortcuts::Chord::choices(shift)
+        .map(|chord| json!({ "chord": chord, "label": chord.label(true) })).collect::<Vec<_>>());
     json!({
         "jitter_ms": session_store::JITTER_CHOICES.iter()
             .map(|ms| json!({ "value": ms, "label": session_store::jitter_label(*ms, false) })).collect::<Vec<_>>(),
         "xbox_heights": xbox::Resolution::CHOICES.iter().map(|(choice, _)| choice.dimensions().1).collect::<Vec<_>>(),
         "pc_heights": session_store::PC_STREAM_HEIGHTS,
         "pc_fps": session_store::PC_FPS_CHOICES,
+        "stream_shortcut_actions": shortcuts::Action::ALL.map(|action| json!({
+            "value": action as u32, "label": action.title(false)
+        })),
+        "stream_shortcut_choices": stream_shortcuts,
     })
+}
+
+/// Reassigns a stream shortcut; a key of 0 disables it.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_set_stream_shortcut(action: u32, key: u32, shift: bool) -> i32 {
+    let Some(action) = shortcuts::Action::from_code(action) else { return -1 };
+    let chord = if key == 0 { None } else {
+        let Some(chord) = char::from_u32(key).and_then(|key| shortcuts::Chord::new(key, shift))
+            else { return -1 };
+        Some(chord)
+    };
+    let mut prefs = session_store::load_preferences();
+    prefs.stream_shortcuts.assign(action, chord);
+    session_store::save_preferences(prefs).map_or(-1, |()| 0)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_stream_shortcut_available(action: u32, first_frame: bool) -> bool {
+    shortcuts::Action::from_code(action).is_some_and(|action| action.available(first_frame))
+}
+
+/// The base key on a physical HID keyboard, or 0 for other keys.
+#[unsafe(no_mangle)]
+pub extern "C" fn pw_stream_shortcut_hid_key(usage: u16) -> u32 {
+    shortcuts::Chord::from_usage(playwake_core::input::Usage::Hid(usage)).map_or(0, u32::from)
 }
 
 /// The width and height of the Xbox stream `height` pixels high (one the
@@ -102,5 +133,9 @@ mod tests {
         assert_eq!(choices["jitter_ms"][2]["label"], "10 ms");
         assert_eq!(choices["xbox_heights"], serde_json::json!([720, 1080, 1440]));
         assert_eq!(choices["pc_fps"], serde_json::json!([0, 60, 120]));
+        assert_eq!(choices["stream_shortcut_actions"][0], serde_json::json!({ "value": 0, "label": "Stream menu" }));
+        assert_eq!(choices["stream_shortcut_choices"][1][0], serde_json::json!({
+            "chord": { "key": "a", "shift": true }, "label": "⇧⌘A"
+        }));
     }
 }

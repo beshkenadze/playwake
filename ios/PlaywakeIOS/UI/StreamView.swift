@@ -12,7 +12,7 @@ struct StreamView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            LowLatencyVideoView(renderer: controller.renderer)
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale)
                 .ignoresSafeArea()
             if touchActive {
                 TouchSurface().ignoresSafeArea()
@@ -67,8 +67,12 @@ struct StreamView: View {
         .onAppear {
             TouchPad.shared.load(game: controller.padGame)
             VirtualPad.shared.setActive(padActive)
+            keyboardMouse.setStreamShortcuts(controller.prefs.streamShortcuts)
             keyboardMouse.setStreamActive(padActive)
             touch.setStreamActive(padActive)
+        }
+        .onChange(of: controller.prefs.streamShortcuts) { _, shortcuts in
+            keyboardMouse.setStreamShortcuts(shortcuts)
         }
         .onChange(of: padActive) { _, active in
             VirtualPad.shared.setActive(active)
@@ -104,20 +108,16 @@ struct StreamView: View {
     /// Keyboard shortcuts (Mac, iPad with a keyboard).
     private var shortcuts: some View {
         Group {
-            Button("Stream menu") { controller.menuOpen ? controller.closeMenu() : controller.openMenu() }
-                .keyboardShortcut("k", modifiers: .command)
+            ForEach(PlaywakeCore.choices.streamShortcutActions, id: \.value) { action in
+                if let shortcut = controller.prefs.shortcut(action.value),
+                   let key = shortcut.key.first {
+                    Button(action.label) { controller.performShortcut(action.value) }
+                        .keyboardShortcut(KeyEquivalent(key), modifiers: shortcut.shift ? [.command, .shift] : .command)
+                }
+            }
             Button("Resume") { controller.closeMenu() }
                 .keyboardShortcut(.escape, modifiers: [])
-                .disabled(!controller.menuOpen)
-            // Not while connecting: a new request would race the pending one.
-            Button("Xbox Guide") { controller.perform(.guide) }
-                .keyboardShortcut("g", modifiers: .command)
-                .disabled(!controller.firstFrame)
-            Button("Reconnect") { controller.perform(.reconnect) }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(!controller.firstFrame)
-            Button("End stream") { controller.perform(.end) }
-                .keyboardShortcut(".", modifiers: .command)
+                .disabled(!controller.menuOpen || controller.editingPad)
         }
         .opacity(0)
         .accessibilityHidden(true)

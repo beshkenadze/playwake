@@ -5,22 +5,27 @@ import WebRTC
 
 struct LowLatencyVideoView: UIViewRepresentable {
     let renderer: LowLatencyVideoRenderer
+    var upscaling = false
 
     func makeUIView(context: Context) -> DisplayView {
-        let view = DisplayView()
+        let view = DisplayView(upscaling: upscaling)
         view.renderer = renderer
         if let sink = view.caMetalSink {
             renderer.attachCAMetal(sink)
         } else if let metal = view.metalView {
             renderer.attachMetal(metal)
         } else {
-            renderer.attach(view.displayLayer)
+            renderer.attach(view.displayLayer, upscaling: upscaling)
         }
         return view
     }
 
     func updateUIView(_ uiView: DisplayView, context: Context) {
         uiView.renderer = renderer
+    }
+
+    static func dismantleUIView(_ uiView: DisplayView, coordinator: ()) {
+        uiView.renderer?.detach(uiView.displayLayer)
     }
 }
 
@@ -36,14 +41,16 @@ final class DisplayView: UIView {
     private var metalHost: MetalHostView?
     weak var renderer: LowLatencyVideoRenderer?
     private var displayLink: CADisplayLink?
+    private let upscaling: Bool
 
-    override init(frame: CGRect) {
-        super.init(frame: frame)
+    init(upscaling: Bool) {
+        self.upscaling = upscaling
+        super.init(frame: .zero)
         backgroundColor = .black
         displayLayer.videoGravity = .resizeAspect
         displayLayer.preventsDisplaySleepDuringVideoPlayback = true
         let args = ProcessInfo.processInfo.arguments
-        if args.contains("-cametal") {
+        if !upscaling, args.contains("-cametal") {
             let host = MetalHostView(frame: bounds)
             host.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             addSubview(host)
@@ -53,7 +60,7 @@ final class DisplayView: UIView {
                 ? true : defaults.bool(forKey: "vsyncOn")
             caMetalSink = CAMetalVideoSink(layer: host.metalLayer,
                                            displaySync: vsyncOn && !args.contains("-vsyncOff"))
-        } else if args.contains("-metal") {
+        } else if !upscaling, args.contains("-metal") {
             let metal = RTCMTLVideoView(frame: bounds)
             metal.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             // The internal MTKView defaults to aspect-fill (cropped zoom);
@@ -71,6 +78,7 @@ final class DisplayView: UIView {
         if window == nil {
             stopDisplayLink()
         } else {
+            updateDisplaySize()
             startDisplayLink()
         }
     }
@@ -82,11 +90,18 @@ final class DisplayView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         displayLayer.frame = bounds
+        updateDisplaySize()
         if let host = metalHost {
             let scale = window?.screen.nativeScale ?? 2
             caMetalSink?.setDrawableSize(CGSize(width: host.bounds.width * scale,
                                                 height: host.bounds.height * scale))
         }
+    }
+
+    private func updateDisplaySize() {
+        guard upscaling else { return }
+        let scale = window?.screen.nativeScale ?? contentScaleFactor
+        renderer?.setDisplaySize(CGSize(width: bounds.width * scale, height: bounds.height * scale))
     }
 
     private func startDisplayLink() {

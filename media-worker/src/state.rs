@@ -72,6 +72,8 @@ pub struct State {
     /// A stream smaller than the screen: the screen's size and the filter
     /// SteamOS scales it up with.
     pub scaled_to: Option<((u32, u32), &'static str)>,
+    /// Output size of the last frame enlarged in the worker.
+    pub lanczos_output: Option<(u32, u32)>,
     /// The LSFG preview's title; the HUD then shows the preview's lines.
     pub preview: Option<String>,
     pub hud_enabled: bool,
@@ -194,6 +196,7 @@ impl Default for State {
             hud_video_latency: VecDeque::new(),
             present_stages: VecDeque::new(),
             scaled_to: None,
+            lanczos_output: None,
             preview: None,
             hud_enabled: false,
             hdr_display: None,
