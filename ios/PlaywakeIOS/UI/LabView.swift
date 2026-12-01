@@ -42,7 +42,7 @@ struct LabView: View {
                             .clipShape(Capsule())
                     }
                     Spacer()
-                    Text("H.264 · 720p60 · loopback")
+                    Text("H.264 · 720p\(LoopbackRTC.sourceFps) · loopback")
                         .font(.system(size: 11, weight: .medium, design: .monospaced))
                         .foregroundStyle(.white.opacity(0.7))
                 }

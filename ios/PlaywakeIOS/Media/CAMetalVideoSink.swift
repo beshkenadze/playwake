@@ -15,6 +15,10 @@ final class CAMetalVideoSink {
     private let pipeline: MTLRenderPipelineState
     private let drawQueue = DispatchQueue(label: "io.playwake.cametal", qos: .userInteractive)
     private let stateLock = NSLock()
+    let interpolation: VideoFrameInterpolation?
+    private let reportPresentation: Bool
+    private var displayed = FrameTimings()
+    private var gpuCompleted = FrameTimings()
     private var displaySync: Bool
     private var drawablePending = false
     private(set) var droppedFrames = 0
@@ -42,12 +46,16 @@ final class CAMetalVideoSink {
         self.device = device
         self.commandQueue = queue
         self.displaySync = displaySync
+        let arguments = ProcessInfo.processInfo.arguments
+        let interpolate = arguments.contains("-frameInterpolation")
+        interpolation = interpolate ? VideoFrameInterpolation() : nil
+        reportPresentation = interpolate || arguments.contains("-lab30")
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         #if os(macOS) || targetEnvironment(macCatalyst)
         layer.displaySyncEnabled = displaySync
         #endif
-        layer.maximumDrawableCount = 2
+        layer.maximumDrawableCount = interpolation == nil ? 2 : 3
         layer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         layer.backgroundColor = CGColor(gray: 0, alpha: 1)
 
@@ -72,25 +80,17 @@ final class CAMetalVideoSink {
         layer.drawableSize = size
     }
 
-    /// Draws and presents the frame synchronously on the caller thread, except
-    /// the drawable acquisition which is capped at 8 ms; a busy drawable drops
-    /// the frame instead of queueing it.
-    func render(_ frame: RTCVideoFrame) {
-        guard let cv = frame.buffer as? RTCCVPixelBuffer else { return }
-        let pixelBuffer = cv.pixelBuffer
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-        guard width > 0, height > 0,
-              CVPixelBufferGetPlaneCount(pixelBuffer) >= 2,
-              let cache = textureCache else { return }
-
+    /// Bounds the drawable wait. If the swap queue is busy, don't wait long
+    /// enough to stall the next display tick.
+    private func acquireDrawable() -> CAMetalDrawable? {
         stateLock.lock()
         if drawablePending {
             droppedFrames += 1
             stateLock.unlock()
-            return
+            return nil
         }
         drawablePending = true
+        let sync = displaySync
         stateLock.unlock()
 
         var drawable: CAMetalDrawable?
@@ -99,22 +99,33 @@ final class CAMetalVideoSink {
             drawable = layer.nextDrawable()
             semaphore.signal()
         }
-        let got = semaphore.wait(timeout: .now() + .milliseconds(displaySync ? 16 : 8)) == .success
+        let got = semaphore.wait(timeout: .now() + .milliseconds(sync ? 16 : 8)) == .success
         stateLock.lock()
         drawablePending = false
         if !got || drawable == nil { droppedFrames += 1 }
         stateLock.unlock()
-        guard got, let drawable else { return }
+        return got ? drawable : nil
+    }
+
+    @discardableResult
+    func render(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, generated: Bool = false) -> Bool {
+        guard let cv = frame.buffer as? RTCCVPixelBuffer else { return false }
+        let pixelBuffer = cv.pixelBuffer
+        let width = CVPixelBufferGetWidth(pixelBuffer)
+        let height = CVPixelBufferGetHeight(pixelBuffer)
+        guard width > 0, height > 0,
+              CVPixelBufferGetPlaneCount(pixelBuffer) >= 2,
+              let cache = textureCache,
+              let drawable = acquireDrawable() else { return false }
 
         let videoRange = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
         guard let yTexture = planeTexture(cache, pixelBuffer, plane: 0, format: .r8Unorm,
                                           width: width, height: height),
               let uvTexture = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm,
-                                           width: width / 2, height: height / 2) else { return }
+                                           width: width / 2, height: height / 2) else { return false }
 
-        let drawableSize = layer.drawableSize
         let videoAspect = Double(width) / Double(height)
-        let drawableAspect = drawableSize.width / max(drawableSize.height, 1)
+        let drawableAspect = Double(drawable.texture.width) / Double(max(drawable.texture.height, 1))
         // Aspect-fit letterbox in clip space.
         var scale = SIMD2<Float>(1, 1)
         if videoAspect > drawableAspect {
@@ -137,7 +148,7 @@ final class CAMetalVideoSink {
         pass.colorAttachments[0].storeAction = .store
 
         guard let commandBuffer = commandQueue.makeCommandBuffer(),
-              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return }
+              let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return false }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
         encoder.setFragmentTexture(yTexture, index: 0)
@@ -151,12 +162,62 @@ final class CAMetalVideoSink {
         // The simulator SDK has no presented handler.
         let submitted = CACurrentMediaTime()
         let onPresented = self.onPresented
-        drawable.addPresentedHandler { drawable in
-            if drawable.presentedTime > 0 { onPresented?(drawable.presentedTime - submitted) }
+        drawable.addPresentedHandler { [weak self] drawable in
+            let time = drawable.presentedTime
+            guard time > 0 else { return }
+            if !generated { onPresented?(time - submitted) }
+            self?.recordFrame(displayed: true, at: time, receivedAt: receivedAt, generated: generated)
         }
         #endif
+        if reportPresentation {
+            commandBuffer.addCompletedHandler { [weak self] buffer in
+                // Keep the pool buffer while the GPU reads its planes.
+                withExtendedLifetime(pixelBuffer) {
+                    if buffer.status == .completed {
+                        self?.recordFrame(displayed: false, at: CACurrentMediaTime(), receivedAt: receivedAt, generated: generated)
+                    }
+                }
+            }
+        }
         commandBuffer.present(drawable)
         commandBuffer.commit()
+        return true
+    }
+
+    private func recordFrame(displayed: Bool, at time: CFTimeInterval, receivedAt: CFTimeInterval, generated: Bool) {
+        guard reportPresentation else { return }
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        if displayed {
+            self.displayed.record("presentation", at: time, receivedAt: receivedAt, generated: generated)
+        } else {
+            gpuCompleted.record("GPU completion", at: time, receivedAt: receivedAt, generated: generated)
+        }
+    }
+
+    private struct FrameTimings {
+        var windowStart = 0.0
+        var realDelays: [Double] = []
+        var generatedCount = 0
+
+        mutating func record(_ stage: String, at time: CFTimeInterval, receivedAt: CFTimeInterval, generated: Bool) {
+            if windowStart == 0 { windowStart = time }
+            if generated {
+                generatedCount += 1
+            } else {
+                realDelays.append((time - receivedAt) * 1000)
+            }
+            let elapsed = time - windowStart
+            guard elapsed >= 5, !realDelays.isEmpty else { return }
+            let sorted = realDelays.sorted()
+            let p50 = sorted[(sorted.count - 1) / 2]
+            let p95 = sorted[Int((Double(sorted.count) * 0.95).rounded(.up)) - 1]
+            LabLog.write(String(format: "frame %@ real %.1f fps generated %.1f fps real decode→stage p50 %.2f p95 %.2f ms",
+                                stage, Double(sorted.count) / elapsed, Double(generatedCount) / elapsed, p50, p95))
+            windowStart = time
+            realDelays.removeAll(keepingCapacity: true)
+            generatedCount = 0
+        }
     }
 
     private func planeTexture(_ cache: CVMetalTextureCache, _ buffer: CVPixelBuffer,

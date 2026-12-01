@@ -76,6 +76,15 @@ Launch arguments:
 
 * `-autosignin` starts the Microsoft device-code flow automatically.
 * `-autolab` runs the in-process libwebrtc loopback lab instead of the client.
+* `-lab30` runs that lab at 720p and 30 FPS. Use `-autolab -lab30 -cametal` for
+  a baseline and add `-frameInterpolation` for experimental 2× VideoToolbox
+  interpolation on supported macOS 26+ and iOS 26+ hardware. A display needs
+  approximately 60 Hz. On Mac Catalyst the display clock follows the physical
+  screen, so a ProMotion panel can offer 120 refresh opportunities per second.
+  Add `-vsyncOff` on Mac to test immediate presentation, which can cause tearing.
+  In debug builds, `frame presentation` in `lab.log`
+  reports displayed real and generated FPS and real frame decode-to-display
+  latency. The same opt-in works for a 720p SDR PC stream configured at 30 FPS.
 * `-autostream` starts the first console as soon as the console list arrives.
 * `-inputMs <n>` sets the input send cadence in milliseconds, clamped to 1–16
   (default 8, i.e. 125 Hz). `lab.log` records the achieved packets/s and the

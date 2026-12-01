@@ -42,6 +42,10 @@ final class DisplayView: UIView {
     weak var renderer: LowLatencyVideoRenderer?
     private var displayLink: CADisplayLink?
     private let upscaling: Bool
+    #if targetEnvironment(macCatalyst)
+    private var macScreenNumber: NSNumber?
+    private var nextMacScreenCheck: CFTimeInterval = 0
+    #endif
 
     init(upscaling: Bool) {
         self.upscaling = upscaling
@@ -106,25 +110,51 @@ final class DisplayView: UIView {
 
     private func startDisplayLink() {
         guard displayLink == nil else { return }
-        let link = CADisplayLink(target: self, selector: #selector(displayTick(_:)))
-        // The screen refreshes at the stream's rate, so each frame gets the
-        // same number of refreshes; at 120 Hz a 60 fps frame a few ms late
-        // would show for three refreshes and the next for one.
-        setRate(of: link)
+        let selector = #selector(displayTick(_:))
+        var sceneLink: CADisplayLink?
+        if caMetalSink?.interpolation != nil {
+            #if targetEnvironment(macCatalyst)
+            sceneLink = MacDisplayClock.make(target: self, selector: selector)
+            if sceneLink != nil {
+                macScreenNumber = MacDisplayClock.screenNumber
+                LabLog.write("frame interpolation using AppKit display clock")
+            }
+            #endif
+            if sceneLink == nil, let scene = window?.windowScene {
+                if #available(iOS 27.0, *) {
+                    sceneLink = scene.displayLink(target: self, selector: selector)
+                } else {
+                    sceneLink = scene.screen.displayLink(withTarget: self, selector: selector)
+                }
+            }
+        }
+        let link = sceneLink ?? CADisplayLink(target: self, selector: selector)
+        link.preferredFrameRateRange = frameRateRange()
         link.add(to: .main, forMode: .common)
         displayLink = link
     }
 
     private var linkFps = 0.0
 
-    private func setRate(of link: CADisplayLink) {
-        let fps = renderer?.streamFps ?? Double(pw_xbox_fps())
+    private func frameRateRange() -> CAFrameRateRange {
+        let fps = renderer?.displayFps ?? Double(pw_xbox_fps())
         linkFps = fps
-        link.preferredFrameRateRange = CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps))
+        if caMetalSink?.interpolation != nil {
+            // Ask for faster callbacks without requiring a ProMotion display.
+            // Catalyst can report 60 as the screen maximum on a 120 Hz panel.
+            let preferred = max(Float(fps), 120)
+            LabLog.write("frame interpolation display link requests up to \(Int(preferred)) Hz")
+            return CAFrameRateRange(minimum: Float(fps), maximum: preferred, preferred: preferred)
+        }
+        return CAFrameRateRange(minimum: Float(fps), maximum: Float(fps), preferred: Float(fps))
     }
 
     private func stopDisplayLink() {
         renderer?.clearPending()
+        #if targetEnvironment(macCatalyst)
+        macScreenNumber = nil
+        nextMacScreenCheck = 0
+        #endif
         displayLink?.invalidate()
         displayLink = nil
         tickCount = 0
@@ -137,7 +167,24 @@ final class DisplayView: UIView {
     private var tickWindowStart: CFTimeInterval = 0
 
     @objc private func displayTick(_ link: CADisplayLink) {
-        if renderer?.streamFps != linkFps { setRate(of: link) }
+        #if targetEnvironment(macCatalyst)
+        // A Catalyst view may attach before its native window appears.
+        // The drawable's window can also move to another physical screen.
+        if caMetalSink?.interpolation != nil, link.timestamp >= nextMacScreenCheck {
+            nextMacScreenCheck = link.timestamp + 0.5
+            if let screen = MacDisplayClock.screenNumber, screen != macScreenNumber,
+               let native = MacDisplayClock.make(target: self, selector: #selector(displayTick(_:))) {
+                link.invalidate()
+                native.preferredFrameRateRange = frameRateRange()
+                native.add(to: .main, forMode: .common)
+                displayLink = native
+                macScreenNumber = screen
+                LabLog.write("frame interpolation using AppKit display clock")
+                return
+            }
+        }
+        #endif
+        if renderer?.displayFps != linkFps { link.preferredFrameRateRange = frameRateRange() }
         renderer?.displayTick(link)
         // Logs the display's frame interval every 5 s. It comes from the
         // link's own timestamps, so a busy main thread does not skew it.
@@ -158,3 +205,28 @@ final class MetalHostView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
 }
+
+#if targetEnvironment(macCatalyst)
+@MainActor
+private enum MacDisplayClock {
+    private static let provider: NSObject? = {
+        guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent("PlaywakeMacDisplayClock.bundle"),
+              let bundle = Bundle(url: url) else { return nil }
+        do { try bundle.loadAndReturnError() } catch {
+            LabLog.write("frame interpolation AppKit clock: \(error)")
+            return nil
+        }
+        guard let type = bundle.principalClass as? NSObject.Type else { return nil }
+        return type.init()
+    }()
+
+    static func make(target: AnyObject, selector: Selector) -> CADisplayLink? {
+        provider?.perform(NSSelectorFromString("displayLinkForTarget:selectorName:"),
+                          with: target, with: NSStringFromSelector(selector))?.takeUnretainedValue() as? CADisplayLink
+    }
+
+    static var screenNumber: NSNumber? {
+        provider?.perform(NSSelectorFromString("screenNumber"))?.takeUnretainedValue() as? NSNumber
+    }
+}
+#endif

@@ -63,6 +63,27 @@ pub fn is_stall(gap_ms: f64, stream_fps: f64) -> bool {
     stream_fps > 0.0 && gap_ms > 1.5 * 1000.0 / stream_fps
 }
 
+pub const INTERPOLATION_SOURCE_FPS: u32 = 30;
+
+/// Target display times, in host-clock seconds, for 2× interpolation. Buffer a
+/// source interval so the next decoded frame can be used to fill the midpoint.
+/// A gap restarts the schedule and has no midpoint.
+pub fn interpolation_times(received: f64, previous_received: f64, previous_display: f64,
+                           fast_refresh: bool) -> (f64, f64) {
+    let fps = f64::from(INTERPOLATION_SOURCE_FPS);
+    let interval = 1.0 / fps;
+    let gap = received - previous_received;
+    if previous_display == 0.0 || gap < interval * 0.5 || is_stall(gap * 1000.0, fps) {
+        return (received + interval, 0.0);
+    }
+    // On a faster display the next chance to present comes sooner. Bound
+    // accumulated jitter more tightly there, leaving the 60 Hz path enough
+    // time for a synthesized frame to make its only refresh slot.
+    let maximum_hold = if fast_refresh { 1.1 } else { 1.35 };
+    let real = (previous_display + interval).clamp(received + interval * 0.9, received + interval * maximum_hold);
+    (real, (previous_display + real) * 0.5)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,5 +169,30 @@ mod tests {
         assert!(is_stall(25.5, 60.0));
         assert!(is_stall(13.0, 120.0));
         assert!(!is_stall(1000.0, 0.0));
+    }
+
+    #[test]
+    fn interpolation_keeps_its_phase_through_jitter_and_skips_a_stall() {
+        let interval = 1.0 / 30.0;
+        let (first, no_midpoint) = interpolation_times(1.0, 0.0, 0.0, false);
+        assert_eq!(no_midpoint, 0.0);
+        let (second, midpoint) = interpolation_times(1.0 + interval + 0.002, 1.0, first, false);
+        assert!((second - first - interval).abs() < 1e-9);
+        assert!((midpoint - first - interval / 2.0).abs() < 1e-9);
+        let (after_stall, no_midpoint) = interpolation_times(2.0, 1.0 + interval + 0.002, second, false);
+        assert_eq!(after_stall, 2.0 + interval);
+        assert_eq!(no_midpoint, 0.0);
+    }
+
+    #[test]
+    fn a_fast_display_bounds_arrival_jitter_more_tightly() {
+        let interval = 1.0 / 30.0;
+        let (first, _) = interpolation_times(1.0, 0.0, 0.0, false);
+        let received_early = 1.0 + interval - 0.007;
+        let (second, midpoint) = interpolation_times(received_early, 1.0, first, true);
+        assert!((second - received_early - interval * 1.1).abs() < 1e-9);
+        assert!((midpoint - (first + second) / 2.0).abs() < 1e-9);
+        let (at_sixty_hz, _) = interpolation_times(received_early, 1.0, first, false);
+        assert!((at_sixty_hz - first - interval).abs() < 1e-9);
     }
 }

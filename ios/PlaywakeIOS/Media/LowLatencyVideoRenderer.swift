@@ -244,7 +244,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// counted in its frame intervals. A new stream starts with no frames
     /// waiting and the current pacing preference.
     func setStreamFps(_ fps: Double) {
-        pending.clear()
+        clearPending()
         let smoothest = PlaywakeCore.shared.smoothestPacing
         lock.lock()
         streamFpsValue = fps
@@ -258,19 +258,49 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         LabLog.write("renderer stream \(Int(fps)) fps, pacing \(smoothest ? "smoothest" : "lowest latency")")
     }
 
-    var streamFps: Double {
+    var displayFps: Double {
         lock.lock()
         defer { lock.unlock() }
-        return streamFpsValue
+        return caMetalSink?.interpolation != nil && streamFpsValue == VideoFrameInterpolation.sourceFps
+            ? streamFpsValue * 2 : streamFpsValue
     }
 
     func clearPending() {
         pending.clear()
+        lock.lock()
+        let interpolation = caMetalSink?.interpolation
+        lock.unlock()
+        interpolation?.reset()
     }
 
     /// Called from the view's CADisplayLink on each refresh: hands the frame
     /// the pacing rule picks to the layer, then counts the refresh.
     func displayTick(_ link: CADisplayLink) {
+        lock.lock()
+        let sink = caMetalSink
+        lock.unlock()
+        let interval = link.targetTimestamp - link.timestamp
+        let now = CACurrentMediaTime()
+        let fastRefresh = interval > 0 && interval <= 1.0 / 90.0
+        // Encode into the upcoming refresh if a frame is almost due. A
+        // half-refresh cap leaves a synthesis opportunity for the pair.
+        let submitBy = fastRefresh ? max(now, min(link.targetTimestamp, now + interval / 2)) : now
+        if let sink, let interpolation = sink.interpolation,
+           let frame = interpolation.take(readyAt: now, submitBy: submitBy, fastRefresh: fastRefresh) {
+            renderQueue.async { [weak self] in
+                defer { interpolation.didSubmit() }
+                guard sink.render(frame.video, receivedAt: frame.receivedAt, generated: frame.generated),
+                      let self else { return }
+                let submittedAt = CACurrentMediaTime()
+                self.lock.lock()
+                if !frame.generated {
+                    self.submitSum += submittedAt - frame.receivedAt
+                    self.submitCount += 1
+                }
+                self.enqueuedAt = submittedAt
+                self.lock.unlock()
+            }
+        }
         if paced {
             lock.lock()
             let layer = targetLayer
@@ -452,10 +482,12 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         let caSink = caMetalSink
         let scaler = lanczos
         let viewport = displaySize
+        let expectedFps = streamFpsValue
         lock.unlock()
 
         if let sink = caSink {
-            sink.render(frame)
+            if sink.interpolation?.enqueue(frame, receivedAt: entryTime, fps: expectedFps) == true { return }
+            sink.render(frame, receivedAt: entryTime)
             let submittedAt = CACurrentMediaTime()
             lock.lock()
             submitSum += submittedAt - entryTime
