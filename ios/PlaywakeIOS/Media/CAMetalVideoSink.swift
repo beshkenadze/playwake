@@ -15,6 +15,7 @@ final class CAMetalVideoSink {
     private let pipeline: MTLRenderPipelineState
     private let drawQueue = DispatchQueue(label: "io.playwake.cametal", qos: .userInteractive)
     private let stateLock = NSLock()
+    private let renderLock = NSLock()
     let interpolation: VideoFrameInterpolation?
     private let lanczos: LanczosVideoScaler?
     private let reportPresentation: Bool
@@ -113,6 +114,10 @@ final class CAMetalVideoSink {
     }
 
     func render(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, generated: Bool = false) -> Submission? {
+        // The decoder can switch to direct submission while a paced draw is
+        // still in flight on the render queue.
+        guard renderLock.try() else { return nil }
+        defer { renderLock.unlock() }
         guard let cv = frame.buffer as? RTCCVPixelBuffer else { return nil }
         let enlarged = lanczos?.scale(cv.pixelBuffer, to: layer.drawableSize)
         let pixelBuffer = enlarged ?? cv.pixelBuffer
@@ -120,16 +125,10 @@ final class CAMetalVideoSink {
         let height = CVPixelBufferGetHeight(pixelBuffer)
         guard width > 0, height > 0,
               CVPixelBufferGetPlaneCount(pixelBuffer) >= 2,
-              let cache = textureCache,
+              let planes = planeTextures(pixelBuffer),
               let drawable = acquireDrawable() else { return nil }
 
         let videoRange = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        guard let yPlane = planeTexture(cache, pixelBuffer, plane: 0, format: .r8Unorm,
-                                        width: width, height: height),
-              let uvPlane = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm,
-                                         width: width / 2, height: height / 2),
-              let yTexture = CVMetalTextureGetTexture(yPlane),
-              let uvTexture = CVMetalTextureGetTexture(uvPlane) else { return nil }
 
         let videoAspect = Double(width) / Double(height)
         let drawableAspect = Double(drawable.texture.width) / Double(max(drawable.texture.height, 1))
@@ -158,8 +157,8 @@ final class CAMetalVideoSink {
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: pass) else { return nil }
         encoder.setRenderPipelineState(pipeline)
         encoder.setVertexBytes(&scale, length: MemoryLayout<SIMD2<Float>>.stride, index: 0)
-        encoder.setFragmentTexture(yTexture, index: 0)
-        encoder.setFragmentTexture(uvTexture, index: 1)
+        encoder.setFragmentTexture(planes.luma, index: 0)
+        encoder.setFragmentTexture(planes.chroma, index: 1)
         encoder.setFragmentBytes(&matrix, length: MemoryLayout<Float>.stride * 9, index: 0)
         encoder.setFragmentBytes(&offset, length: MemoryLayout<Float>.stride * 3, index: 1)
         encoder.setFragmentBytes(&rotation, length: MemoryLayout<Int32>.stride, index: 2)
@@ -179,7 +178,7 @@ final class CAMetalVideoSink {
         commandBuffer.addCompletedHandler { [weak self] buffer in
             // A pool may reuse a generated or enlarged image once its last
             // reference is gone. Keep its texture views alive through the draw.
-            withExtendedLifetime((pixelBuffer, yPlane, uvPlane)) {
+            withExtendedLifetime((pixelBuffer, planes.retainedViews)) {
                 if buffer.status == .completed {
                     self?.recordFrame(displayed: false, at: CACurrentMediaTime(), receivedAt: receivedAt, generated: generated)
                 }
@@ -224,6 +223,42 @@ final class CAMetalVideoSink {
             realDelays.removeAll(keepingCapacity: true)
             generatedCount = 0
         }
+    }
+
+    private struct Planes {
+        let luma: MTLTexture
+        let chroma: MTLTexture
+        var retainedViews: [CVMetalTexture] = []
+    }
+
+    private func planeTextures(_ pixelBuffer: CVPixelBuffer) -> Planes? {
+        let yWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
+        let yHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
+        let uvWidth = CVPixelBufferGetWidthOfPlane(pixelBuffer, 1)
+        let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
+        guard yWidth > 0, yHeight > 0, uvWidth > 0, uvHeight > 0 else { return nil }
+
+        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
+            // These textures share the IOSurface directly. Creating them
+            // does not sweep a CoreVideo cache of decoder and generator frames.
+            let y = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: yWidth,
+                                                              height: yHeight, mipmapped: false)
+            let uv = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: uvWidth,
+                                                               height: uvHeight, mipmapped: false)
+            y.storageMode = .shared
+            uv.storageMode = .shared
+            y.usage = .shaderRead
+            uv.usage = .shaderRead
+            guard let luma = device.makeTexture(descriptor: y, iosurface: surface, plane: 0),
+                  let chroma = device.makeTexture(descriptor: uv, iosurface: surface, plane: 1) else { return nil }
+            return Planes(luma: luma, chroma: chroma)
+        }
+
+        guard let cache = textureCache,
+              let y = planeTexture(cache, pixelBuffer, plane: 0, format: .r8Unorm, width: yWidth, height: yHeight),
+              let uv = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm, width: uvWidth, height: uvHeight),
+              let luma = CVMetalTextureGetTexture(y), let chroma = CVMetalTextureGetTexture(uv) else { return nil }
+        return Planes(luma: luma, chroma: chroma, retainedViews: [y, uv])
     }
 
     private func planeTexture(_ cache: CVMetalTextureCache, _ buffer: CVPixelBuffer,
