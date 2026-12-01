@@ -22,6 +22,15 @@
       ],
       "versions": [
         {
+          "version": "0.4.1",
+          "buildVersion": "351",
+          "date": "2026-12-01T20:43:29Z",
+          "downloadURL": "https://github.com/bshk-app/playwake/releases/download/v0.4.1/Playwake-0.4.1.ipa",
+          "size": 11202536,
+          "sha256": "0b5f8d3b2ac4cfe8d5ba50a5cbbb512366920cfd598e720283c858105099e04d",
+          "minOSVersion": "17.0"
+        },
+        {
           "version": "0.4.0",
           "buildVersion": "345",
           "date": "2026-12-01T18:58:10Z",
