@@ -13,6 +13,8 @@ import WebRTC
 final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     private let lock = NSLock()
     private weak var targetLayer: AVSampleBufferDisplayLayer?
+    private var lanczos: LanczosVideoScaler?
+    private var displaySize: CGSize = .zero
     private weak var metalView: RTCMTLVideoView?
     private var caMetalSink: CAMetalVideoSink?
     private let renderQueue = DispatchQueue(label: "io.playwake.render", qos: .userInteractive)
@@ -106,11 +108,24 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         return (try? data.write(to: url, options: .atomic)) != nil
     }
 
-    func attach(_ layer: AVSampleBufferDisplayLayer) {
+    func attach(_ layer: AVSampleBufferDisplayLayer, upscaling: Bool = false) {
+        let lanczos = upscaling ? LanczosVideoScaler() : nil
         lock.lock()
         targetLayer = layer
+        self.lanczos = lanczos
+        displaySize = .zero
         lock.unlock()
         LabLog.write("renderer attached to AVSampleBufferDisplayLayer sync:\(syncEnqueue) dropold:\(dropOld) responds renderFrame:\(responds(to: Selector(("renderFrame:")))) setSize:\(responds(to: Selector(("setSize:"))))")
+    }
+
+    func detach(_ layer: AVSampleBufferDisplayLayer) {
+        lock.lock()
+        if targetLayer === layer {
+            targetLayer = nil
+            lanczos = nil
+            displaySize = .zero
+        }
+        lock.unlock()
     }
 
     /// Metal sink: frames go straight from the decoder's IOSurface to a Metal
@@ -138,6 +153,12 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         caMetalSink = sink
         lock.unlock()
         LabLog.write("renderer attached to CAMetalLayer sink")
+    }
+
+    func setDisplaySize(_ size: CGSize) {
+        lock.lock()
+        displaySize = size
+        lock.unlock()
     }
 
     func setDisplaySync(_ on: Bool) {
@@ -416,6 +437,8 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         let droppedNow = dropped
         let metal = metalView
         let caSink = caMetalSink
+        let scaler = lanczos
+        let viewport = displaySize
         lock.unlock()
 
         if let sink = caSink {
@@ -453,8 +476,9 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             return
         }
 
+        let buffer = scaler?.scale(cvBuffer.pixelBuffer, to: viewport) ?? cvBuffer.pixelBuffer
         lock.lock()
-        formatDescription = Self.formatDescription(for: cvBuffer.pixelBuffer, reusing: formatDescription)
+        formatDescription = Self.formatDescription(for: buffer, reusing: formatDescription)
         let description = formatDescription
         lock.unlock()
         guard let description else { return }
@@ -466,7 +490,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         var sampleBuffer: CMSampleBuffer?
         let createStatus = CMSampleBufferCreateReadyWithImageBuffer(
             allocator: kCFAllocatorDefault,
-            imageBuffer: cvBuffer.pixelBuffer,
+            imageBuffer: buffer,
             formatDescription: description,
             sampleTiming: &timing,
             sampleBufferOut: &sampleBuffer)

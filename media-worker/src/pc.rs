@@ -49,7 +49,7 @@ pub fn start(slot: &Slot, pipeline: &gst::Pipeline, pc: StreamRequest, width: u3
         let mut guard = slot.lock().unwrap();
         let w = guard.as_mut().ok_or("worker stopped")?;
         let pad = video.static_pad("src").ok_or("video source pad missing")?;
-        let branch = pipeline::attach_video(&w.pipeline, &pad, w.state.clone(), &w.renderer, w.window, w.lsfg,
+        let branch = pipeline::attach_video(&w.pipeline, &pad, w.state.clone(), &w.renderer, w.window, w.lsfg, w.lanczos_upscale,
             w.quit.clone(), false, codec, hdr)?;
         w.video = Some(branch);
         if let Some(overlay) = w.overlay.as_mut() { overlay.offscreen = hdr; }

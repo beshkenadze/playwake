@@ -85,8 +85,12 @@ To add it manually, copy the JSON URL above into the store’s **Sources** scree
 | **View + Menu tapped together** | Open the Playwake stream overlay, with Xbox Guide, statistics, reconnect and end stream |
 | **View + Menu + LB + RB** | End the stream |
 | **View + LB + RB + X** | Switch statistics: off, compact, detailed |
+| **⌘K (Apple) / Ctrl+K (SteamOS)** | Open or close the stream menu |
+| **⌘ + period (Apple) / Ctrl + period (SteamOS)** | End the stream |
 
 Tap both buttons at the same time; there is no need to hold them. The stream shows the overlay shortcut when it starts. On desktop, you can also right-click the video to open the overlay. See the [Linux setup guide](docs/development.md#lsfg-on-linux) for optional Lossless Scaling configuration.
+
+Customize the stream's keyboard controls in Settings. On Mac, **⌘Q** also ends the active stream. [Keyboard shortcuts](docs/development.md#stream-keyboard-shortcuts)
 
 ## Project status
 

@@ -80,7 +80,12 @@ expires or revokes the saved token, confirm sign-in again.
 
 ## LSFG on Linux
 
-Enable **LSFG 2× Performance · Flow Scale 1.0** before choosing an Xbox.
+Playwake uses the Steam copy of Lossless Scaling through lsfg-vk for frame
+generation. The Windows application also provides spatial scalers such as
+LS1. Select **Lanczos** under **Upscaling** for spatial scaling on SteamOS.
+[Lossless Scaling on Steam](https://store.steampowered.com/app/993090/Lossless_Scaling/) · [lsfg-vk](https://lsfg-vk.dev/)
+
+Enable **LSFG 2× Performance · Flow Scale 1.0** before starting a stream.
 The setting is saved locally and applied when each stream starts. LSFG uses
 the optimized VA-API NV12-to-Vulkan video path and your configured bitrate limit.
 To change the setting, stop the current stream first.
@@ -92,6 +97,18 @@ library. On other installations set `ALLY_LSFG_LAYER_DIR` to the directory
 containing the layer manifest and `ALLY_LSFG_DLL` to the DLL's path.
 Vulkan output for the switch requires X11 or XWayland with libXRes and the
 GStreamer VA-API and Vulkan plugins.
+
+## Upscaling on Linux
+
+The **Upscaling** setting applies on the next Xbox or PC connection. With
+**Lanczos**, Playwake enlarges decoded frames that are smaller than the fitted
+picture in its X11 window. It keeps the stream's aspect ratio and uses the
+same CPU scaler for Vulkan output and 10-bit PC HDR. Hardware decoding is
+still used where available. On SteamOS, a low-resolution
+PC stream uses an app-sized video window with Lanczos. **Fit** keeps the
+stream-sized surface so Gamescope can scale it using SteamOS's scaling filter.
+If SteamOS scales the whole app to a different display resolution, that
+final step uses Gamescope's filter.
 
 ## Diagnostics
 
@@ -195,5 +212,25 @@ streams pass through in under 1 ms regardless.
 
 On Xwayland the video window is an override-redirect root child placed at
 the GPUI window geometry: creating a depth-24 child inside the ARGB32 GPUI
-parent fails with BadMatch. In Game Mode the pointer belongs to Gamescope,
-so the stream menu opens with the View+Menu chord, not right-click.
+parent fails with BadMatch. In Game Mode, Gamescope owns the pointer.
+Use View+Menu or a keyboard shortcut to open the stream menu.
+
+## Stream keyboard shortcuts
+
+A keyboard connected to the client can operate Playwake while a controller
+is paired directly to the Xbox. Assign shortcuts in Settings → Keyboard on
+SteamOS or Settings → Keyboard shortcuts on Apple devices. On SteamOS,
+select an action and press its shortcut, Delete to turn it off, or Escape
+to cancel. On Apple devices, choose a shortcut or Off from the action's
+menu.
+
+The defaults are Command on Apple or Ctrl on SteamOS, plus K for the menu,
+period for End stream, R for Reconnect, Shift+S for Statistics, and G for
+Xbox Guide. Escape closes the open stream menu. Choose a letter, digit or
+period with the primary modifier and optional Shift. System combinations
+are reserved. Choosing a shortcut already in use exchanges the two
+assignments. These are local shortcuts and require Playwake keyboard focus.
+macOS also uses Command+Q to end an active stream on the Catalyst client
+and to quit Playwake outside the stream. Apple identifies forwarded PC keys
+by their physical positions. A hardware layout that moves the assigned
+character to a different position can affect whether that key is forwarded.

@@ -588,10 +588,16 @@ struct SettingsView: View {
                 }
                 .accessibilityIdentifier("framePacing")
                 .padRow("framePacing")
+                Picker("Upscaling", selection: controller.preference(\.lanczosUpscale, "lanczos_upscale")) {
+                    Text("Fit").tag(false)
+                    Text("Lanczos").tag(true)
+                }
+                .accessibilityIdentifier("upscaling")
+                .padRow("upscaling")
             } header: {
                 Text("All streams")
             } footer: {
-                Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter, a frame of delay. A new value applies to the next stream.")
+                Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter. Lanczos enlarges video smaller than the display. Changes apply to the next stream.")
             }
             Section {
                 LabeledContent("Controller") {
@@ -600,11 +606,7 @@ struct SettingsView: View {
                         Text(gamepad.connected?.name ?? "Not connected")
                     }
                 }
-                #if targetEnvironment(macCatalyst)
-                LabeledContent("Stream menu", value: "\(PlaywakeCore.chordLabel(0)) or ⌘K")
-                #else
-                LabeledContent("Stream menu", value: "\(PlaywakeCore.chordLabel(0)) or tap")
-                #endif
+                LabeledContent("Stream menu", value: PlaywakeCore.chordLabel(0))
                 LabeledContent("End stream", value: PlaywakeCore.chordLabel(1))
                 LabeledContent("Statistics", value: PlaywakeCore.chordLabel(2))
                 if VirtualPad.supported {
@@ -635,6 +637,7 @@ struct SettingsView: View {
                     Text("For Xbox and PC streams.")
                 }
             }
+            keyboardShortcuts
             Section {
                 LabeledContent("Resolution") {
                     Picker("Resolution", selection: $controller.height) {
@@ -742,6 +745,37 @@ struct SettingsView: View {
         .padDialog("signOut", isPresented: $confirmSignOut, accept: { controller.signOut() }, guarded: true)
     }
 
+    private var keyboardShortcuts: some View {
+        Section {
+            ForEach(Self.choices.streamShortcutActions, id: \.value) { action in
+                let selected = controller.prefs.shortcut(action.value)
+                let choices = Self.choices.streamShortcutChoices
+                let label = choices.joined().first { $0.chord == selected }?.label ?? "Off"
+                Menu {
+                    Button("Off") { controller.setStreamShortcut(action.value, nil) }
+                    ForEach(choices.indices, id: \.self) { group in
+                        Menu(group == 0 ? "Command" : "Shift + Command") {
+                            ForEach(choices[group], id: \.chord) { choice in
+                                Button(choice.label) { controller.setStreamShortcut(action.value, choice.chord) }
+                            }
+                        }
+                    }
+                } label: {
+                    LabeledContent(action.label, value: label)
+                }
+                .accessibilityValue(label)
+            }
+        } header: {
+            Text("Keyboard shortcuts")
+        } footer: {
+            #if targetEnvironment(macCatalyst)
+            Text("Command-Q also ends the active stream. Assigning a shortcut already in use switches the two actions.")
+            #else
+            Text("Assigning a shortcut already in use switches the two actions.")
+            #endif
+        }
+    }
+
     private static let choices = PlaywakeCore.choices
 
     /// The rows in order: a picker moves its value with Left and Right and
@@ -750,7 +784,10 @@ struct SettingsView: View {
         let controller = controller
         var rows: [PadNavigator.Item] = [.init(id: "stats", activate: { controller.statsMode = controller.statsMode.next },
                                                adjust: { controller.statsMode = padCycle(StatsMode.allCases, controller.statsMode, $0) }),
-                                         .init(id: "framePacing") { controller.setSmoothestPacing(!controller.smoothestPacing) }]
+                                         .init(id: "framePacing") { controller.setSmoothestPacing(!controller.smoothestPacing) },
+                                         .init(id: "upscaling",
+                                               activate: { controller.setPreference("lanczos_upscale", !controller.prefs.lanczosUpscale) },
+                                               adjust: { controller.setPreference("lanczos_upscale", $0 > 0) })]
         if VirtualPad.supported {
             let modes: [VirtualPad.Mode] = [.auto, .always, .never]
             let styles: [VirtualPad.Style] = [.custom, .system]

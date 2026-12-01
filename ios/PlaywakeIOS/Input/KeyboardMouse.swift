@@ -102,6 +102,10 @@ final class KeyboardMouse: ObservableObject {
         #endif
     }
 
+    func setStreamShortcuts(_ shortcuts: [PlaywakeCore.Shortcut?]) {
+        gate.locked { commandKey.shortcuts = shortcuts.compactMap { $0 } }
+    }
+
     func toggleMode() {
         mode = mode == .game ? .desktop : .game
     }
@@ -198,7 +202,14 @@ final class KeyboardMouse: ObservableObject {
         keyboard.keyboardInput?.keyChangedHandler = { input, _, code, pressed in
             let command = input.button(forKeyCode: .leftGUI)?.isPressed == true
                 || input.button(forKeyCode: .rightGUI)?.isPressed == true
-            commandKey.keyChanged(UInt16(truncatingIfNeeded: code.rawValue), pressed, command: command, gate: gate) { usage, pressed in
+            let shift = input.button(forKeyCode: .leftShift)?.isPressed == true
+                || input.button(forKeyCode: .rightShift)?.isPressed == true
+            let otherModifier = input.button(forKeyCode: .leftAlt)?.isPressed == true
+                || input.button(forKeyCode: .rightAlt)?.isPressed == true
+                || input.button(forKeyCode: .leftControl)?.isPressed == true
+                || input.button(forKeyCode: .rightControl)?.isPressed == true
+            commandKey.keyChanged(UInt16(truncatingIfNeeded: code.rawValue), pressed, command: command,
+                                  shift: shift, otherModifier: otherModifier, gate: gate) { usage, pressed in
                 pw_input_key(Self.keyboard, Self.keyboardPage, usage, pressed)
             }
         }
@@ -470,27 +481,35 @@ final class PointerAreaView: UIView {
 /// Command is the PC's Windows key, as in Moonlight, apart from the Mac's own
 /// shortcuts. Win goes out only once a key that is not the Mac's comes with
 /// Command, or as a tap when Command comes up alone (the Start menu), so
-/// Cmd+K (the stream menu) and Cmd+Tab never reach the PC as Win+K or Win+Tab.
+/// stream shortcuts and Cmd+Tab never reach the PC as Windows shortcuts.
 /// Releases of other keys always go out, so nothing stays held on the host.
 struct CommandKey {
     static let left: UInt16 = 0xE3
     static let right: UInt16 = 0xE7
     /// Sent as the Windows key.
     static let win: UInt16 = left
-    /// With Command these stay on the Mac: K (stream menu), Tab and ` (switch
-    /// apps and windows), Q, H, M and Space.
-    static let macKeys: Set<UInt16> = [0x0E, 0x2B, 0x35, 0x14, 0x0B, 0x10, 0x2C]
+    /// With Command these stay on the Mac: Tab and ` (switch apps and
+    /// windows), Q, H, M, W, comma and Space.
+    static let macKeys: Set<UInt16> = [0x2B, 0x35, 0x14, 0x0B, 0x10, 0x1A, 0x2C, 0x36]
 
     /// Changed only under the input gate's lock, so a change and the keys
     /// it sends happen together, and a closed gate neither sends nor counts.
     final class Box: @unchecked Sendable {
         var state = CommandKey()
+        var shortcuts: [PlaywakeCore.Shortcut] = []
 
         /// `command`: Command is down on the keyboard, seen by the gate or not.
-        func keyChanged(_ usage: UInt16, _ pressed: Bool, command: Bool, gate: InputGate,
-                        send: (UInt16, Bool) -> Void) {
+        func keyChanged(_ usage: UInt16, _ pressed: Bool, command: Bool, shift: Bool = false,
+                        otherModifier: Bool = false, gate: InputGate, send: (UInt16, Bool) -> Void) {
             gate.send {
-                for key in state.keys(usage: usage, pressed: pressed, command: command) { send(key.usage, key.pressed) }
+                // Game Controller supplies HID positions. Use the same key
+                // table as PC input when keeping a shortcut local.
+                let commandDown = command || !state.held.isEmpty
+                let key = commandDown && !otherModifier ? pw_stream_shortcut_hid_key(usage) : 0
+                let reserved = key != 0 && shortcuts.contains { $0.code == key && $0.shift == shift }
+                for event in state.keys(usage: usage, pressed: pressed, command: command, shortcut: reserved) {
+                    send(event.usage, event.pressed)
+                }
             }
         }
     }
@@ -501,11 +520,13 @@ struct CommandKey {
     private var winDown = false
     /// A key came with this Command press, so its release is no Win tap.
     private var used = false
+    private var suppressed: Set<UInt16> = []
 
     /// The keys to send for one keyboard change. `command`: Command is down on
     /// the keyboard, even a press made before this state began; the Mac's
     /// shortcuts stay on the Mac then too.
-    mutating func keys(usage: UInt16, pressed: Bool, command: Bool = false) -> [(usage: UInt16, pressed: Bool)] {
+    mutating func keys(usage: UInt16, pressed: Bool, command: Bool = false,
+                       shortcut: Bool = false) -> [(usage: UInt16, pressed: Bool)] {
         if usage == Self.left || usage == Self.right {
             if pressed {
                 if held.isEmpty {
@@ -523,12 +544,21 @@ struct CommandKey {
             }
             return used ? [] : [(Self.win, true), (Self.win, false)]
         }
+        if !pressed, suppressed.remove(usage) != nil { return [] }
+        if pressed, shortcut || suppressed.contains(usage) {
+            used = true
+            suppressed.insert(usage)
+            return []
+        }
         if pressed, Self.macKeys.contains(usage), command || !held.isEmpty {
             used = true
             return []
         }
         guard pressed, !held.isEmpty else { return [(usage, pressed)] }
         used = true
+        // Shift can accompany a local shortcut. Wait for a non-Shift key
+        // before sending Win, while still forwarding Shift on its own.
+        if usage == 0xE1 || usage == 0xE5 { return [(usage, true)] }
         if winDown { return [(usage, true)] }
         winDown = true
         return [(Self.win, true), (usage, true)]

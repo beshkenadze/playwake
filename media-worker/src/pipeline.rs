@@ -17,6 +17,51 @@ pub struct VideoBranch {
     pub decoder: String,
     pub renderer: String,
     pub conversion: Option<String>,
+    lanczos: Option<LanczosScale>,
+}
+
+impl VideoBranch {
+    pub fn resize_lanczos(&mut self, window: (u32, u32)) {
+        if let Some(scale) = self.lanczos.as_mut() { scale.resize(window); }
+    }
+}
+
+const LANCZOS_STAGE: &str =
+    "videoscale method=lanczos n-threads=2 add-borders=true ! \
+     capsfilter name=lanczos_size caps=video/x-raw caps-change-mode=delayed ! ";
+
+struct LanczosScale {
+    source: gst::Pad,
+    filter: gst::Element,
+    size: Option<(u32, u32, gst::Fraction)>,
+}
+
+impl LanczosScale {
+    fn resize(&mut self, mut window: (u32, u32)) {
+        let Some(caps) = self.source.current_caps() else { return };
+        let Ok(input) = gstreamer_video::VideoInfo::from_caps(&caps) else { return };
+        // Keep P010 sizes even for the Vulkan presenter's chroma-plane copy.
+        if input.format() == gstreamer_video::VideoFormat::P01010le {
+            window = (window.0 & !1, window.1 & !1);
+        }
+        let size = lanczos_size(input.width(), input.height(), input.par(), window)
+            .map_or((input.width(), input.height(), input.par()), |(width, height)| {
+                (width, height, gst::Fraction::new(1, 1))
+            });
+        if self.size == Some(size) { return; }
+        let (width, height, par) = size;
+        let caps = gst::Caps::builder("video/x-raw").field("width", width as i32).field("height", height as i32)
+            .field("pixel-aspect-ratio", par).build();
+        self.filter.set_property("caps", caps);
+        self.size = Some(size);
+    }
+}
+
+/// Set a square-pixel canvas only if the picture inside its borders grows.
+fn lanczos_size(width: u32, height: u32, par: gst::Fraction, window: (u32, u32)) -> Option<(u32, u32)> {
+    let grows = u64::from(window.0) * par.denom() as u64 > u64::from(width) * par.numer() as u64
+        && window.1 > height;
+    grows.then_some(window)
 }
 
 /// The parser of a codec, its hardware decoders best first and its software
@@ -81,6 +126,8 @@ fn audio_output(rtp: bool, sync: bool, sink: &str) -> (&'static str, &'static st
     }
 }
 
+const SOFTWARE_WINDOW_OUTPUT: &str = "videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink";
+
 /// The chain from `decoder` into an X11 window, and where the frame is
 /// scaled. ximagesink does not scale, so the chain fits the frame to the
 /// window: a 1080p Xbox stream on a 1280×800 screen, or a PC stream's window
@@ -96,7 +143,7 @@ fn window_output(decoder: &str) -> (&'static str, &'static str) {
     } else if decoder == "vulkanh264dec" {
         ("vulkandownload ! videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink", "cpu_scale")
     } else {
-        ("videoscale ! videoconvert ! video/x-raw,format=BGRx ! ximagesink", "cpu_scale")
+        (SOFTWARE_WINDOW_OUTPUT, "cpu_scale")
     }
 }
 
@@ -134,6 +181,7 @@ pub fn attach_video(
     renderer: &str,
     window_id: Option<u64>,
     lsfg: bool,
+    lanczos_upscale: bool,
     quit: glib::MainLoop,
     rtp: bool,
     codec: Codec,
@@ -145,14 +193,24 @@ pub fn attach_video(
     // A VA decoder leaves the frame on the GPU; these sinks take it from memory.
     let va = decoder.starts_with("va");
     let vulkan = renderer == "vulkan";
+    let lanczos = lanczos_upscale && window_id.is_some();
+    // Work in the decoded format. Asking the decoder for system memory
+    // keeps VA post-processing from scaling before Lanczos sees the frame.
+    let scale = if lanczos {
+        let download = if decoder == "vulkanh264dec" { "vulkandownload ! " } else { "" };
+        format!("{download}{LANCZOS_STAGE}")
+    } else {
+        String::new()
+    };
     let mut conversion: Option<String> = None;
     let video_output = if deep {
         conversion = Some("vk_p010".into());
-        "video/x-raw,format=P010_10LE ! appsink max-buffers=1 drop=true".to_string()
+        format!("{scale}video/x-raw,format=P010_10LE ! appsink max-buffers=1 drop=true")
     } else if vulkan {
         let queue = "queue name=video_queue max-size-buffers=2 max-size-bytes=0 max-size-time=0 leaky=downstream ! ";
-        let download = if va { "vapostproc ! video/x-raw,format=NV12 ! " } else { "" };
-        let chain = if decoder == "vulkanh264dec" {
+        let download = if va && !lanczos { "vapostproc ! video/x-raw,format=NV12 ! " } else { "" };
+        let mut raw = "";
+        let chain = if decoder == "vulkanh264dec" && !lanczos {
             conversion = Some("vk_zero_copy".into());
             "vulkancolorconvert ! video/x-raw(memory:VulkanImage),format=BGRA ! vulkansink"
         } else if va
@@ -160,12 +218,16 @@ pub fn attach_video(
             && gst::ElementFactory::find("vulkancolorconvert").is_some()
         {
             conversion = Some("gpu_nv12".into());
+            if lanczos { raw = "videoconvert ! video/x-raw,format=NV12 ! "; }
             "vulkanupload name=upload ! vulkancolorconvert ! video/x-raw(memory:VulkanImage),format=BGRA ! vulkansink"
         } else {
             conversion = Some("cpu_bgra".into());
             "videoconvert ! video/x-raw,format=BGRA ! vulkanupload name=upload ! vulkansink"
         };
-        format!("{queue}{download}{chain}")
+        format!("{queue}{download}{scale}{raw}{chain}")
+    } else if lanczos {
+        conversion = Some("cpu_scale".into());
+        format!("{scale}{SOFTWARE_WINDOW_OUTPUT}")
     } else if window_id.is_some() {
         let (chain, scaled) = window_output(&decoder);
         conversion = Some(scaled.into());
@@ -386,7 +448,10 @@ pub fn attach_video(
         gst::PadProbeReturn::Ok
     });
 
-    let branch = VideoBranch { bin: bin.clone(), sink, queue, decoder, renderer: renderer_name, conversion };
+    let lanczos = bin.by_name("lanczos_size").map(|filter| LanczosScale {
+        source: decoder_el.static_pad("src").unwrap(), filter, size: None,
+    });
+    let branch = VideoBranch { bin: bin.clone(), sink, queue, decoder, renderer: renderer_name, conversion, lanczos };
     pipeline.add(&bin).map_err(|e| format!("video add: {e}"))?;
     pad.link(&bin.static_pad("sink").ok_or("branch sink pad missing")?)
         .map_err(|e| format!("video link: {e}"))?;
@@ -604,6 +669,65 @@ mod tests {
         // Xbox audio on its own plays as it comes, like a PC's.
         assert_eq!(super::audio_output(true, false, "pulsesink"),
             ("rtpopusdepay ! ", "sync=false buffer-time=100000 latency-time=10000"));
+    }
+
+    #[test]
+    fn lanczos_only_enlarges_the_picture_inside_the_borders() {
+        let square = gst::Fraction::new(1, 1);
+        assert_eq!(lanczos_size(1280, 720, square, (1280, 800)), None);
+        assert_eq!(lanczos_size(1280, 720, square, (1024, 800)), None);
+        assert_eq!(lanczos_size(1280, 720, square, (1920, 1200)), Some((1920, 1200)));
+        let wide = gst::Fraction::new(4, 3);
+        assert_eq!(lanczos_size(960, 720, wide, (1280, 800)), None);
+    }
+
+    #[test]
+    fn lanczos_resizes_live_sdr_and_hdr_without_changing_format() {
+        gst::init().unwrap();
+        for (format, colour) in [("NV12", "bt709"), ("P010_10LE", "bt2100-pq")] {
+            let pipeline = gst::parse::launch(&format!(
+                "appsrc name=in is-live=true format=time ! {LANCZOS_STAGE}appsink name=out sync=false"))
+                .unwrap().downcast::<gst::Pipeline>().unwrap();
+            let source = pipeline.by_name("in").unwrap().downcast::<gstreamer_app::AppSrc>().unwrap();
+            let sink = pipeline.by_name("out").unwrap().downcast::<gstreamer_app::AppSink>().unwrap();
+            let caps = format!("video/x-raw,format={format},width=64,height=36,framerate=60/1,colorimetry={colour}")
+                .parse::<gst::Caps>().unwrap();
+            let input = gstreamer_video::VideoInfo::from_caps(&caps).unwrap();
+            source.set_caps(Some(&caps));
+            let mut scale = LanczosScale {
+                source: source.static_pad("src").unwrap(), filter: pipeline.by_name("lanczos_size").unwrap(), size: None,
+            };
+            pipeline.set_state(gst::State::Playing).unwrap();
+
+            let mut pixels = vec![128; input.size()];
+            if format == "NV12" {
+                // A white frame. Check that the added borders are black.
+                pixels[..input.offset()[1]].fill(235);
+            }
+            let sample = || {
+                source.push_buffer(gst::Buffer::from_mut_slice(pixels.clone())).unwrap();
+                sink.try_pull_sample(gst::ClockTime::from_seconds(3))
+            };
+            let original = sample();
+            scale.resize((96, 60));
+            let larger = sample();
+            scale.resize((64, 40));
+            let smaller = sample();
+            pipeline.set_state(gst::State::Null).unwrap();
+
+            for (output, expected) in [(original, (64, 36)), (larger, (96, 60)), (smaller, (64, 36))] {
+                let sample = output.expect("the scaler negotiates");
+                let output = gstreamer_video::VideoInfo::from_caps(sample.caps().unwrap()).unwrap();
+                assert_eq!((output.width(), output.height()), expected, "{format}");
+                assert_eq!(output.format(), input.format());
+                assert_eq!(output.colorimetry(), input.colorimetry());
+                if format == "NV12" && expected == (96, 60) {
+                    let buffer = sample.buffer().unwrap().map_readable().unwrap();
+                    assert!(buffer[0] < 32);
+                    assert!(buffer[30 * output.stride()[0] as usize] > 220);
+                }
+            }
+        }
     }
 
     /// A 1080p frame through the window chain, with a 1280×720 window's caps

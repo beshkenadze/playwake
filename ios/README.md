@@ -154,6 +154,15 @@ which adds **Check for Updates…** to the app menu and daily checks. Debug
 builds and iOS do not load it. `SUPublicEDKey` in `Info.plist` is the public
 half of the Zamok product's `SPARKLE_UPDATE` key; Zamok keeps the private half.
 
+## Upscaling
+
+In **Settings → All streams → Upscaling**, choose **Fit** or **Lanczos**.
+The shared preference applies on the next Xbox or PC stream. Lanczos uses
+Metal Performance Shaders to enlarge video that is smaller than the display
+area, retaining its aspect ratio and 10-bit HDR metadata. Fit is used for
+frames that already fill the area, unsupported pixel formats, or devices
+without a compatible Metal GPU.
+
 ## Latency lab
 
 `-autolab` sends synthetic 720p60 frames through H.264 encode, transport,

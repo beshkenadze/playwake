@@ -77,14 +77,16 @@ impl Route {
         self.passthrough = false;
     }
 
+    /// Closes an open overlay. A shortcut can also request Guide directly.
     pub fn close_overlay(&mut self, guide: bool) -> Vec<RouteEvent> {
-        if !self.overlay { return Vec::new(); }
+        let was_open = self.overlay;
+        if !was_open && (!guide || self.guide) { return Vec::new(); }
         self.overlay = false;
         self.release_gate = true;
         self.guide = guide;
         self.guide_until = None;
         self.reset_chord();
-        vec![RouteEvent::Overlay(false)]
+        if was_open { vec![RouteEvent::Overlay(false)] } else { Vec::new() }
     }
 
     pub fn open_overlay(&mut self) -> Vec<RouteEvent> {
@@ -378,6 +380,19 @@ mod tests {
         let (out, ev) = r.route([0, 0, 0, 0], 0, 0, 0, 120.0);
         assert_eq!(out, Routed::neutral());
         assert_eq!(ev, vec![RouteEvent::Rearmed]);
+    }
+
+    #[test]
+    fn guide_can_be_pressed_with_the_overlay_closed() {
+        let mut r = Route::default();
+        assert!(r.close_overlay(true).is_empty());
+        let (out, ev) = r.route(axes(), 0, 0, 0, 10.0);
+        assert_eq!(out.buttons, GUIDE);
+        assert_eq!(ev, vec![RouteEvent::GuidePulse(true)]);
+        assert!(r.close_overlay(true).is_empty());
+        let (out, ev) = r.route(axes(), 0, 0, 0, 110.0);
+        assert_eq!(out.buttons, 0);
+        assert_eq!(ev, vec![RouteEvent::GuidePulse(false)]);
     }
 
     #[test]

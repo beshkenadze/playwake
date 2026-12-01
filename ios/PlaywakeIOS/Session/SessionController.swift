@@ -425,6 +425,14 @@ final class SessionController: ObservableObject {
         return saved
     }
 
+    func setStreamShortcut(_ action: Int, _ shortcut: PlaywakeCore.Shortcut?) {
+        guard pw_set_stream_shortcut(UInt32(action), shortcut?.code ?? 0, shortcut?.shift ?? false) == 0 else {
+            LabLog.write("settings: stream shortcut not saved")
+            return
+        }
+        prefs = core.preferences
+    }
+
     /// A binding to the preference at `path`, saved under the core's `key`.
     func preference<Value>(_ path: KeyPath<PlaywakeCore.Preferences, Value>, _ key: String) -> Binding<Value> {
         Binding(get: { self.prefs[keyPath: path] }, set: { self.setPreference(key, $0) })
@@ -577,6 +585,19 @@ final class SessionController: ObservableObject {
         case .controls: editingPad = true
         case .reconnect: reconnect()
         case .end: stop()
+        }
+    }
+
+    func performShortcut(_ action: Int) {
+        guard streaming, !editingPad,
+              let shortcut = PlaywakeCore.ShortcutAction(rawValue: action),
+              pw_stream_shortcut_available(UInt32(action), firstFrame) else { return }
+        switch shortcut {
+        case .menu: menuOpen ? closeMenu() : openMenu()
+        case .end: perform(.end)
+        case .reconnect: perform(.reconnect)
+        case .statistics: perform(.statistics)
+        case .guide: perform(.guide)
         }
     }
 

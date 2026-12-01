@@ -74,6 +74,9 @@ int32_t pw_update_preferences(const char *patch);
 int32_t pw_adopt_old_settings(const char *old);
 /// What the settings offer, as JSON; free with pw_free_string.
 char *pw_settings_choices(void);
+int32_t pw_set_stream_shortcut(uint32_t action, uint32_t key, bool shift);
+bool pw_stream_shortcut_available(uint32_t action, bool first_frame);
+uint32_t pw_stream_shortcut_hid_key(uint16_t usage);
 /// The width and height of the Xbox stream `height` pixels high.
 void pw_xbox_dimensions(uint32_t height, uint32_t *width, uint32_t *height_out);
 uint32_t pw_next_xbox_bitrate(uint32_t current, int32_t steps);

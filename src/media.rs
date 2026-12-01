@@ -237,6 +237,7 @@ pub enum StreamEvent {
     VideoReady,
     Overlay(bool),
     OverlayKey(OverlayKey),
+    Shortcut(playwake_core::shortcuts::Action),
     /// The gamepad's quit chord.
     Quit,
     /// The gamepad's statistics chord.
@@ -283,7 +284,7 @@ impl OverlayKey {
 /// Streams a game from a PC until the stream ends or `cancel` is set. The
 /// media worker starts the game on the PC and plays what it sends.
 /// The PC stream for this device and `prefs`, at half the rate under LSFG.
-/// A smaller stream than the screen is scaled up by SteamOS.
+/// Smaller streams can be enlarged by SteamOS (Fit) or Playwake (Lanczos).
 pub fn pc_panel(prefs: &Preferences, lsfg: bool) -> crate::pc::Panel {
     crate::pc::Panel::of(crate::device::current()).scaled_to(prefs.pc_stream_height).for_lsfg(lsfg)
 }
@@ -333,6 +334,11 @@ pub fn play_pc(game: crate::pc::Game, window: Option<VideoWindow>, cancel: Arc<A
                 }
                 Some("stream-overlay-key") => {
                     if let Some(key) = OverlayKey::read(&event) { notify(StreamEvent::OverlayKey(key)); }
+                }
+                Some("stream-shortcut") => {
+                    if let Some(action) = event.get("shortcut").and_then(|action| serde_json::from_value(action.clone()).ok()) {
+                        notify(StreamEvent::Shortcut(action));
+                    }
                 }
                 Some("stream-quit") => notify(StreamEvent::Quit),
                 Some("stream-stats") => notify(StreamEvent::ToggleStats),
@@ -596,6 +602,11 @@ pub fn play(account: Arc<Xbox>, target: Target, resolution: Resolution, window: 
                     }
                     Some("stream-overlay-key") => {
                         if let Some(key) = OverlayKey::read(&event) { notify(StreamEvent::OverlayKey(key)); }
+                    }
+                    Some("stream-shortcut") => {
+                        if let Some(action) = event.get("shortcut").and_then(|action| serde_json::from_value(action.clone()).ok()) {
+                            notify(StreamEvent::Shortcut(action));
+                        }
                     }
                     Some("stream-quit") => notify(StreamEvent::Quit),
                     Some("stream-stats") => notify(StreamEvent::ToggleStats),

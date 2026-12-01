@@ -3,7 +3,7 @@ mod input;
 mod lsfg;
 mod media;
 
-use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, stream_menu, xbox};
+use playwake_core::{cloud, covers, device, gamestream, journal, library, pc, retry, session_store, shortcuts, stream_menu, xbox};
 
 use deck::{Action, Key, Menu, Tab};
 use session_store::{Language, Preferences};
@@ -100,6 +100,7 @@ struct RemotePlay {
     overlay_index: usize,
     restore_windowed: bool,
     prefs: Preferences,
+    shortcut_edit: Option<shortcuts::Action>,
     /// What LSFG lacks on this device; it stays off until that is installed.
     lsfg_missing: Option<lsfg::Missing>,
     menu: Menu,
@@ -265,6 +266,70 @@ impl RemotePlay {
             }
         }
         true
+    }
+
+    /// Handles settings capture and stream shortcuts when the app window has focus.
+    fn shortcut_key(&mut self, event: &KeyDownEvent) -> bool {
+        let stroke = &event.keystroke;
+        let mods = stroke.modifiers;
+        let chord = if mods.control && !mods.alt && !mods.platform && !mods.function {
+            match stroke.key.as_str() {
+                "period" => shortcuts::Chord::new('.', mods.shift),
+                key if key.len() == 1 => shortcuts::Chord::new(key.as_bytes()[0] as char, mods.shift),
+                _ => None,
+            }
+        } else { None };
+        if let Some(action) = self.shortcut_edit {
+            if !event.is_held {
+                if stroke.key == "escape" {
+                    self.shortcut_edit = None;
+                } else if stroke.key == "delete" || stroke.key == "backspace" {
+                    self.save_shortcut(action, None);
+                } else if let Some(chord) = chord {
+                    self.save_shortcut(action, Some(chord));
+                }
+            }
+            return true;
+        }
+        if self.stream.is_none() { return false; }
+        if let Some(action) = chord.and_then(|chord| self.prefs.stream_shortcuts.action(chord)) {
+            if !event.is_held { self.use_shortcut(action); }
+            return true;
+        }
+        if self.overlay_open && stroke.key == "escape" {
+            self.use_overlay_item(stream_menu::Item::Resume);
+            return true;
+        }
+        false
+    }
+
+    fn save_shortcut(&mut self, action: shortcuts::Action, chord: Option<shortcuts::Chord>) {
+        let mut prefs = self.prefs;
+        prefs.stream_shortcuts.assign(action, chord);
+        if session_store::save_preferences(prefs).is_ok() {
+            self.prefs = prefs;
+            self.shortcut_edit = None;
+        } else {
+            self.status = deck::Text(self.prefs.russian()).t("Не удалось сохранить сочетание", "Could not save shortcut").into();
+        }
+    }
+
+    fn use_shortcut(&mut self, action: shortcuts::Action) {
+        use shortcuts::Action;
+        use stream_menu::Item;
+        if !action.available(self.video_ready)
+            || self.stream.as_ref().is_none_or(|cancel| cancel.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        match action {
+            Action::Menu if self.overlay_open => self.use_overlay_item(Item::Resume),
+            Action::Menu => self.control_stream(media::StreamCommand::OpenOverlay),
+            Action::End => self.use_overlay_item(Item::End),
+            Action::Reconnect => self.use_overlay_item(Item::Reconnect),
+            Action::Statistics => self.use_overlay_item(Item::Statistics),
+            Action::Guide => self.use_overlay_item(Item::Guide),
+        }
     }
 
     fn control_stream(&self, command: media::StreamCommand) {
@@ -485,6 +550,7 @@ impl RemotePlay {
     }
 
     fn activate(&mut self, action: Action, direction: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.shortcut_edit.take();
         journal::record("deck_action", json!({"action": format!("{action:?}")}));
         if matches!(action, Action::Settings | Action::Section(_)) { self.check_lsfg(); }
         // The user chose something else; a stream waiting to be tried again is not wanted.
@@ -591,6 +657,10 @@ impl RemotePlay {
                 self.menu.select_section(index);
                 false
             }
+            Action::RecordShortcut(action) => {
+                if editing != Some(action) { self.shortcut_edit = Some(action); }
+                false
+            }
             Action::Refresh => {
                 match self.menu.tab {
                     Tab::Cloud => self.refresh_cloud(),
@@ -675,6 +745,10 @@ impl RemotePlay {
     }
 
     fn menu_key(&mut self, key: Key, window: &mut Window, cx: &mut Context<Self>) {
+        if self.shortcut_edit.is_some() {
+            if key == Key::Back { self.shortcut_edit = None; }
+            return;
+        }
         if self.pc_replace.is_some() {
             match key {
                 Key::Accept => {
@@ -920,6 +994,7 @@ impl RemotePlay {
                 }
             }
             Event::Stream(media::StreamEvent::OverlayKey(_)) => {}
+            Event::Stream(media::StreamEvent::Shortcut(action)) => self.use_shortcut(action),
             Event::Stream(media::StreamEvent::Quit) => self.stop_stream(),
             Event::Stream(media::StreamEvent::ToggleStats) => self.control_stream(media::StreamCommand::ToggleDiagnostics),
             Event::StreamEnded(result) => {
@@ -1027,7 +1102,7 @@ fn main() {
                 }).detach();
                 let mut view = RemotePlay { tx, account: None, consoles: Vec::new(), sign_in: None,
                     stream: None, stream_commands: None, overlay_open: false, overlay_index: 0, restore_windowed: false,
-                    prefs: session_store::load_preferences(), lsfg_missing: None, device: None,
+                    prefs: session_store::load_preferences(), shortcut_edit: None, lsfg_missing: None, device: None,
                     menu: Menu { pc_available: cfg!(target_os = "linux"), ..Menu::default() },
                     menu_player: None, keyboard_focus: cx.focus_handle(), library_scroll: ScrollHandle::new(),
                     library_scrolled: Default::default(), covers_loading: 0, active_target: None, preview: None,

@@ -1,6 +1,6 @@
 use super::{DevicePrompt, PcDialog, RemotePlay, Window, assets, login_qr};
 use crate::session_store::{Language as Locale, Preferences};
-use playwake_core::{input::chord_label, route};
+use playwake_core::{input::chord_label, route, shortcuts};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::borrow::Cow;
@@ -70,6 +70,7 @@ pub enum Action {
     Browser,
     Cancel,
     Section(usize),
+    RecordShortcut(shortcuts::Action),
     AutoConnect,
     Refresh,
     SignOut,
@@ -411,7 +412,7 @@ fn colors(prefs: Preferences) -> (u32, u32) {
     }
 }
 
-pub fn section_labels(t: &Text) -> [&'static str; 7] {
+pub fn section_labels(t: &Text) -> [&'static str; 8] {
     [
         "Xbox",
         t.t("Видео", "Video"),
@@ -420,6 +421,7 @@ pub fn section_labels(t: &Text) -> [&'static str; 7] {
         t.t("Управление", "Controls"),
         t.t("Диагностика", "Diagnostics"),
         t.t("Интерфейс", "Tweaks"),
+        t.t("Клавиатура", "Keyboard"),
     ]
 }
 
@@ -538,8 +540,13 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
             ] } else { vec![
             Row::new(
                 t.t("Разрешение", "Resolution"),
-                t.t("ПК подстраивает свой дисплей под любое. Меньше экрана — растягивает SteamOS фильтром из его настроек (FSR, NIS…), больше — уменьшает Playwake · со следующего подключения",
-                    "The PC sets its display to any of them. Below the screen, SteamOS scales it up with the filter set there (FSR, NIS…); above it, Playwake scales it down · applies on reconnect"),
+                if p.lanczos_upscale {
+                    t.t("Playwake увеличивает видео меньше экрана фильтром Lanczos и уменьшает видео больше экрана · со следующего подключения",
+                        "Playwake enlarges smaller video with Lanczos and scales larger video down · applies on reconnect")
+                } else {
+                    t.t("ПК подстраивает свой дисплей под выбранное разрешение. Меньше экрана — увеличивает SteamOS своим фильтром (FSR, NIS…), больше — уменьшает Playwake · со следующего подключения",
+                        "The PC matches the chosen resolution. SteamOS enlarges smaller video with its filter (FSR, NIS…). Playwake scales larger video down · applies on reconnect")
+                },
                 if p.pc_stream_height == 0 {
                     format!("‹  {} · {}p  ›", t.t("Экран", "Screen"), crate::pc::Panel::of(crate::device::current()).height)
                 } else { format!("‹  {}p  ›", p.pc_stream_height) },
@@ -676,6 +683,15 @@ fn rows(p: Preferences, t: &Text, signed_in: bool, count: usize, section: usize,
                 None,
             ),
         ],
+        7 => shortcuts::Action::ALL.into_iter().map(|action| {
+            Row::new(
+                action.title(t.0),
+                "",
+                p.stream_shortcuts.get(action).map(|chord| chord.label(false))
+                    .unwrap_or_else(|| t.t("Выкл.", "Off").into()),
+                Some(RecordShortcut(action)),
+            )
+        }).collect(),
         _ => vec![
             Row::new(
                 t.t("Язык интерфейса", "Interface language"),
@@ -862,7 +878,9 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
     if native_stream && v.video_ready {
         // The video window covers this one; it still takes what is typed.
         return div().id("stream").size_full().bg(rgb(0)).track_focus(&v.keyboard_focus)
-            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, _| { view.type_into_stream(&ev.keystroke); }))
+            .on_key_down(cx.listener(|view, ev: &KeyDownEvent, _, _| {
+                if !view.shortcut_key(ev) { view.type_into_stream(&ev.keystroke); }
+            }))
             .into_any_element();
     }
     let tabs_available = v.stream.is_none()
@@ -1230,7 +1248,12 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
                     .mb(s(8.))
                     .child(section_labels(&t)[v.menu.section]),
             )
-            .children(current_rows.into_iter().enumerate().map(|(i, row)| {
+            .children(current_rows.into_iter().enumerate().map(|(i, mut row)| {
+                if v.shortcut_edit.is_some_and(|action| row.action == Some(Action::RecordShortcut(action))) {
+                    row.value = t.t("Нажмите сочетание…", "Press a shortcut…").into();
+                    row.hint = t.t("Ctrl + буква, цифра или точка · Del отключает · Esc отменяет",
+                        "Ctrl + letter, number or period · Delete turns off · Esc cancels");
+                }
                 let warns = row.warning && row.value.is_empty();
                 let card = look(Part::Card, warns, accent);
                 let inner = div()
@@ -1574,6 +1597,7 @@ pub fn render(v: &mut RemotePlay, window: &mut Window, cx: &mut Context<RemotePl
         .flex_col()
         .track_focus(&v.keyboard_focus)
         .on_key_down(cx.listener(|view, ev: &KeyDownEvent, window, cx| {
+            if view.shortcut_key(ev) { cx.notify(); return; }
             if view.type_into_stream(&ev.keystroke) { return; }
             if view.type_into_search(&ev.keystroke) { cx.notify(); return; }
             let mapped = Key::parse(ev.keystroke.key.as_str());
