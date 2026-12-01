@@ -3,7 +3,9 @@
 require 'base64'
 require 'json'
 require 'net/http'
+require 'open3'
 require 'openssl'
+require 'time'
 require 'uri'
 
 class AppStoreConnect
@@ -24,9 +26,12 @@ class AppStoreConnect
   end
 
   def initialize
-    @key = OpenSSL::PKey.read(ENV.fetch('ASC_KEY_P8'))
-    @key_id = ENV.fetch('ASC_KEY_ID')
-    @issuer = ENV.fetch('ASC_ISSUER_ID')
+    encoded_key, @key_id, @issuer = ENV.values_at('NOTARY_KEY_P8', 'NOTARY_KEY_ID', 'NOTARY_ISSUER')
+    abort 'Set NOTARY_KEY_P8, NOTARY_KEY_ID and NOTARY_ISSUER for the App Store Connect team key' if
+      [encoded_key, @key_id, @issuer].any? { |value| value.to_s.strip.empty? }
+    @key = OpenSSL::PKey.read(Base64.strict_decode64(encoded_key.delete(" \t\r\n")))
+  rescue ArgumentError, OpenSSL::PKey::PKeyError
+    abort 'NOTARY_KEY_P8 must contain a Base64-encoded App Store Connect .p8 file'
   end
 
   def request(url, body = nil)
@@ -85,6 +90,83 @@ class AppStoreConnect
 end
 
 APP_ID = '6840872328'
+BUNDLE_ID = 'app.bshk.playwake'
+
+def check_access(api)
+  ids = []
+  api.list('/v1/apps', 'filter[bundleId]' => BUNDLE_ID, 'fields[apps]' => 'bundleId') do |app|
+    ids << app.fetch('id') if app.fetch('attributes')['bundleId'] == BUNDLE_ID
+  end
+  abort "The NOTARY_* key cannot see #{BUNDLE_ID} (app #{APP_ID}) in App Store Connect" unless ids == [APP_ID]
+  puts "App Store Connect access confirmed for #{BUNDLE_ID} (#{APP_ID})"
+rescue AppStoreConnect::RequestError => error
+  abort "Could not verify NOTARY_* access to #{BUNDLE_ID}: #{error.message}"
+end
+
+def distribution_certificate
+  p12, password = ENV.values_at('APPLE_DISTRIBUTION_P12_BASE64', 'APPLE_DISTRIBUTION_P12_PASSWORD')
+  abort 'Set APPLE_DISTRIBUTION_P12_BASE64 and APPLE_DISTRIBUTION_P12_PASSWORD' if
+    p12.to_s.empty? || password.to_s.empty?
+  pem, _, status = Open3.capture3(
+    'openssl', 'pkcs12', '-legacy', '-clcerts', '-nokeys',
+    '-passin', 'env:APPLE_DISTRIBUTION_P12_PASSWORD',
+    stdin_data: Base64.strict_decode64(p12.delete(" \t\r\n")), binmode: true
+  )
+  abort 'Could not open the Apple Distribution .p12 with its supplied password' unless status.success?
+  certificate = OpenSSL::X509::Certificate.new(pem)
+  abort 'The Apple Distribution certificate has expired or is not yet valid' unless
+    (certificate.not_before..certificate.not_after).cover?(Time.now)
+  certificate.to_der
+rescue ArgumentError, OpenSSL::X509::CertificateError
+  abort 'APPLE_DISTRIBUTION_P12_BASE64 must contain a Base64-encoded Apple Distribution .p12'
+end
+
+def matching_certificate_id(api, der)
+  api.list('/v1/certificates', 'filter[certificateType]' => 'DISTRIBUTION,IOS_DISTRIBUTION',
+                               'fields[certificates]' => 'certificateContent') do |certificate|
+    content = certificate.fetch('attributes')['certificateContent']
+    return certificate.fetch('id') if content && Base64.decode64(content) == der
+  end
+  abort 'The Apple Distribution certificate from the .p12 is not registered in the ASC team for this key'
+end
+
+def reusable_profile(api, bundle, certificate)
+  api.list("/v1/bundleIds/#{bundle}/profiles", 'fields[profiles]' => 'profileType,profileState,expirationDate,profileContent') do |profile|
+    attrs = profile.fetch('attributes')
+    next unless attrs['profileType'] == 'IOS_APP_STORE' && attrs['profileState'] == 'ACTIVE'
+    next unless attrs['profileContent'] && Time.iso8601(attrs.fetch('expirationDate')) > Time.now
+
+    api.list("/v1/profiles/#{profile.fetch('id')}/relationships/certificates") do |member|
+      return attrs.fetch('profileContent') if member.fetch('id') == certificate
+    end
+  end
+  nil
+end
+
+def app_store_profile(api, der)
+  bundles = []
+  api.list('/v1/bundleIds', 'filter[identifier]' => BUNDLE_ID, 'fields[bundleIds]' => 'identifier') do |bundle|
+    bundles << bundle.fetch('id') if bundle.fetch('attributes')['identifier'] == BUNDLE_ID
+  end
+  abort "Expected one registered bundle ID for #{BUNDLE_ID}" unless bundles.size == 1
+  bundle = bundles.first
+  certificate = matching_certificate_id(api, der)
+  existing = reusable_profile(api, bundle, certificate)
+  return existing if existing
+
+  name = "Playwake App Store CI #{Time.now.utc.strftime('%Y%m%d%H%M%S')}"
+  response = api.request('/v1/profiles', data: {
+    type: 'profiles',
+    attributes: { name: name, profileType: 'IOS_APP_STORE' },
+    relationships: {
+      bundleId: { data: { type: 'bundleIds', id: bundle } },
+      certificates: { data: [{ type: 'certificates', id: certificate }] }
+    }
+  })
+  response.fetch('data').fetch('attributes').fetch('profileContent')
+rescue AppStoreConnect::RequestError => error
+  abort "Could not get the App Store profile for #{BUNDLE_ID}. Check NOTARY_* permissions for Certificates, Identifiers & Profiles: #{error.message}"
+end
 
 def internal_group(api)
   groups = []
@@ -150,6 +232,14 @@ end
 
 def main
   case ARGV.shift
+  when 'check-access'
+    check_access(AppStoreConnect.new)
+  when 'profile'
+    content = app_store_profile(AppStoreConnect.new, distribution_certificate)
+    encoded = content.to_s.delete(" \t\r\n")
+    abort 'ASC did not return a Base64-encoded App Store profile' unless
+      encoded.match?(/\A[A-Za-z0-9+\/]+={0,2}\z/) && (encoded.size % 4).zero?
+    puts encoded
   when 'next-build'
     minimum = Integer(ARGV.fetch(0), 10)
     api = AppStoreConnect.new
@@ -165,7 +255,7 @@ def main
     distribute(api, internal_group(api), version, number)
     puts "TestFlight Internal: #{version} (#{number})"
   else
-    abort 'Usage: asc-release.rb next-build <minimum> | distribute <version> <build>'
+    abort 'Usage: asc-release.rb check-access | profile | next-build <minimum> | distribute <version> <build>'
   end
 rescue AppStoreConnect::RequestError => error
   abort error.message

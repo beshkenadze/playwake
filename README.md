@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/beshkenadze/playwake/releases/latest/download/Playwake-Installer.desktop">Download the SteamOS installer</a>
-  · <a href="https://github.com/beshkenadze/playwake/releases">All downloads</a>
+  <a href="https://github.com/bshk-app/playwake/releases/latest/download/Playwake-Installer.desktop">Download the SteamOS installer</a>
+  · <a href="https://github.com/bshk-app/playwake/releases">All downloads</a>
   · <a href="#controls">Controls</a>
   · <a href="docs/development.md">Build from source</a>
 </p>
@@ -19,7 +19,7 @@
 
 ## Install on SteamOS
 
-In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https://github.com/beshkenadze/playwake/releases).
+In **Desktop Mode**, choose one of these downloads from [GitHub Releases](https://github.com/bshk-app/playwake/releases).
 
 ### Desktop installer (recommended)
 

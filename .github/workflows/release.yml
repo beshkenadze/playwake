@@ -47,21 +47,39 @@ jobs:
     environment: apple-release
     outputs:
       build: ${{ steps.number.outputs.build }}
+      app-store-profile: ${{ steps.profile.outputs.content }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Verify the shared Apple key can access Playwake
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: ruby ios/scripts/asc-release.rb check-access
       - id: number
         name: Allocate a build number above App Store Connect
         env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           COMMITS: ${{ needs.validate-apple-tag.outputs.commits }}
         run: |
           number=$(ruby ios/scripts/asc-release.rb next-build "$((COMMITS + GITHUB_RUN_ATTEMPT - 1))")
           echo "build=$number" >> "$GITHUB_OUTPUT"
           echo "Apple build: $number" >> "$GITHUB_STEP_SUMMARY"
+      - id: profile
+        name: Get the App Store profile for Apple Distribution
+        env:
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
+          APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
+        run: |
+          content=$(ruby ios/scripts/asc-release.rb profile)
+          printf 'content=%s\n' "$content" >> "$GITHUB_OUTPUT"
 
   ios:
     name: Sign and upload iOS to TestFlight
@@ -79,12 +97,12 @@ jobs:
         env:
           PLAYWAKE_RELEASE_TAG: ${{ github.ref_name }}
           PLAYWAKE_RELEASE_BUILD: ${{ needs.apple-build-number.outputs.build }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           APPLE_DISTRIBUTION_P12_BASE64: ${{ secrets.APPLE_DISTRIBUTION_P12_BASE64 }}
           APPLE_DISTRIBUTION_P12_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_P12_PASSWORD }}
-          APPLE_APP_STORE_PROFILE_BASE64: ${{ secrets.APPLE_APP_STORE_PROFILE_BASE64 }}
+          APP_STORE_PROFILE_BASE64: ${{ needs.apple-build-number.outputs.app-store-profile }}
 
   testflight-internal:
     needs: [validate-apple-tag, apple-build-number, ios]
@@ -97,9 +115,9 @@ jobs:
           persist-credentials: false
       - name: Wait for Apple processing and assign the build to Internal
         env:
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
           VERSION: ${{ needs.validate-apple-tag.outputs.version }}
           BUILD: ${{ needs.apple-build-number.outputs.build }}
         run: ruby ios/scripts/asc-release.rb distribute "$VERSION" "$BUILD"
@@ -131,11 +149,11 @@ jobs:
         env:
           PLAYWAKE_RELEASE_TAG: ${{ github.ref_name }}
           PLAYWAKE_RELEASE_BUILD: ${{ needs.apple-build-number.outputs.build }}
-          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          APPLE_DEVELOPER_ID_P12_BASE64: ${{ secrets.APPLE_DEVELOPER_ID_P12_BASE64 }}
-          APPLE_DEVELOPER_ID_P12_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
+          NOTARY_KEY_P8: ${{ secrets.NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
           ZAMOK_API_KEY: ${{ secrets.ZAMOK_API_KEY }}
   # Publish once with every artifact: immutable releases reject asset
   # uploads after publication, so two independent publishers race and lose.

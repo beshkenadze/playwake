@@ -6,29 +6,32 @@
 
 В **Settings → Environments** создайте `apple-release`. В **Deployment branches and tags** выберите **Selected branches and tags**, добавьте правило типа **Tag** с шаблоном `v*`.
 
-| GitHub Actions secret | Откуда взять | Ссылка в 1Password |
+Организация `bshk-app` уже предоставляет общие секреты для `bshk-app/playwake`:
+
+| Секрет | Источник и формат |
+| --- | --- |
+| `NOTARY_KEY_P8`, `NOTARY_KEY_ID`, `NOTARY_ISSUER` | Командный ключ App Store Connect. `.p8` хранится в Base64. ID ключа и issuer хранятся как текст. |
+| `DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD` | Developer ID Application команды `Q8H6GWJ658`, `.p12` в Base64 и пароль экспорта. |
+| `ZAMOK_API_KEY` | Секрет репозитория `bshk-app/playwake` для загрузки черновиков продукта `playwake`. |
+
+В окружение `apple-release` добавьте два секрета:
+
+| Секрет | Откуда взять | Ссылка в 1Password |
 | --- | --- | --- |
-| `ASC_KEY_P8` | Файл `AuthKey_<key id>.p8` действующего командного ключа App Store Connect. Для текущего ручного релиза он хранится в `~/.appstoreconnect/private_keys/`. | `op://Developer/App Store Connect Notary Key/AuthKey.p8` |
-| `ASC_KEY_ID` | Key ID того же ключа в App Store Connect → Users and Access → Integrations. | `op://Developer/App Store Connect Notary Key/key-id` |
-| `ASC_ISSUER_ID` | Issuer ID команды на той же странице. | `op://Developer/App Store Connect Notary Key/issuer-id` |
-| `APPLE_DISTRIBUTION_P12_BASE64` | Экспорт действующего **Apple Distribution** команды `Q8H6GWJ658` вместе с закрытым ключом из Keychain Access. Выберите сертификат, включённый в профиль ниже. | `op://Developer/Playwake Apple Distribution/certificate.p12` |
-| `APPLE_DISTRIBUTION_P12_PASSWORD` | Пароль, заданный при экспорте этого `.p12`. | `op://Developer/Playwake Apple Distribution/password` |
-| `APPLE_APP_STORE_PROFILE_BASE64` | Готовый **App Store Connect** профиль `Playwake App Store` для `app.bshk.playwake` и того же Apple Distribution. Скачайте из Apple Developer → Certificates, Identifiers & Profiles либо возьмите профиль из успешного ручного экспорта (`ios/build/release/ios/AppStore.mobileprovision`). | `op://Developer/Playwake Apple Distribution/AppStore.mobileprovision` |
-| `APPLE_DEVELOPER_ID_P12_BASE64` | Экспорт **Developer ID Application** команды `Q8H6GWJ658` вместе с закрытым ключом из Keychain Access. | `op://Developer/Playwake Developer ID Application/certificate.p12` |
-| `APPLE_DEVELOPER_ID_P12_PASSWORD` | Пароль, заданный при экспорте этого `.p12`. | `op://Developer/Playwake Developer ID Application/password` |
-| `ZAMOK_API_KEY` | Действующий ключ Zamok для загрузки черновиков продукта `playwake`. | `op://Private/Zamok/api-key` |
+| `APPLE_DISTRIBUTION_P12_BASE64` | Экспорт действующего **Apple Distribution** команды `Q8H6GWJ658` вместе с закрытым ключом из Keychain Access. | `op://Developer/Playwake Apple Distribution/certificate.p12` |
+| `APPLE_DISTRIBUTION_P12_PASSWORD` | Пароль, заданный при экспорте `.p12`. | `op://Developer/Playwake Apple Distribution/password` |
 
-Для командного ключа ASC подходит роль App Manager или Admin. Ключ используется для чтения сборок и загрузок, загрузки в TestFlight, добавления сборки в `Internal` и нотаризации. Для CI используется готовый iOS-профиль. Если профиль истечёт или сменится сертификат, обновите профиль и соответствующий `.p12`. Ручной скрипт по-прежнему умеет получить iOS-профиль через `fastlane sigh`. Mac использует подпись Developer ID без provisioning profile. [Права TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-testers-to-builds) · [Ключ для нотаризации](https://developer.apple.com/documentation/technotes/tn3147-migrating-to-the-latest-notarization-tool)
-
-Имена новых вложений и записей в таблице задаёт скрипт. Сохраните файлы как вложения с указанными именами. При иных именах поправьте ссылки `op://` в скрипте. С открытым 1Password Desktop и включённой CLI-интеграцией загрузите секреты вручную:
+С открытым 1Password Desktop и включённой CLI-интеграцией запустите:
 
 ```sh
-scripts/set-apple-secrets.sh beshkenadze/playwake
+scripts/set-apple-secrets.sh
 ```
 
-Скрипт читает все значения перед первой записью, кодирует файлы `.p12` и `.mobileprovision` в Base64 и передаёт секреты `gh secret set` через stdin. На macOS-раннере каждый релизный job создаёт временный keychain со случайным паролем, импортирует свой сертификат и удаляет keychain по завершении. Пароль keychain хранить в GitHub не требуется.
+Скрипт загружает только эти два значения в `bshk-app/playwake`, читает оба перед первой записью и передаёт их `gh secret set` через stdin. На macOS-раннере каждый релизный job создаёт временный keychain со случайным паролем, импортирует сертификат и удаляет keychain по завершении.
 
-Zamok берёт `playwake`, канал `STABLE` и адрес сервера из `ios/zamok.config.json`. Закрытый ключ Sparkle находится на стороне Zamok. Замена ключа требует согласовать публичный `SUPublicEDKey` в `ios/PlaywakeIOS/Info.plist` с ключом, которым Zamok подписывает обновления.
+До запуска macOS-раннеров CI проверяет через App Store Connect, что ключ `NOTARY_*` видит `app.bshk.playwake` (приложение `6840872328`). Затем подбирает действующий профиль для сертификата из `.p12` или создаёт профиль `IOS_APP_STORE` через API. Для этого ключу нужен доступ к Certificates, Identifiers & Profiles, включая создание профилей. Для iOS также нужны права на TestFlight и группу `Internal`. При ошибке прав проверьте роль командного ключа в App Store Connect. Ручной скрипт по-прежнему умеет получить iOS-профиль через `fastlane sigh`. Mac использует подпись Developer ID без provisioning profile. [Права TestFlight](https://developer.apple.com/help/app-store-connect/test-a-beta-version/add-testers-to-builds) · [Профили App Store Connect](https://developer.apple.com/documentation/appstoreconnectapi/profiles)
+
+Zamok берёт `playwake`, канал `STABLE` и адрес сервера из `ios/zamok.config.json` и сам подписывает обновления Sparkle. `SPARKLE_ED_PRIVATE_KEY` этому workflow не нужен. При замене ключа в Zamok согласуйте его публичную часть с `SUPublicEDKey` в `ios/PlaywakeIOS/Info.plist`.
 
 ## Релиз
 
