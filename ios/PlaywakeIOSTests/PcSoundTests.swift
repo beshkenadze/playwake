@@ -79,8 +79,8 @@ struct StreamStatsTests {
         let integers: [UInt64] = [UInt64(probe.width), UInt64(probe.height), UInt64(probe.fps), UInt64(probe.codec),
                                   UInt64(probe.hdr), UInt64(probe.network), probe.packets, probe.packets_lost,
                                   probe.packets_recovered, probe.frames_lost, probe.audio_late, probe.audio_concealed,
-                                  probe.audio_skipped]
-        #expect(integers == [1, 2, 3, 4, 5, 21, 22, 23, 24, 25, 26, 27, 28])
+                                  probe.audio_skipped, UInt64(probe.lanczos_width), UInt64(probe.lanczos_height)]
+        #expect(integers == [1, 2, 3, 4, 5, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30])
         let floats: [Float] = [probe.received_fps, probe.decoded_fps, probe.shown_fps, probe.bitrate_mbps,
                                probe.requested_mbps, probe.loss_percent, probe.jitter_ms, probe.rtt_ms, probe.host_ms,
                                probe.jitter_buffer_ms, probe.decode_ms, probe.hold_ms, probe.submit_ms,

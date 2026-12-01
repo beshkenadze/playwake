@@ -101,7 +101,8 @@ pub fn refresh_hud(state: &Arc<Mutex<State>>, webrtc: Option<&gstreamer::Element
         st.hud_loss_base = now_lost.zip(now_received);
         // The decoder's picture once it has one, not the size the worker started with.
         let xbox = (st.xbox_codec, limit_kbps().map_or(0.0, |limit| limit as f32 / 1000.0));
-        let stats = hud_stats(st.pc_stats, xbox, st.decoded_size(), (fps, shown), mbps, rtt, interval);
+        let mut stats = hud_stats(st.pc_stats, xbox, st.decoded_size(), (fps, shown), mbps, rtt, interval);
+        (stats.lanczos_width, stats.lanczos_height) = st.lanczos_output.unwrap_or_default();
         st.hud_compact_rate = stats.compact();
         st.hud_compact = String::new();
         // The worker's own presenter measures up to the present call.

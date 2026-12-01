@@ -293,6 +293,8 @@ typedef struct {
     uint64_t audio_late;
     uint64_t audio_concealed;
     uint64_t audio_skipped;
+    uint32_t lanczos_width;   /* output size of the last enlarged frame, 0 when inactive */
+    uint32_t lanczos_height;
 } pw_stream_stats;
 /// The size of `pw_stream_stats` in the core, to check this header against.
 size_t pw_stream_stats_size(void);

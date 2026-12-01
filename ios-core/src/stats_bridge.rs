@@ -21,7 +21,7 @@ pub unsafe extern "C" fn pw_stream_stats_probe(out: *mut StreamStats) {
         bitrate_mbps: 9.0, requested_mbps: 10.0, loss_percent: 11.0, jitter_ms: 12.0, rtt_ms: 13.0, host_ms: 14.0,
         jitter_buffer_ms: 15.0, decode_ms: 16.0, hold_ms: 17.0, submit_ms: 18.0, present_ms: 19.0,
         audio_buffer_ms: 20.0, network: 21, packets: 22, packets_lost: 23, packets_recovered: 24, frames_lost: 25,
-        audio_late: 26, audio_concealed: 27, audio_skipped: 28,
+        audio_late: 26, audio_concealed: 27, audio_skipped: 28, lanczos_width: 29, lanczos_height: 30,
     };
 }
 

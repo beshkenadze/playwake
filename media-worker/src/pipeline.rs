@@ -27,7 +27,7 @@ impl VideoBranch {
 }
 
 const LANCZOS_STAGE: &str =
-    "videoscale method=lanczos n-threads=2 add-borders=true ! \
+    "videoscale name=lanczos method=lanczos n-threads=2 add-borders=true ! \
      capsfilter name=lanczos_size caps=video/x-raw caps-change-mode=delayed ! ";
 
 struct LanczosScale {
@@ -55,6 +55,22 @@ impl LanczosScale {
         self.filter.set_property("caps", caps);
         self.size = Some(size);
     }
+}
+
+/// Report the sizes negotiated for buffers actually leaving the filter.
+fn track_lanczos_output(scaler: &gst::Element, state: Arc<Mutex<State>>) {
+    let sink = scaler.static_pad("sink").unwrap();
+    scaler.static_pad("src").unwrap().add_probe(gst::PadProbeType::BUFFER, move |src, _| {
+        let video = |pad: &gst::Pad| {
+            let caps = pad.current_caps()?;
+            gstreamer_video::VideoInfo::from_caps(&caps).ok()
+        };
+        let enlarged = video(&sink).zip(video(src)).and_then(|(input, output)| {
+            lanczos_size(input.width(), input.height(), input.par(), (output.width(), output.height()))
+        });
+        state.lock().unwrap().lanczos_output = enlarged;
+        gst::PadProbeReturn::Ok
+    });
 }
 
 /// Set a square-pixel canvas only if the picture inside its borders grows.
@@ -258,6 +274,7 @@ pub fn attach_video(
         st.decoder_name = decoder.clone();
         st.renderer_name = renderer_name.clone();
         st.conversion = conversion.clone();
+        st.lanczos_output = None;
     }
 
     // Branch entry: first observation of each frame, by RTP timestamp for RTP.
@@ -448,6 +465,7 @@ pub fn attach_video(
         gst::PadProbeReturn::Ok
     });
 
+    if let Some(scaler) = bin.by_name("lanczos") { track_lanczos_output(&scaler, state.clone()); }
     let lanczos = bin.by_name("lanczos_size").map(|filter| LanczosScale {
         source: decoder_el.static_pad("src").unwrap(), filter, size: None,
     });
@@ -697,6 +715,8 @@ mod tests {
             let mut scale = LanczosScale {
                 source: source.static_pad("src").unwrap(), filter: pipeline.by_name("lanczos_size").unwrap(), size: None,
             };
+            let state = Arc::new(Mutex::new(State::default()));
+            track_lanczos_output(&pipeline.by_name("lanczos").unwrap(), state.clone());
             pipeline.set_state(gst::State::Playing).unwrap();
 
             let mut pixels = vec![128; input.size()];
@@ -709,10 +729,13 @@ mod tests {
                 sink.try_pull_sample(gst::ClockTime::from_seconds(3))
             };
             let original = sample();
+            assert_eq!(state.lock().unwrap().lanczos_output, None);
             scale.resize((96, 60));
             let larger = sample();
+            assert_eq!(state.lock().unwrap().lanczos_output, Some((96, 60)));
             scale.resize((64, 40));
             let smaller = sample();
+            assert_eq!(state.lock().unwrap().lanczos_output, None);
             pipeline.set_state(gst::State::Null).unwrap();
 
             for (output, expected) in [(original, (64, 36)), (larger, (96, 60)), (smaller, (64, 36))] {

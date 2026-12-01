@@ -162,6 +162,8 @@ Metal Performance Shaders to enlarge video that is smaller than the display
 area, retaining its aspect ratio and 10-bit HDR metadata. Fit is used for
 frames that already fill the area, unsupported pixel formats, or devices
 without a compatible Metal GPU.
+With statistics enabled, `Lanczos → W×H` shows the size of the enlarged
+frame handed to the display layer.
 
 ## Latency lab
 

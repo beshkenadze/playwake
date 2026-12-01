@@ -15,6 +15,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     private weak var targetLayer: AVSampleBufferDisplayLayer?
     private var lanczos: LanczosVideoScaler?
     private var displaySize: CGSize = .zero
+    private var submittedLanczosSize: (UInt32, UInt32)?
     private weak var metalView: RTCMTLVideoView?
     private var caMetalSink: CAMetalVideoSink?
     private let renderQueue = DispatchQueue(label: "io.playwake.render", qos: .userInteractive)
@@ -26,7 +27,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
     /// ever holds the newest frame (moonlight-qt's drop-old policy).
     private let dropOld = ProcessInfo.processInfo.arguments.contains("-dropold")
     /// Frames waiting for the next refresh, with when each was ready.
-    private let pending = FrameQueue<(sample: CMSampleBuffer, readyAt: CFTimeInterval)>()
+    private let pending = FrameQueue<(sample: CMSampleBuffer, readyAt: CFTimeInterval, lanczosSize: (UInt32, UInt32)?)>()
     private var paced: Bool { !syncEnqueue && !dropOld }
     private var streamFpsValue = Double(pw_xbox_fps())
     private var smoothest = false
@@ -114,6 +115,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         targetLayer = layer
         self.lanczos = lanczos
         displaySize = .zero
+        submittedLanczosSize = nil
         lock.unlock()
         LabLog.write("renderer attached to AVSampleBufferDisplayLayer sync:\(syncEnqueue) dropold:\(dropOld) responds renderFrame:\(responds(to: Selector(("renderFrame:")))) setSize:\(responds(to: Selector(("setSize:"))))")
     }
@@ -124,6 +126,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             targetLayer = nil
             lanczos = nil
             displaySize = .zero
+            submittedLanczosSize = nil
         }
         lock.unlock()
     }
@@ -159,6 +162,14 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         displaySize = size
         lock.unlock()
+    }
+
+    func withOutputScaling(_ stats: pw_stream_stats) -> pw_stream_stats {
+        lock.lock()
+        defer { lock.unlock() }
+        var stats = stats
+        (stats.lanczos_width, stats.lanczos_height) = submittedLanczosSize ?? (0, 0)
+        return stats
     }
 
     func setDisplaySync(_ on: Bool) {
@@ -238,6 +249,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
         lock.lock()
         streamFpsValue = fps
         self.smoothest = smoothest
+        submittedLanczosSize = nil
         shownCount = 0
         shownWindowStart = CACurrentMediaTime()
         lastNewFrameAt = 0
@@ -274,6 +286,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                 layer.enqueue(frame.sample)
                 let submittedAt = CACurrentMediaTime()
                 lock.lock()
+                if targetLayer === layer { submittedLanczosSize = frame.lanczosSize }
                 submitSum += submittedAt - frame.readyAt
                 submitCount += 1
                 enqueuedAt = submittedAt
@@ -476,7 +489,11 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             return
         }
 
-        let buffer = scaler?.scale(cvBuffer.pixelBuffer, to: viewport) ?? cvBuffer.pixelBuffer
+        let enlarged = scaler?.scale(cvBuffer.pixelBuffer, to: viewport)
+        let lanczosSize = enlarged.map {
+            (UInt32(CVPixelBufferGetWidth($0)), UInt32(CVPixelBufferGetHeight($0)))
+        }
+        let buffer = enlarged ?? cvBuffer.pixelBuffer
         lock.lock()
         formatDescription = Self.formatDescription(for: buffer, reusing: formatDescription)
         let description = formatDescription
@@ -501,7 +518,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
                         attachmentMode: kCMAttachmentMode_ShouldPropagate)
 
         if paced {
-            pending.push((sampleBuffer, entryTime), at: entryTime)
+            pending.push((sampleBuffer, entryTime, lanczosSize), at: entryTime)
             if now - lastLog > 5 {
                 lastLog = now
                 lock.lock()
@@ -529,6 +546,7 @@ final class LowLatencyVideoRenderer: NSObject, RTCVideoRenderer {
             layer.enqueue(sampleBuffer)
             let submittedAt = CACurrentMediaTime()
             self.lock.lock()
+            if self.targetLayer === layer { self.submittedLanczosSize = lanczosSize }
             self.submitSum += submittedAt - entryTime
             self.submitCount += 1
             self.enqueuedAt = submittedAt

@@ -334,7 +334,8 @@ final class SessionController: ObservableObject {
             var ticks = 0
             await Self.repeating(every: .seconds(1)) {
                 guard let self else { return false }
-                guard let stats = self.pcPlayer?.stats() else { return true }
+                guard let raw = self.pcPlayer?.stats() else { return true }
+                let stats = self.renderer.withOutputScaling(raw)
                 self.overlay = StatsOverlay(stats, core: self.core)
                 ticks += 1
                 // Every 5 s, so the log shows where the sound and the picture stumble.
@@ -795,7 +796,7 @@ final class SessionController: ObservableObject {
         rtc.onStats = { [weak self] stats in
             guard let self else { return }
             self.stats = stats
-            self.overlay = StatsOverlay(stats.streamStats, core: self.core)
+            self.overlay = StatsOverlay(self.renderer.withOutputScaling(stats.streamStats), core: self.core)
             // The renderer outlives sessions, so its last frame must be from this one.
             if !self.firstFrame, stats.decodeFps > 0 || self.renderer.lastFrameAt > self.streamStartedAt {
                 self.firstFrame = true

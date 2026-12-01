@@ -109,6 +109,8 @@ PC stream uses an app-sized video window with Lanczos. **Fit** keeps the
 stream-sized surface so Gamescope can scale it using SteamOS's scaling filter.
 If SteamOS scales the whole app to a different display resolution, that
 final step uses Gamescope's filter.
+The statistics overlay shows `Lanczos → W×H` when the filter actually
+enlarges the frame.
 
 ## Diagnostics
 
