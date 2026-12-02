@@ -180,7 +180,26 @@ final class PlaywakeCore {
         var pcBitrateMbps: UInt32
         var pcHdr: Bool
         var frameInterpolation = false
+        var lsfgEnabled = false
+        var lsfgPerformance = true
+        var lsfgFlowPercent: UInt32 = 100
         var streamShortcuts: [Shortcut?] = []
+
+        var interpolationMode: FrameInterpolationMode {
+            if lsfgEnabled && LSFGPack.isSupported && LSFGPack.isInstalled {
+                return lsfgPerformance ? .lsfgPerformance : .lsfgQuality
+            }
+            return frameInterpolation && VideoFrameInterpolation.videoToolboxSupported ? .videoToolbox : .off
+        }
+
+        var interpolationBackend: VideoFrameInterpolation.Backend? {
+            switch interpolationMode {
+            case .off: nil
+            case .videoToolbox: .videoToolbox
+            case .lsfgPerformance, .lsfgQuality:
+                .lsfg(performance: lsfgPerformance, flowScale: lsfgFlowPercent == 75 ? 0.75 : 1)
+            }
+        }
 
         func shortcut(_ action: Int) -> Shortcut? {
             streamShortcuts.indices.contains(action) ? streamShortcuts[action] : nil
@@ -190,6 +209,7 @@ final class PlaywakeCore {
             case height, stats
             case lanczosUpscale = "lanczos_upscale"
             case frameInterpolation = "frame_interpolation"
+            case lsfgEnabled = "lsfg_enabled", lsfgPerformance = "lsfg_performance", lsfgFlowPercent = "lsfg_flow_percent"
             case streamShortcuts = "stream_shortcuts"
             case bitrateMbps = "bitrate_mbps", jitterMs = "jitter_ms", pcStreamHeight = "pc_stream_height"
             case pcFps = "pc_fps", pcBitrateMbps = "pc_bitrate", pcHdr = "pc_hdr"

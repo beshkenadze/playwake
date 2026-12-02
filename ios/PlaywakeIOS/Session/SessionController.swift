@@ -138,7 +138,7 @@ final class SessionController: ObservableObject {
     @Published var audioVideoSync = PlaywakeCore.shared.audioVideoSync
     /// The core's shared preference; a change applies to the next stream.
     @Published var smoothestPacing = PlaywakeCore.shared.smoothestPacing
-    private(set) var frameInterpolationActive = false
+    private(set) var interpolationBackend: VideoFrameInterpolation.Backend?
 
     let renderer = LowLatencyVideoRenderer()
     private let core = PlaywakeCore.shared
@@ -314,9 +314,9 @@ final class SessionController: ObservableObject {
     /// gives it its tries anew.
     func startPc(_ game: PcGame, endOther: UInt32 = 0, retry: Bool = false) {
         if !retry { retries = 0 }
-        let interpolate = prefs.frameInterpolation && VideoFrameInterpolation.isSupported
+        let backend = prefs.interpolationBackend
         beginStreaming(.pc(game), title: game.name, status: "Starting \(game.name) on the PC…",
-                       frameInterpolation: interpolate)
+                       interpolation: backend)
         let player = PcPlayer(renderer: renderer)
         player.onFirstFrame = { [weak self] in
             self?.firstFrame = true
@@ -326,7 +326,7 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
-        let options = PcStream.options(prefs, screen: screen, frameInterpolation: interpolate)
+        let options = PcStream.options(prefs, screen: screen, frameInterpolation: backend != nil)
         renderer.setStreamFps(Double(PcStream.panel(options).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
         if !player.start(game: game.id, options: options, endOther: endOther) {
@@ -418,14 +418,25 @@ final class SessionController: ObservableObject {
     /// what the settings offer, and a new value applies to the next stream.
     @discardableResult
     func setPreference(_ key: String, _ value: Any) -> Bool {
+        setPreferences([key: value])
+    }
+
+    func setInterpolationMode(_ mode: FrameInterpolationMode) {
+        var patch: [String: Any] = ["frame_interpolation": mode == .videoToolbox, "lsfg_enabled": mode.usesLSFG]
+        if mode.usesLSFG { patch["lsfg_performance"] = mode == .lsfgPerformance }
+        setPreferences(patch)
+    }
+
+    @discardableResult
+    private func setPreferences(_ patch: [String: Any]) -> Bool {
         // Settings a failed first move left in UserDefaults go first; if they
         // still cannot move, this one's old copy goes, so a later move cannot
         // put it over the new value.
         let takesOld = !fixture
         let moved = takesOld && OldSettings.move()
-        let saved = core.updatePreferences([key: value])
-        if saved, takesOld, !moved { OldSettings.forget(key) }
-        if !saved { LabLog.write("settings: \(key) not saved") }
+        let saved = core.updatePreferences(patch)
+        if saved, takesOld, !moved { for key in patch.keys { OldSettings.forget(key) } }
+        if !saved { LabLog.write("settings: \(patch.keys.sorted().joined(separator: ", ")) not saved") }
         prefs = core.preferences
         return saved
     }
@@ -509,26 +520,26 @@ final class SessionController: ObservableObject {
             status = "\(console.name) is no longer on this account"
             return
         }
-        let interpolate = shouldInterpolateXbox
+        let backend = xboxInterpolationBackend
         beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name,
-                       frameInterpolation: interpolate)
-        core.streamHome(console: index, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
+                       interpolation: backend)
+        core.streamHome(console: index, height: backend != nil ? VideoFrameInterpolation.sourceHeight : height)
     }
 
     func startCloud(_ game: CloudGame) {
-        let interpolate = shouldInterpolateXbox
-        beginStreaming(.game(game), title: game.name, frameInterpolation: interpolate)
-        core.streamCloud(game: game.id, height: interpolate ? VideoFrameInterpolation.sourceHeight : height)
+        let backend = xboxInterpolationBackend
+        beginStreaming(.game(game), title: game.name, interpolation: backend)
+        core.streamCloud(game: game.id, height: backend != nil ? VideoFrameInterpolation.sourceHeight : height)
     }
 
-    private var shouldInterpolateXbox: Bool {
-        guard prefs.frameInterpolation, VideoFrameInterpolation.isSupported else { return false }
+    private var xboxInterpolationBackend: VideoFrameInterpolation.Backend? {
+        guard let backend = prefs.interpolationBackend else { return nil }
         #if targetEnvironment(macCatalyst)
         let displayHz = MacDisplayClock.maximumFramesPerSecond ?? Double(PcStream.screen.fps)
         #else
         let displayHz = Double(PcStream.screen.fps)
         #endif
-        return pw_interpolation_refresh_supported(pw_xbox_fps(), displayHz)
+        return pw_interpolation_refresh_supported(pw_xbox_fps(), displayHz) ? backend : nil
     }
 
     func stop() {
@@ -673,12 +684,12 @@ final class SessionController: ObservableObject {
     }
 
     private func beginStreaming(_ target: StreamTarget, title: String, status: String = "Starting the Xbox session…",
-                                frameInterpolation: Bool = false) {
+                                interpolation: VideoFrameInterpolation.Backend? = nil) {
         // A stream the user starts while a try waits replaces the try.
         retryTask?.cancel()
         retryTask = nil
         lastTarget = target
-        frameInterpolationActive = frameInterpolation
+        interpolationBackend = interpolation
         if case .pc = target { pcStream = true } else { pcStream = false }
         streamTitle = title
         firstFrame = false

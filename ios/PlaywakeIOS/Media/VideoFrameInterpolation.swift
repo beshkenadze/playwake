@@ -1,11 +1,27 @@
 import CoreMedia
 import CoreVideo
 import Foundation
+import Metal
 import QuartzCore
 import VideoToolbox
 import WebRTC
 
-/// A bounded queue between VideoToolbox and the display link. The ordinary
+enum FrameInterpolationMode: Hashable {
+    case off, videoToolbox, lsfgPerformance, lsfgQuality
+
+    var title: String {
+        switch self {
+        case .off: "Off"
+        case .videoToolbox: "VideoToolbox"
+        case .lsfgPerformance: "LSFG · Performance"
+        case .lsfgQuality: "LSFG · Quality"
+        }
+    }
+
+    var usesLSFG: Bool { self == .lsfgPerformance || self == .lsfgQuality }
+}
+
+/// A bounded queue between the interpolator and the display link. The ordinary
 /// Metal path is used while the processor starts and for unsupported streams.
 final class VideoFrameInterpolation {
     struct Frame {
@@ -17,11 +33,12 @@ final class VideoFrameInterpolation {
 
     static var sourceFps: Double { Double(pw_interpolation_source_fps()) }
     static var xboxFps: Double { Double(pw_xbox_fps()) }
+    static let sourceWidth = 1280
     static let sourceHeight: UInt32 = 720
 
     static func supportsSourceRate(_ fps: Double) -> Bool { fps == sourceFps || fps == xboxFps }
 
-    static let isSupported: Bool = {
+    static let videoToolboxSupported: Bool = {
         #if !targetEnvironment(simulator)
         if #available(iOS 26.0, macOS 26.0, *), VTLowLatencyFrameInterpolationConfiguration.isSupported {
             if #available(iOS 27.0, macOS 27.0, *) {
@@ -34,6 +51,18 @@ final class VideoFrameInterpolation {
         #endif
         return false
     }()
+
+    enum Backend {
+        case videoToolbox
+        case lsfg(performance: Bool, flowScale: Float)
+
+        var title: String {
+            switch self {
+            case .videoToolbox: "VideoToolbox"
+            case .lsfg(let performance, _): performance ? "LSFG Performance" : "LSFG Quality"
+            }
+        }
+    }
 
     private typealias ProcessPair = (Frame, Frame, @escaping (RTCVideoFrame?) -> Void) -> Void
     private let worker = DispatchQueue(label: "io.playwake.interpolate", qos: .userInitiated)
@@ -49,22 +78,30 @@ final class VideoFrameInterpolation {
     private var generationWindow = CACurrentMediaTime()
     private var generationTimes: [Double] = []
 
-    init?() {
-        #if !targetEnvironment(simulator)
-        if #available(iOS 26.0, macOS 26.0, *), Self.isSupported {
-            prepare = { try FrameProcessor().process }
-            return
+    private let backend: Backend
+
+    init?(backend: Backend, device: MTLDevice) {
+        self.backend = backend
+        switch backend {
+        case .videoToolbox:
+            #if !targetEnvironment(simulator)
+            if #available(iOS 26.0, macOS 26.0, *), Self.videoToolboxSupported {
+                prepare = { try FrameProcessor().process }
+            }
+            #endif
+        case .lsfg(let performance, let flowScale):
+            if LSFGPack.isSupported {
+                prepare = { try LSFGFrameProcessor(device: device, performance: performance, flowScale: flowScale).process }
+            }
         }
-        #endif
-        LabLog.write("frame interpolation unavailable on this device")
-        return nil
+        guard prepare != nil else { return nil }
     }
 
     /// Returns true when the display link owns this frame's presentation.
     func enqueue(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, fps: Double) -> Bool {
         guard Self.supportsSourceRate(fps),
               let buffer = (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer,
-              CVPixelBufferGetWidth(buffer) == 1280, CVPixelBufferGetHeight(buffer) == 720,
+              CVPixelBufferGetWidth(buffer) == Self.sourceWidth, CVPixelBufferGetHeight(buffer) == Self.sourceHeight,
               CVPixelBufferGetIOSurface(buffer) != nil else {
             reset()
             return false
@@ -90,7 +127,7 @@ final class VideoFrameInterpolation {
                         self.lock.lock()
                         self.processPair = process
                         self.lock.unlock()
-                        LabLog.write("frame interpolation ready (720p, \(sourceRate) → \(sourceRate * 2))")
+                        LabLog.write("frame interpolation ready (\(self.backend.title), 720p, \(sourceRate) → \(sourceRate * 2))")
                     } catch {
                         LabLog.write("frame interpolation startup failed: \(error)")
                     }

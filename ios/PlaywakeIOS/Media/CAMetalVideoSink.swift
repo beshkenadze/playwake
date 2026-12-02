@@ -41,7 +41,8 @@ final class CAMetalVideoSink {
     /// `displaySync == false` presents immediately (tearing possible, lowest
     /// latency); with sync on, presents align to vsync and the drawable wait
     /// is capped at half a frame interval.
-    init?(layer: CAMetalLayer, displaySync: Bool, interpolate: Bool = false, upscaling: Bool = false) {
+    init?(layer: CAMetalLayer, displaySync: Bool, interpolation backend: VideoFrameInterpolation.Backend? = nil,
+          upscaling: Bool = false) {
         guard let device = MTLCreateSystemDefaultDevice(),
               let queue = device.makeCommandQueue() else { return nil }
         self.layer = layer
@@ -49,9 +50,9 @@ final class CAMetalVideoSink {
         self.commandQueue = queue
         self.displaySync = displaySync
         let arguments = ProcessInfo.processInfo.arguments
-        interpolation = interpolate ? VideoFrameInterpolation() : nil
+        interpolation = backend.flatMap { VideoFrameInterpolation(backend: $0, device: device) }
         lanczos = upscaling ? LanczosVideoScaler() : nil
-        reportPresentation = interpolate || arguments.contains("-autolab")
+        reportPresentation = backend != nil || arguments.contains("-autolab")
         layer.device = device
         layer.pixelFormat = .bgra8Unorm
         #if os(macOS) || targetEnvironment(macCatalyst)
@@ -225,7 +226,7 @@ final class CAMetalVideoSink {
         }
     }
 
-    private struct Planes {
+    struct Planes {
         let luma: MTLTexture
         let chroma: MTLTexture
         var retainedViews: [CVMetalTexture] = []
@@ -238,20 +239,8 @@ final class CAMetalVideoSink {
         let uvHeight = CVPixelBufferGetHeightOfPlane(pixelBuffer, 1)
         guard yWidth > 0, yHeight > 0, uvWidth > 0, uvHeight > 0 else { return nil }
 
-        if let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() {
-            // These textures share the IOSurface directly. Creating them
-            // does not sweep a CoreVideo cache of decoder and generator frames.
-            let y = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: yWidth,
-                                                              height: yHeight, mipmapped: false)
-            let uv = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rg8Unorm, width: uvWidth,
-                                                               height: uvHeight, mipmapped: false)
-            y.storageMode = .shared
-            uv.storageMode = .shared
-            y.usage = .shaderRead
-            uv.usage = .shaderRead
-            guard let luma = device.makeTexture(descriptor: y, iosurface: surface, plane: 0),
-                  let chroma = device.makeTexture(descriptor: uv, iosurface: surface, plane: 1) else { return nil }
-            return Planes(luma: luma, chroma: chroma)
+        if CVPixelBufferGetIOSurface(pixelBuffer) != nil {
+            return Self.surfacePlanes(pixelBuffer, device: device, usage: .shaderRead)
         }
 
         guard let cache = textureCache,
@@ -259,6 +248,24 @@ final class CAMetalVideoSink {
               let uv = planeTexture(cache, pixelBuffer, plane: 1, format: .rg8Unorm, width: uvWidth, height: uvHeight),
               let luma = CVMetalTextureGetTexture(y), let chroma = CVMetalTextureGetTexture(uv) else { return nil }
         return Planes(luma: luma, chroma: chroma, retainedViews: [y, uv])
+    }
+
+    static func surfacePlanes(_ pixelBuffer: CVPixelBuffer, device: MTLDevice, usage: MTLTextureUsage) -> Planes? {
+        // Wrap IOSurface planes without mutating a CoreVideo texture cache.
+        guard CVPixelBufferGetPlaneCount(pixelBuffer) == 2,
+              let surface = CVPixelBufferGetIOSurface(pixelBuffer)?.takeUnretainedValue() else { return nil }
+        func texture(_ plane: Int, format: MTLPixelFormat) -> MTLTexture? {
+            let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, plane)
+            let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, plane)
+            guard width > 0, height > 0 else { return nil }
+            let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: format, width: width,
+                                                                       height: height, mipmapped: false)
+            descriptor.storageMode = .shared
+            descriptor.usage = usage
+            return device.makeTexture(descriptor: descriptor, iosurface: surface, plane: plane)
+        }
+        guard let y = texture(0, format: .r8Unorm), let uv = texture(1, format: .rg8Unorm) else { return nil }
+        return Planes(luma: y, chroma: uv)
     }
 
     private func planeTexture(_ cache: CVMetalTextureCache, _ buffer: CVPixelBuffer,

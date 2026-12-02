@@ -4,10 +4,17 @@ struct LabView: View {
     @ObservedObject var controller: LabController
     private let prefs = PlaywakeCore.shared.preferences
 
+    private var interpolation: VideoFrameInterpolation.Backend? {
+        #if DEBUG
+        if ProcessInfo.processInfo.arguments.contains("-lsfg") { return .lsfg(performance: true, flowScale: 1) }
+        #endif
+        return prefs.interpolationBackend
+    }
+
     var body: some View {
         ZStack(alignment: .topLeading) {
             LowLatencyVideoView(renderer: controller.renderer, upscaling: prefs.lanczosUpscale,
-                                frameInterpolation: prefs.frameInterpolation && VideoFrameInterpolation.isSupported)
+                                interpolation: interpolation)
                 .ignoresSafeArea()
                 .background(Color.black)
 

@@ -10,3 +10,4 @@
 /ios/Derived/
 /ios-core/target/
 __pycache__/
+*.playwake-lsfg
