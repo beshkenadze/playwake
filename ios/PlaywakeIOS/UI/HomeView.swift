@@ -586,6 +586,10 @@ struct SettingsView: View {
 
     private var canImportLSFG: Bool { LSFGPack.isSupported && !importingLSFG }
 
+    private var lsfgImportErrorShown: Binding<Bool> {
+        Binding(get: { lsfgImportError != nil }, set: { if !$0 { lsfgImportError = nil } })
+    }
+
     var body: some View {
         Form {
             Section {
@@ -772,10 +776,11 @@ struct SettingsView: View {
         .navigationTitle("Settings")
         .fileImporter(isPresented: $selectLSFGPackage, allowedContentTypes: [.init(exportedAs: "app.bshk.playwake.lsfg-package")],
                       onCompletion: importLSFGPackage)
-        .alert("LSFG package could not be imported", isPresented: Binding(get: { lsfgImportError != nil },
-                                                                          set: { if !$0 { lsfgImportError = nil } })) {
+        .padDialog("lsfgPackagePicker", isPresented: $selectLSFGPackage, accept: nil)
+        .alert("LSFG package could not be imported", isPresented: lsfgImportErrorShown) {
             Button("OK", role: .cancel) {}
         } message: { Text(lsfgImportError ?? "") }
+        .padDialog("lsfgPackageError", isPresented: lsfgImportErrorShown, accept: {})
         .padPage(.section(.settings), page)
         .fullScreenCover(isPresented: $editingPad) { TouchPadEditor(game: nil) }
         // The editor is for touches; the controller leaves it alone.
