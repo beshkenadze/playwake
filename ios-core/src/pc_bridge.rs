@@ -7,7 +7,7 @@ use crate::input_route::PwPad;
 use playwake_core::{covers, gamestream, library, nal, pc, retry, route::Routed};
 use serde_json::{Value, json};
 use std::os::raw::c_char;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
 use std::time::{Duration, Instant};
 
 /// One encoded frame: `data` holds length-prefixed NAL units; a key frame
@@ -16,6 +16,7 @@ pub type VideoSink = extern "C" fn(data: *const u8, length: usize, sets: *const 
     count: usize, hevc: bool, key: bool);
 
 static CATALOG: Mutex<Option<pc::Catalog>> = Mutex::new(None);
+static CATALOG_REVISION: AtomicU64 = AtomicU64::new(0);
 static SLOT: Mutex<Slot> = Mutex::new(Slot { session: 0, active: false, stopping: false, stream: None });
 /// How long `pw_pc_stop` waits for the stream's thread to finish.
 const STOP_WAIT: Duration = Duration::from_secs(3);
@@ -65,8 +66,8 @@ fn emit_error(callback: Emit, message: impl AsRef<str>) {
 
 fn computer_json(computer: &pc::Computer) -> Value {
     match computer {
-        pc::Computer::Paired(pc) => json!({ "id": pc.id(), "name": pc.name, "state": "paired" }),
-        pc::Computer::Offline(pc) => json!({ "id": pc.id(), "name": pc.name, "state": "offline" }),
+        pc::Computer::Paired(pc) => json!({ "id": pc.id(), "name": pc.name, "address": pc.address(), "state": "paired" }),
+        pc::Computer::Offline(pc) => json!({ "id": pc.id(), "name": pc.name, "address": pc.address(), "state": "offline" }),
         pc::Computer::Unpaired(found) => json!({ "id": found.address, "name": found.name, "address": found.address,
             "state": "unpaired" }),
     }
@@ -99,7 +100,8 @@ fn catalog_json(catalog: &pc::Catalog) -> Value {
 /// covers arrive.
 #[unsafe(no_mangle)]
 pub extern "C" fn pw_pc_catalog(callback: Emit) {
-    std::thread::spawn(move || refresh(callback));
+    let revision = next_catalog_revision();
+    std::thread::spawn(move || refresh(callback, revision));
 }
 
 /// Whether a PC is paired, from the saved pairings: no network, so it can
@@ -115,25 +117,59 @@ pub extern "C" fn pw_pc_has_paired() -> bool {
 pub unsafe extern "C" fn pw_pc_add(callback: Emit, address: *const c_char) {
     let address = unsafe { read_string(address) }.unwrap_or_default();
     std::thread::spawn(move || match pc::add(address.trim()) {
-        Ok(()) => refresh(callback),
+        Ok(()) => refresh(callback, next_catalog_revision()),
         Err(error) => emit_error(callback, error),
     });
 }
 
-fn refresh(callback: Emit) {
+/// Edits a saved PC without contacting it. Null means success; free any error with pw_free_string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_edit(id: *const c_char, name: *const c_char, address: *const c_char) -> *mut c_char {
+    let (id, name, address) = unsafe { (read_string(id), read_string(name), read_string(address)) };
+    pc_save_result(pc::edit(id.as_deref().unwrap_or_default(), name.as_deref(), address.as_deref()))
+}
+
+/// Removes a saved pairing locally. Null means success; free any error with pw_free_string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn pw_pc_forget(id: *const c_char) -> *mut c_char {
+    let id = unsafe { read_string(id) }.unwrap_or_default();
+    pc_save_result(pc::forget(&id))
+}
+
+fn pc_save_result(result: pc::Result<()>) -> *mut c_char {
+    match result {
+        Ok(()) => {
+            next_catalog_revision();
+            std::ptr::null_mut()
+        }
+        Err(error) => std::ffi::CString::new(error).unwrap_or_default().into_raw(),
+    }
+}
+
+fn next_catalog_revision() -> u64 {
+    CATALOG_REVISION.fetch_add(1, Ordering::SeqCst) + 1
+}
+
+fn refresh(callback: Emit, revision: u64) {
     match pc::catalog() {
         Ok(catalog) => {
             // Installed before it is announced, so a start from the event finds its game.
             let games = catalog.games.clone();
             let announced = catalog_json(&catalog);
-            *lock(&CATALOG) = Some(catalog);
+            {
+                let mut current = lock(&CATALOG);
+                if CATALOG_REVISION.load(Ordering::SeqCst) != revision { return; }
+                *current = Some(catalog);
+            }
             emit_event(callback, announced);
             pc::fetch_covers(&games, || {
+                if CATALOG_REVISION.load(Ordering::SeqCst) != revision { return; }
                 let announced = lock(&CATALOG).as_ref().map(catalog_json);
                 if let Some(announced) = announced { emit_event(callback, announced); }
             });
         }
-        Err(error) => emit_error(callback, error),
+        Err(error) if CATALOG_REVISION.load(Ordering::SeqCst) == revision => emit_error(callback, error),
+        Err(_) => {}
     }
 }
 
@@ -277,7 +313,7 @@ pub unsafe extern "C" fn pw_pc_quit(callback: Emit, game: *const c_char) {
         return;
     };
     std::thread::spawn(move || match pc::quit(&game) {
-        Ok(()) => refresh(callback),
+        Ok(()) => refresh(callback, next_catalog_revision()),
         Err(error) => emit_error(callback, error),
     });
 }

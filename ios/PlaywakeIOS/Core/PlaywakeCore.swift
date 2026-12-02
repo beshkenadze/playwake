@@ -44,7 +44,7 @@ struct PcComputer: Decodable, Identifiable, Equatable {
     enum State: String, Decodable { case paired, unpaired, offline }
     let id: String
     let name: String
-    /// Set for an unpaired PC: pairing asks for it.
+    /// The saved or discovered address of this PC.
     let address: String?
     let state: State
 }
@@ -329,6 +329,20 @@ final class PlaywakeCore {
     var hasPairedPc: Bool { pw_pc_has_paired() }
     func pairPc(address: String) { pw_pc_pair(trampoline, address) }
     func addPc(address: String) { pw_pc_add(trampoline, address) }
+
+    func editPc(id: String, name: String, address: String) -> String? {
+        pcSaveError(pw_pc_edit(id, name, address))
+    }
+
+    func forgetPc(id: String) -> String? {
+        pcSaveError(pw_pc_forget(id))
+    }
+
+    private func pcSaveError(_ error: UnsafeMutablePointer<CChar>?) -> String? {
+        guard let error else { return nil }
+        defer { pw_free_string(error) }
+        return String(cString: error)
+    }
     func quitPc(game id: String) { pw_pc_quit(trampoline, id) }
 
     /// The stream's session, or 0 when it could not start. `endOther`: the

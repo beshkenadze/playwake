@@ -63,6 +63,8 @@ enum PcDialog {
     Exit,
     /// The address typed for a PC that the search does not find.
     Address(String),
+    Edit { id: String, name: String, address: String, address_focus: bool },
+    Forget { id: String, name: String },
 }
 
 struct DevicePrompt {
@@ -120,6 +122,7 @@ struct RemotePlay {
     cloud_error: Option<String>,
     pc_catalog: pc::Catalog,
     pc_loading: bool,
+    pc_refresh_again: bool,
     pc_error: Option<String>,
     /// The PC being paired and the PIN to enter on it.
     pc_pairing: Option<(pc::Unpaired, String)>,
@@ -399,7 +402,7 @@ impl RemotePlay {
     }
 
     fn refresh_pc(&mut self) {
-        if self.pc_loading { return; }
+        if self.pc_loading { self.pc_refresh_again = true; return; }
         self.pc_loading = true;
         self.pc_error = None;
         let tx = self.tx.clone();
@@ -497,8 +500,31 @@ impl RemotePlay {
     }
 
     fn type_into_address(&mut self, keystroke: &Keystroke) -> bool {
-        let Some(PcDialog::Address(address)) = &mut self.pc_dialog else { return false };
-        deck::edit_address(address, &keystroke.key, keystroke.key_char.as_deref())
+        match &mut self.pc_dialog {
+            Some(PcDialog::Address(address)) =>
+                deck::edit_address(address, &keystroke.key, keystroke.key_char.as_deref()),
+            Some(PcDialog::Edit { name, address, address_focus, .. }) => {
+                if keystroke.key == "tab" { *address_focus = !*address_focus; return true; }
+                let text = keystroke.key_char.as_deref();
+                if *address_focus { return deck::edit_address(address, &keystroke.key, text); }
+                if keystroke.key == "backspace" { name.pop(); return true; }
+                if let Some(text) = text.filter(|text| !text.is_empty() && !text.chars().any(char::is_control)) {
+                    name.push_str(text);
+                    return true;
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    fn edit_pc(&mut self, pc: pc::Pc) {
+        self.pc_dialog = Some(PcDialog::Edit {
+            id: pc.id().into(),
+            address: pc.address().into(),
+            name: pc.name,
+            address_focus: false,
+        });
     }
 
     /// Takes a step of the open PC dialog; every step closes or replaces it.
@@ -509,6 +535,12 @@ impl RemotePlay {
                 self.change_pcs(t.t("Завершение приложения…", "Quitting the app…"), move || pc::quit(&game)),
             (deck::PcStep::Add, Some(PcDialog::Address(address))) =>
                 self.change_pcs(t.t("Проверка адреса…", "Checking the address…"), move || pc::add(&address)),
+            (deck::PcStep::Save, Some(PcDialog::Edit { id, name, address, .. })) =>
+                self.change_pcs(t.t("Сохранение ПК…", "Saving PC…"), move || pc::edit(&id, Some(&name), Some(&address))),
+            (deck::PcStep::ConfirmForget, Some(PcDialog::Edit { id, name, .. })) =>
+                self.pc_dialog = Some(PcDialog::Forget { id, name }),
+            (deck::PcStep::Forget, Some(PcDialog::Forget { id, .. })) =>
+                self.change_pcs(t.t("Удаление ПК…", "Removing PC…"), move || pc::forget(&id)),
             _ => {}
         }
     }
@@ -598,8 +630,14 @@ impl RemotePlay {
                 match self.pc_catalog.pcs.get(index).cloned() {
                     Some(pc::Computer::Paired(pc)) => { self.menu.open_pc(pc.id()); self.refresh_pc(); }
                     Some(pc::Computer::Unpaired(pc)) => self.start_pc_pairing(pc),
-                    Some(pc::Computer::Offline(_)) => self.refresh_pc(),
+                    Some(pc::Computer::Offline(pc)) => self.edit_pc(pc),
                     None => {}
+                }
+                false
+            }
+            Action::PcEdit(index) => {
+                if let Some(pc::Computer::Paired(pc) | pc::Computer::Offline(pc)) = self.pc_catalog.pcs.get(index).cloned() {
+                    self.edit_pc(pc);
                 }
                 false
             }
@@ -924,6 +962,7 @@ impl RemotePlay {
                     }
                     Err(error) => self.pc_error = Some(error),
                 }
+                if std::mem::take(&mut self.pc_refresh_again) { self.refresh_pc(); }
             }
             Event::PcPaired(pc, result) => {
                 journal::record("pc_pairing_ended", json!({"success": result.is_ok()}));
@@ -1121,7 +1160,7 @@ fn main() {
                     menu_player: None, keyboard_focus: cx.focus_handle(), library_scroll: ScrollHandle::new(),
                     library_scrolled: Default::default(), covers_loading: 0, active_target: None, preview: None,
                     cloud_catalog: None, cloud_refreshed_at: None, cloud_loading: false, cloud_error: None,
-                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_error: None, pc_pairing: None, pc_replace: None,
+                    pc_catalog: pc::Catalog::default(), pc_loading: false, pc_refresh_again: false, pc_error: None, pc_pairing: None, pc_replace: None,
                     pc_dialog: None, reconnect: false, retry: None, retries: 0, video_ready: false, video_at: None, refreshing: false,
                     status: if media::runtime_available() { String::new() } else { "GStreamer worker missing".into() } };
                 window.focus(&view.keyboard_focus, cx);
