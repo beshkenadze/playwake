@@ -40,6 +40,35 @@ impl Saved {
     fn add_address(&mut self, address: &str) {
         if !self.addresses.iter().any(|known| known == address) { self.addresses.push(address.to_owned()); }
     }
+
+    fn edit_host(&mut self, id: &str, name: Option<&str>, address: Option<&str>) -> Result<()> {
+        let pc = self.hosts.iter_mut().find(|pc| pc.id == id).ok_or("PC is no longer saved")?;
+        let name = name.map(str::trim);
+        let address = address.map(str::trim).map(|address| {
+            address.strip_prefix('[').and_then(|inner| inner.strip_suffix(']')).unwrap_or(address)
+        }).filter(|address| *address != pc.address);
+        if name.is_some_and(str::is_empty) { return Err("Enter a name for the PC".into()); }
+        if address.is_some_and(|address| address.parse::<std::net::IpAddr>().is_err() && url::Host::parse(address).is_err()) {
+            return Err("Enter a valid IP address or hostname".into());
+        }
+        if let Some(name) = name.filter(|name| *name != pc.name) {
+            pc.name = name.to_owned();
+            pc.custom_name = true;
+        }
+        if let Some(address) = address {
+            self.addresses.retain(|known| known != &pc.address);
+            pc.address = address.to_owned();
+            pc.custom_address = true;
+        }
+        Ok(())
+    }
+
+    fn forget_host(&mut self, id: &str) -> Result<()> {
+        let index = self.hosts.iter().position(|pc| pc.id == id).ok_or("PC is no longer saved")?;
+        let pc = self.hosts.remove(index);
+        self.addresses.retain(|address| address != &pc.address);
+        Ok(())
+    }
 }
 
 /// A paired PC.
@@ -51,6 +80,10 @@ pub struct Pc {
     address: String,
     /// PEM of the certificate the PC showed while pairing.
     certificate: String,
+    #[serde(default)]
+    custom_name: bool,
+    #[serde(default)]
+    custom_address: bool,
 }
 
 /// A PC on the network that Playwake is not paired with.
@@ -172,6 +205,10 @@ impl Panel {
 impl Pc {
     pub fn id(&self) -> &str {
         &self.id
+    }
+
+    pub fn address(&self) -> &str {
+        &self.address
     }
 }
 
@@ -509,7 +546,7 @@ impl Catalog {
     /// the frontends' tests.
     #[doc(hidden)]
     pub fn one_pc(name: &str, apps: &[&str]) -> Self {
-        let pc = Pc { id: name.into(), name: name.into(), address: String::new(), certificate: String::new() };
+        let pc = Pc { id: name.into(), name: name.into(), address: String::new(), certificate: String::new(), custom_name: false, custom_address: false };
         let games = apps.iter().zip(1..).map(|(title, app)| Game { name: (*title).into(), pc: pc.clone(), app,
             running: false, hdr: false, hevc: false, end_other: None, resume: None }).collect();
         Self { games, pcs: vec![Computer::Paired(pc)] }
@@ -558,11 +595,13 @@ fn ask(address: &str, paired: &[Pc], identity: &Identity) -> Option<std::result:
     let info = host.info(identity).ok()?;
     let unpaired = Unpaired { id: info.unique_id.clone(), name: info.name.clone(), address: address.to_owned() };
     let Some(known) = paired.iter().find(|pc| pc.id == info.unique_id) else { return Some(Err(unpaired)) };
+    if known.custom_address && known.address != address { return None; }
     host.certificate = Some(known.certificate.clone());
     // Only the paired answer says which app runs.
     let state = host.info(identity).ok()?;
     if !state.paired { return Some(Err(unpaired)); }
-    let pc = Pc { name: info.name, address: address.to_owned(), ..known.clone() };
+    let name = if known.custom_name { known.name.clone() } else { info.name };
+    let pc = Pc { name, address: address.to_owned(), ..known.clone() };
     let apps = host.apps(identity).ok()?.into_iter().map(|app| (app.id, app.title)).collect();
     let games = listed(apps, state.current_app).into_iter()
         .map(|(app, name, running, resume)| Game { name, pc: pc.clone(), running, app,
@@ -648,11 +687,15 @@ fn follow(saved: &mut [Pc], pcs: &[Computer]) -> bool {
     let mut changed = false;
     for pc in pcs {
         let Computer::Paired(pc) = pc else { continue };
-        let moved = |known: &&mut Pc| known.id == pc.id && (known.name != pc.name || known.address != pc.address);
-        if let Some(known) = saved.iter_mut().find(moved) {
-            known.name = pc.name.clone();
-            known.address = pc.address.clone();
-            changed = true;
+        if let Some(known) = saved.iter_mut().find(|known| known.id == pc.id) {
+            if !known.custom_name && known.name != pc.name {
+                known.name = pc.name.clone();
+                changed = true;
+            }
+            if !known.custom_address && known.address != pc.address {
+                known.address = pc.address.clone();
+                changed = true;
+            }
         }
     }
     changed
@@ -671,12 +714,41 @@ pub fn catalog() -> Result<Catalog> {
             .collect();
         asked.into_iter().filter_map(|answer| answer.join().ok().flatten()).collect()
     });
-    let catalog = collect(answers, &saved.hosts);
-    // A PC may have been paired or added while the PCs were asked.
+    // Edits, deletions and renewed pairings may have landed during discovery.
     let _saving = saving();
     let mut current = load();
+    let catalog = collect(current_answers(answers, &current.hosts), &current.hosts);
     if follow(&mut current.hosts, &catalog.pcs) { store(&current)?; }
     Ok(catalog)
+}
+
+fn current_answers(answers: Vec<std::result::Result<(Pc, Vec<Game>), Unpaired>>, hosts: &[Pc])
+    -> Vec<std::result::Result<(Pc, Vec<Game>), Unpaired>>
+{
+    answers.into_iter().filter_map(|answer| {
+        let Ok((mut pc, mut games)) = answer else { return Some(answer) };
+        let saved = hosts.iter().find(|host| host.id == pc.id && host.certificate == pc.certificate)?;
+        if saved.custom_address && saved.address != pc.address { return None; }
+        if saved.custom_name { pc.name.clone_from(&saved.name); }
+        for game in &mut games { game.pc.clone_from(&pc); }
+        Some(Ok((pc, games)))
+    }).collect()
+}
+
+/// Changes a paired PC locally, even while the PC is offline.
+pub fn edit(id: &str, name: Option<&str>, address: Option<&str>) -> Result<()> {
+    let _saving = saving();
+    let mut saved = load();
+    saved.edit_host(id, name, address)?;
+    store(&saved)
+}
+
+/// Removes the local pairing and manual address for the saved PC.
+pub fn forget(id: &str) -> Result<()> {
+    let _saving = saving();
+    let mut saved = load();
+    saved.forget_host(id)?;
+    store(&saved)
 }
 
 /// Fetches the covers that the PCs keep for `games`.
@@ -718,7 +790,8 @@ pub fn pair(pc: &Unpaired, pin: &str) -> Result<()> {
     // paired at once: read the saved PCs only now, and one writer at a time.
     let _saving = saving();
     let mut saved = load();
-    remember(&mut saved.hosts, Pc { id, name: pc.name.clone(), address: pc.address.clone(), certificate });
+    remember(&mut saved.hosts, Pc { id, name: pc.name.clone(), address: pc.address.clone(), certificate,
+        custom_name: false, custom_address: false });
     store(&saved)
 }
 
@@ -766,7 +839,12 @@ fn ends(running: u32, app: u32, resume: Option<u32>, listed: impl FnOnce(u32) ->
 }
 
 /// Adds a newly paired PC, in place of an earlier pairing with the same PC.
-fn remember(hosts: &mut Vec<Pc>, pc: Pc) {
+fn remember(hosts: &mut Vec<Pc>, mut pc: Pc) {
+    if let Some(previous) = hosts.iter().find(|known| known.id == pc.id) {
+        if previous.custom_name { pc.name.clone_from(&previous.name); }
+        pc.custom_name = previous.custom_name;
+        pc.custom_address = previous.custom_address && previous.address == pc.address;
+    }
     hosts.retain(|known| known.id != pc.id);
     hosts.push(pc);
 }
@@ -998,7 +1076,7 @@ mod tests {
     }
 
     fn paired(name: &str, address: &str) -> Pc {
-        Pc { id: format!("id-{name}"), name: name.into(), address: address.into(), certificate: String::new() }
+        Pc { id: format!("id-{name}"), name: name.into(), address: address.into(), certificate: String::new(), custom_name: false, custom_address: false }
     }
 
     #[test]
@@ -1201,9 +1279,31 @@ mod tests {
     }
 
     #[test]
+    fn saved_pc_edits_survive_discovery_and_forgetting_discards_stale_answers() {
+        let original = paired("den", "10.0.0.1");
+        let mut saved = Saved { hosts: vec![original.clone(), paired("attic", "10.0.0.2")],
+            addresses: vec!["10.0.0.1".into()], ..Saved::default() };
+        assert!(saved.edit_host(original.id(), Some(" "), Some("new.local")).is_err());
+        assert_eq!(saved.hosts[0], original);
+        saved.edit_host(original.id(), Some(" Office "), Some(" new.local ")).unwrap();
+        let reloaded = parse(Some(serde_json::to_vec(&saved).unwrap()));
+        assert_eq!(reloaded.hosts[0].name, "Office");
+        assert_eq!(reloaded.hosts[0].address(), "new.local");
+        assert_eq!(reloaded.hosts[0].certificate, original.certificate);
+        assert!(reloaded.addresses.is_empty());
+        assert!(current_answers(vec![Ok((original.clone(), vec![]))], &reloaded.hosts).is_empty());
+        let current = Pc { address: "new.local".into(), ..original.clone() };
+        let answers = current_answers(vec![Ok((current.clone(), vec![]))], &saved.hosts);
+        assert_eq!(answers[0].as_ref().unwrap().0.name, "Office");
+        saved.forget_host(original.id()).unwrap();
+        assert_eq!(saved.hosts, [paired("attic", "10.0.0.2")]);
+        assert!(current_answers(vec![Ok((current, vec![]))], &saved.hosts).is_empty());
+    }
+
+    #[test]
     fn the_saved_file_keeps_identity_and_pcs() {
         let saved = Saved { key: "k".into(), certificate: "c".into(),
-            hosts: vec![Pc { id: "i".into(), name: "den".into(), address: "192.168.1.9".into(), certificate: "h".into() }],
+            hosts: vec![Pc { id: "i".into(), name: "den".into(), address: "192.168.1.9".into(), certificate: "h".into(), custom_name: false, custom_address: false }],
             addresses: Vec::new() };
         let text = serde_json::to_string(&saved).unwrap();
         let back: Saved = serde_json::from_str(&text).unwrap();

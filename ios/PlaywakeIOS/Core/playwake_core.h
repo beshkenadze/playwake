@@ -192,6 +192,9 @@ bool pw_pc_has_paired(void);
 /// Remembers the PC at `address` (one the network search misses) once
 /// Sunshine answers there, then emits `pcs`; `pcError` otherwise.
 void pw_pc_add(pw_emit callback, const char *address);
+/* Null on success; free an error message with pw_free_string. */
+char *pw_pc_edit(const char *id, const char *name, const char *address);
+char *pw_pc_forget(const char *id);
 /// Pairs with the unpaired PC at `address`: emits `pcPin` with the PIN to
 /// enter in Sunshine, then `pcPaired` or `error`.
 void pw_pc_pair(pw_emit callback, const char *address);

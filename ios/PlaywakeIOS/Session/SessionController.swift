@@ -285,6 +285,21 @@ final class SessionController: ObservableObject {
         core.addPc(address: address)
     }
 
+    func editPc(_ computer: PcComputer, name: String, address: String) -> String? {
+        if let error = core.editPc(id: computer.id, name: name, address: address) { return error }
+        refreshPcs()
+        return nil
+    }
+
+    func forgetPc(_ computer: PcComputer) -> String? {
+        if let error = core.forgetPc(id: computer.id) { return error }
+        pcs.removeAll { $0.id == computer.id }
+        pcGames.removeAll { $0.pc == computer.id }
+        pairedPc = core.hasPairedPc
+        refreshPcs()
+        return nil
+    }
+
     /// Ends `game` on its PC; the library follows once the PC answers.
     func quitPc(_ game: PcGame) {
         changingPcs = true

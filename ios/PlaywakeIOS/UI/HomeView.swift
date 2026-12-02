@@ -326,6 +326,64 @@ struct CloudView: View {
 
 // MARK: - PC
 
+
+private struct SavedPcEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    let computer: PcComputer
+    let save: (String, String) -> String?
+    let forget: () -> String?
+    @State private var name: String
+    @State private var address: String
+    @State private var error: String?
+    @State private var confirmsRemoval = false
+
+    init(computer: PcComputer, save: @escaping (String, String) -> String?, forget: @escaping () -> String?) {
+        self.computer = computer
+        self.save = save
+        self.forget = forget
+        _name = State(initialValue: computer.name)
+        _address = State(initialValue: computer.address ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                TextField("Name", text: $name)
+                TextField("IP address or hostname", text: $address)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                if let error { Text(error).foregroundStyle(Theme.danger) }
+                Button("Remove PC…", role: .destructive) { confirmsRemoval = true }
+            }
+            .navigationTitle("Edit PC")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") { complete(save(name, address)) }
+                        .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || address.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+            }
+            .alert("Remove \(computer.name)?", isPresented: $confirmsRemoval) {
+                Button("Remove PC", role: .destructive) { complete(forget()) }
+                Button("Cancel", role: .cancel) {}
+            } message: {
+                Text("Pair with this PC again to stream from it.")
+            }
+        }
+        #if targetEnvironment(macCatalyst)
+        .frame(minWidth: 380, minHeight: 230)
+        #endif
+    }
+
+    private func complete(_ message: String?) {
+        if let message { error = message } else { dismiss() }
+    }
+}
+
+
 /// The PCs with Sunshine and the apps of the paired ones, from the same core
 /// as on SteamOS.
 struct PcView: View {
@@ -339,6 +397,7 @@ struct PcView: View {
     @State private var pinClosed: SessionController.Pairing?
     /// The running game Quit asks about.
     @State private var quitting: PcGame?
+    @State private var editing: PcComputer?
 
     private var pinShown: Binding<Bool> {
         Binding(get: { controller.pairing != nil && controller.pairing != pinClosed },
@@ -347,12 +406,11 @@ struct PcView: View {
 
     var body: some View {
         let shelves = PcShelves(controller.pcGames, query: query)
-        let others = controller.pcs.filter { $0.state != .paired }
-        let unpaired = others.filter { $0.state == .unpaired }
+        let hosts = controller.pcs
         Group {
             if controller.pcGames.isEmpty {
                 VStack(alignment: .leading, spacing: 0) {
-                    computers(others)
+                    computers(hosts)
                     VStack(spacing: 14) {
                         if controller.pcLoading {
                             ProgressView().tint(Theme.mint)
@@ -370,7 +428,7 @@ struct PcView: View {
                 // as on the other tabs, so the selection scrolls into the room the bars leave.
                 LibraryGrid(games: shelves.all, query: query, columns: $columns) { controller.startPc($0) } header: {
                     VStack(alignment: .leading, spacing: 0) {
-                        computers(others)
+                        computers(hosts)
                         if !shelves.running.isEmpty {
                             RunningShelf(games: shelves.running, resume: { controller.startPc($0) }, quit: { quitting = $0 })
                         }
@@ -387,11 +445,11 @@ struct PcView: View {
                     placement: .navigationBarDrawer(displayMode: .always), prompt: "Search \(controller.pcGames.count) apps")
         .padPage(.section(.pcs), libraryPage(
             groups: [
-                PadNavigator.Group(items: unpaired.map { computer in
-                    .init(id: "pair:\(computer.id)") { [controller] in
-                        if let now = controller.pcs.first(where: { $0.id == computer.id }) { controller.pair(now) }
+                PadNavigator.Group(items: hosts.map { computer in
+                    .init(id: pcActionID(computer)) {
+                        if computer.state == .unpaired { controller.pair(computer) } else { editing = computer }
                     }
-                }, columns: max(unpaired.count, 1)),
+                }, columns: max(hosts.count, 1)),
                 PadNavigator.Group(items: shelves.running.flatMap { game -> [PadNavigator.Item] in [
                     .init(id: "resume:\(game.id)") { controller.startPc(game) },
                     .init(id: "quit:\(game.id)") { quitting = game },
@@ -404,6 +462,11 @@ struct PcView: View {
             Button { adding = true } label: { Image(systemName: "plus") }
                 .help("Add a PC by its address")
             Button { controller.refreshPcs() } label: { Image(systemName: "arrow.clockwise") }
+        }
+        .sheet(item: $editing) { computer in
+            SavedPcEditor(computer: computer,
+                          save: { controller.editPc(computer, name: $0, address: $1) },
+                          forget: { controller.forgetPc(computer) })
         }
         .alert("Add a PC", isPresented: $adding) {
             TextField("192.168.1.10", text: $address)
@@ -445,7 +508,11 @@ struct PcView: View {
         }, guarded: true)
     }
 
-    /// The PCs not paired yet or offline, and what is asked of the PCs.
+    private func pcActionID(_ computer: PcComputer) -> String {
+        computer.state == .unpaired ? "pair:\(computer.id)" : "edit:\(computer.id)"
+    }
+
+    /// The PCs and their available actions.
     @ViewBuilder
     private func computers(_ others: [PcComputer]) -> some View {
         if !others.isEmpty {
@@ -457,9 +524,15 @@ struct PcView: View {
                                 .buttonStyle(.borderedProminent)
                                 .tint(Theme.mint)
                                 .foregroundStyle(Theme.onMint)
-                                .padFocus("pair:\(computer.id)", cornerRadius: 10, color: Theme.onMint)
+                                .padFocus(pcActionID(computer), cornerRadius: 10, color: Theme.onMint)
                         } else {
-                            Chip(text: "\(computer.name) · offline")
+                            Button { editing = computer } label: {
+                                Label(computer.state == .offline ? "\(computer.name) · offline" : computer.name,
+                                      systemImage: "ellipsis.circle")
+                            }
+                            .buttonStyle(.bordered)
+                            .accessibilityHint("Edit or remove this PC")
+                            .padFocus(pcActionID(computer), cornerRadius: 10, color: Theme.onMint)
                         }
                     }
                 }
@@ -468,7 +541,7 @@ struct PcView: View {
             }
             .padScroll(.horizontal)
             // The library's scroll cannot reach inside this one: it shows the row.
-            .padArea("pcs", for: others.map { "pair:\($0.id)" })
+            .padArea("pcs", for: others.map(pcActionID))
         }
         if !controller.pcStatus.isEmpty {
             Text(controller.pcStatus)

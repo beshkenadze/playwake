@@ -51,6 +51,7 @@ pub enum Action {
     Pc,
     /// A tile of the PC list.
     PcHost(usize),
+    PcEdit(usize),
     PcAdd,
     /// Back from a PC's apps to the PC list.
     PcList,
@@ -317,6 +318,10 @@ impl Menu {
                 Left => *game = game.saturating_sub(1),
                 Right => *game = (*game + 1).min(last),
                 Accept => return consoles.get((*game).min(last)).copied().and_then(run),
+                Quit if self.tab == Tab::Pc && self.pc_open.is_none() => return match consoles.get(*game) {
+                    Some(&Action::PcHost(index)) => run(Action::PcEdit(index)),
+                    _ => None,
+                },
                 // The tile's own app, which a search may have moved.
                 Quit if self.tab == Tab::Pc && self.pc_open.is_some() => return match consoles.get(*game) {
                     Some(&Action::PcGame(index)) => run(Action::PcQuit(index)),
@@ -1620,6 +1625,9 @@ pub enum PcStep {
     Close,
     QuitApp,
     Add,
+    Save,
+    ConfirmForget,
+    Forget,
     Exit,
 }
 
@@ -1630,6 +1638,14 @@ pub fn pc_dialog_step(dialog: &mut PcDialog, key: Key) -> Option<PcStep> {
         (PcDialog::Quit(_), Key::Accept) => Some(PcStep::QuitApp),
         (PcDialog::Exit, Key::Accept) => Some(PcStep::Exit),
         (PcDialog::Address(address), Key::Accept) if !address.is_empty() => Some(PcStep::Add),
+        (PcDialog::Edit { address_focus, .. }, Key::Up | Key::Down) => {
+            *address_focus = key == Key::Down;
+            None
+        }
+        (PcDialog::Edit { name, address, .. }, Key::Accept)
+            if !name.trim().is_empty() && !address.trim().is_empty() => Some(PcStep::Save),
+        (PcDialog::Edit { .. }, Key::Quit) => Some(PcStep::ConfirmForget),
+        (PcDialog::Forget { .. }, Key::Accept) => Some(PcStep::Forget),
         _ => None,
     }
 }
@@ -1673,6 +1689,31 @@ fn pc_dialog(v: &RemotePlay, dialog: &PcDialog, t: &Text, accent: u32, unit: f32
             .child(div().max_w(s(820.)).text_center().text_color(rgb(MUTED)).child(t.t(
                 "Несохранённый прогресс в игре будет потерян.", "Unsaved progress in a game will be lost.")))
             .child(choices(t.t("A Завершить", "A Quit"), t.t("B Отмена", "B Cancel"), cx)),
+        PcDialog::Edit { name, address, address_focus, .. } => {
+            let field = |key, label: &'static str, text: &str, focused: bool, cx: &mut Context<RemotePlay>|
+                div().flex().flex_col().gap(s(4.)).child(label.to_owned())
+                    .child(div().id(if key == Key::Up { "pc-edit-name" } else { "pc-edit-address" })
+                        .min_w(s(420.)).px(s(18.)).py(s(12.)).rounded(s(10.)).bg(rgb(CARD)).cursor_pointer()
+                        .border(s(2.)).border_color(rgb(if focused { accent } else { LINE }))
+                        .child(format!("{text}{}", if focused { "▏" } else { "" }))
+                        .on_click(cx.listener(move |view, _, window, cx| {
+                            view.menu_key(key, window, cx);
+                            cx.notify();
+                        })));
+            screen
+                .child(div().text_size(s(30.)).child(t.t("Редактировать ПК", "Edit PC")))
+                .child(field(Key::Up, t.t("Имя", "Name"), name, !address_focus, cx))
+                .child(field(Key::Down, t.t("IP-адрес или имя хоста", "IP address or hostname"), address, *address_focus, cx))
+                .child(div().text_color(rgb(MUTED)).child(t.t(
+                    "↑↓ Выбор поля · Steam + X Клавиатура", "↑↓ Select field · Steam + X Keyboard")))
+                .child(choices(t.t("A Сохранить", "A Save"), t.t("B Отмена", "B Cancel"), cx)
+                    .child(dialog_choice("pc-edit-forget", t.t("X Удалить ПК…", "X Remove PC…"), Key::Quit, unit, cx)))
+        }
+        PcDialog::Forget { name, .. } => screen
+            .child(div().text_size(s(30.)).child(format!("{} «{name}»?", t.t("Удалить", "Remove"))))
+            .child(div().text_color(rgb(MUTED)).child(t.t(
+                "Для стрима потребуется снова сопрячь ПК.", "Pair with this PC again to stream from it.")))
+            .child(choices(t.t("A Удалить ПК", "A Remove PC"), t.t("B Отмена", "B Cancel"), cx)),
         PcDialog::Address(address) => screen
             .child(div().text_size(s(30.)).child(t.t("Добавить ПК по адресу", "Add a PC by address")))
             .child(div().text_color(rgb(MUTED)).child(t.t(
@@ -1798,6 +1839,17 @@ fn library(v: &RemotePlay, list: Library, accent: u32, unit: f32, cx: &mut Conte
             None => placeholder(name, mark, unit).into_any_element(),
         };
         let mut tile = div().w(s(TILE_W)).h(s(TILE_H)).rounded(s(10.)).overflow_hidden().relative().bg(rgb(CARD)).child(art);
+        if let Action::PcHost(host) = command
+            && let Some(crate::pc::Computer::Paired(pc) | crate::pc::Computer::Offline(pc)) = v.pc_catalog.pcs.get(host)
+        {
+            tile = tile.child(div().absolute().bottom(s(8.)).right(s(8.))
+                .child(chip(t.t("X Изменить", "X Edit").into()).id(SharedString::from(format!("pc-edit:{}", pc.id())))
+                    .cursor_pointer().on_click(cx.listener(move |view, _, window, cx| {
+                        cx.stop_propagation();
+                        view.activate(Action::PcEdit(host), 1, window, cx);
+                        cx.notify();
+                    }))));
+        }
         if list.running == Some(index) && !shelf {
             tile = tile.child(div().absolute().top(s(8.)).left(s(8.)).child(chip(t.t("● Запущено", "● Running").into())))
                 .child(div().absolute().bottom(s(8.)).left(s(8.)).right(s(8.)).flex().justify_between()
@@ -2101,6 +2153,24 @@ mod navigation_tests {
         assert_eq!((menu.pc_open.as_deref(), menu.pc, menu.pc_game), (Some("den"), 1, 1));
         menu.follow_pcs(&crate::pc::Catalog::default());
         assert_eq!((menu.pc_open, menu.pc, menu.pc_game), (None, 0, 0));
+    }
+
+    #[test]
+    fn saved_pc_management_is_reachable_and_requires_removal_confirmation() {
+        use super::{PcDialog, PcStep, pc_dialog_step};
+        let mut menu = Menu { tab: Tab::Pc, ..Menu::default() };
+        assert_eq!(menu.navigate(Key::Quit, &[], &[Action::PcHost(0)]), Some((Action::PcEdit(0), 1)));
+
+        let mut edit = PcDialog::Edit {
+            id: "host".into(), name: "PC".into(), address: "pc.local".into(), address_focus: false,
+        };
+        assert_eq!(pc_dialog_step(&mut edit, Key::Down), None);
+        assert!(matches!(edit, PcDialog::Edit { address_focus: true, .. }));
+        assert_eq!(pc_dialog_step(&mut edit, Key::Accept), Some(PcStep::Save));
+        assert_eq!(pc_dialog_step(&mut edit, Key::Quit), Some(PcStep::ConfirmForget));
+        let mut confirm = PcDialog::Forget { id: "host".into(), name: "PC".into() };
+        assert_eq!(pc_dialog_step(&mut confirm, Key::Back), Some(PcStep::Close));
+        assert_eq!(pc_dialog_step(&mut confirm, Key::Accept), Some(PcStep::Forget));
     }
 
     #[test]
