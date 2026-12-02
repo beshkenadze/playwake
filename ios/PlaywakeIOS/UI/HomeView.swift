@@ -586,6 +586,12 @@ struct SettingsView: View {
 
     private var canImportLSFG: Bool { LSFGPack.isSupported && !importingLSFG }
 
+    private static let lsfgFlowScales: [UInt32] = [75, 100]
+
+    private var lsfgFlowScale: Binding<UInt32> {
+        controller.preference(\.lsfgFlowPercent, "lsfg_flow_percent")
+    }
+
     private var lsfgImportErrorShown: Binding<Bool> {
         Binding(get: { lsfgImportError != nil }, set: { if !$0 { lsfgImportError = nil } })
     }
@@ -618,6 +624,13 @@ struct SettingsView: View {
                     }
                     .accessibilityIdentifier("frameInterpolation")
                     .padRow("frameInterpolation")
+                }
+                if controller.prefs.interpolationMode.usesLSFG {
+                    Picker("Flow Scale", selection: lsfgFlowScale) {
+                        ForEach(Self.lsfgFlowScales, id: \.self) { Text("\($0)%").tag($0) }
+                    }
+                    .accessibilityIdentifier("lsfgFlowScale")
+                    .padRow("lsfgFlowScale")
                 }
                 if LSFGPack.isSupported {
                     Button(LSFGPack.isInstalled ? "Replace LSFG package…" : "Import LSFG package…") {
@@ -853,6 +866,13 @@ struct SettingsView: View {
             rows.append(.init(id: "frameInterpolation",
                               activate: { controller.setInterpolationMode(padCycle(modes, controller.prefs.interpolationMode, 1, wraps: true)) },
                               adjust: { controller.setInterpolationMode(padCycle(modes, controller.prefs.interpolationMode, $0)) }))
+        }
+        if controller.prefs.interpolationMode.usesLSFG {
+            let scale = lsfgFlowScale
+            let choices = Self.lsfgFlowScales
+            rows.append(.init(id: "lsfgFlowScale",
+                              activate: { scale.wrappedValue = padCycle(choices, scale.wrappedValue, 1, wraps: true) },
+                              adjust: { scale.wrappedValue = padCycle(choices, scale.wrappedValue, $0) }))
         }
         if canImportLSFG {
             rows.append(.init(id: "lsfgPackage") { selectLSFGPackage = true })

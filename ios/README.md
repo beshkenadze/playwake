@@ -96,7 +96,8 @@ python3 ios/scripts/prepare-lsfg.py /path/to/Lossless.dll ~/Desktop/Playwake-LSF
 In **Settings → All streams**, choose **Import LSFG package**. The same file
 works on both platforms. To import it on iPhone or iPad, transfer it to Files
 using AirDrop or iCloud Drive. The picker offers LSFG Performance, LSFG Quality,
-and VideoToolbox where supported. Lanczos remains an independent setting.
+and VideoToolbox where supported. LSFG Flow Scale is selectable at 75% or 100%.
+Lanczos remains an independent setting.
 Bring the package only to your own devices. The app and its release builds ship
 the MIT-licensed LSFGCore pass graph, while the package stays on your devices.
 
