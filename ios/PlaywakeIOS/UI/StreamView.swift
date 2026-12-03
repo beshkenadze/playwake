@@ -12,16 +12,11 @@ struct StreamView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale,
-                                interpolation: controller.interpolationBackend)
-                .ignoresSafeArea()
-            if touchActive {
-                TouchSurface().ignoresSafeArea()
-            }
-            // Over the touch surface; fingers pass through it.
-            if pointerActive {
-                PointerArea().ignoresSafeArea()
-            }
+            #if targetEnvironment(macCatalyst)
+            streamSurface.ignoresSafeArea()
+            #else
+            streamSurface
+            #endif
             if !controller.firstFrame {
                 ConnectingView(title: controller.streamTitle, status: controller.status) { controller.stop() }
             } else if controller.statsMode == .detailed {
@@ -90,6 +85,21 @@ struct StreamView: View {
         .fullScreenCover(isPresented: $controller.editingPad) {
             TouchPadEditor(game: controller.padGame)
         }
+    }
+
+    private var streamSurface: some View {
+        ZStack {
+            LowLatencyVideoView(renderer: controller.renderer, upscaling: controller.prefs.lanczosUpscale,
+                                interpolation: controller.interpolationBackend)
+            if touchActive {
+                TouchSurface()
+            }
+            // Over the touch surface; fingers pass through it.
+            if pointerActive {
+                PointerArea()
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// The on-screen pad would cover the menu, which takes taps instead.

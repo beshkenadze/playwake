@@ -9,7 +9,9 @@ final class LSFGFrameProcessor {
     private let queue: MTLCommandQueue
     private let unpack: MTLComputePipelineState
     private let pack: MTLComputePipelineState
-    private var generator: LSFG31
+    private let settings: LSFGSettings
+    private let kernels: LSFGKernels
+    private var generator: LSFG31?
     private var outputPools: [OSType: CVPixelBufferPool] = [:]
     private var lastSourceAt: CFTimeInterval?
 
@@ -27,8 +29,8 @@ final class LSFGFrameProcessor {
         self.queue = queue
         self.unpack = try device.makeComputePipelineState(function: unpack)
         self.pack = try device.makeComputePipelineState(function: pack)
-        generator = try LSFG31(width: VideoFrameInterpolation.sourceWidth, height: Int(VideoFrameInterpolation.sourceHeight),
-                               settings: settings, kernels: kernels)
+        self.settings = settings
+        self.kernels = kernels
     }
 
     func process(_ previous: VideoFrameInterpolation.Frame, _ current: VideoFrameInterpolation.Frame,
@@ -46,7 +48,10 @@ final class LSFGFrameProcessor {
               let input = CAMetalVideoSink.surfacePlanes(b, device: device, usage: .shaderRead),
               let command = queue.makeCommandBuffer() else { throw LSFGError.metal("LSFG input surface") }
         let format = CVPixelBufferGetPixelFormatType(b)
-        let destination = try outputBuffer(format: format)
+        let width = CVPixelBufferGetWidth(b), height = CVPixelBufferGetHeight(b)
+        var generator = try makeGenerator(width: width, height: height)
+        defer { self.generator = generator }
+        let destination = try outputBuffer(format: format, width: width, height: height)
         guard let output = CAMetalVideoSink.surfacePlanes(destination, device: device, usage: .shaderWrite) else {
             throw LSFGError.metal("LSFG output surface")
         }
@@ -93,12 +98,20 @@ final class LSFGFrameProcessor {
         encoder.endEncoding()
     }
 
-    private func outputBuffer(format: OSType) throws -> CVPixelBuffer {
+    private func makeGenerator(width: Int, height: Int) throws -> LSFG31 {
+        if let generator, generator.width == width && generator.height == height { return generator }
+        let generator = try LSFG31(width: width, height: height, settings: settings, kernels: kernels)
+        outputPools.removeAll()
+        lastSourceAt = nil
+        return generator
+    }
+
+    private func outputBuffer(format: OSType, width: Int, height: Int) throws -> CVPixelBuffer {
         if outputPools[format] == nil {
             let attributes: [String: Any] = [
                 kCVPixelBufferPixelFormatTypeKey as String: format,
-                kCVPixelBufferWidthKey as String: generator.width,
-                kCVPixelBufferHeightKey as String: generator.height,
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height,
                 kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int](),
                 kCVPixelBufferMetalCompatibilityKey as String: true,
             ]

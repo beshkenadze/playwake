@@ -222,6 +222,7 @@ typedef struct {
     /// The user turned HDR off.
     bool hdr_off;
     bool frame_interpolation;
+    bool interpolation_native_size;
 } pw_pc_options;
 /// A PC stream: size, rate, bitrate, codec and HDR.
 typedef struct {

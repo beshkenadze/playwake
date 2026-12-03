@@ -718,7 +718,7 @@ struct SettingsView: View {
             } footer: {
                 Text("For Xbox and PC streams. Smoothest video holds one frame back against network jitter. Lanczos enlarges video smaller than the display. Changes apply to the next stream.")
                 if interpolationModes.count > 1 {
-                    Text("Frame interpolation uses 720p SDR. PC streams use 30 FPS. Xbox streams use 60 FPS and require a 120 Hz display. It can increase input delay.")
+                    Text("Frame interpolation uses SDR. LSFG keeps the stream resolution. VideoToolbox uses 720p. PC streams use 30 FPS. Xbox streams use 60 FPS and require a 120 Hz display. Interpolation can increase input delay.")
                 }
                 if LSFGPack.isSupported && !LSFGPack.isInstalled {
                     Text("LSFG needs a package prepared from your copy of Lossless Scaling.")
@@ -848,8 +848,10 @@ struct SettingsView: View {
             } header: {
                 Text("PC")
             } footer: {
-                let panel = PcStream.panel(controller.prefs, screen: PcStream.screen)
-                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto matches this screen, in its shape, and no rate goes above it; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : "") from a PC that encodes HEVC and HDR, as Vibeshine does; a PC with H.264 only gets H.264 in SDR, at most 4096 wide. Add or pair a PC on the PC tab.")
+                let options = PcStream.options(controller.prefs, screen: PcStream.screen,
+                                               interpolation: controller.prefs.interpolationBackend)
+                let panel = PcStream.panel(options)
+                Text("Sunshine and Vibeshine; the PC sets its display to the stream. Auto fits the available screen area; Auto bitrate follows the size and rate, as Moonlight does. HDR where this screen shows it and the PC encodes it. Now \(String(panel.width))×\(String(panel.height)) at \(String(panel.fps)) fps, \(String(panel.bitrate_kbps / 1000)) Mbps, \(panel.hevc ? "HEVC" : "H.264")\(panel.hdr ? " HDR" : "") from a PC that encodes HEVC and HDR, as Vibeshine does; a PC with H.264 only gets H.264 in SDR, at most 4096 wide. Add or pair a PC on the PC tab.")
                     .accessibilityIdentifier("pcStreamMode")
             }
             Section {
