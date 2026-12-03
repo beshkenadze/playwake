@@ -341,7 +341,7 @@ final class SessionController: ObservableObject {
         pcPlayer = player
         let screen = PcStream.screen
         LabLog.write("pc: screen \(screen.width)x\(screen.height)@\(screen.fps) hdr \(screen.hdr), hevc \(PcStream.decodesHevc)")
-        let options = PcStream.options(prefs, screen: screen, frameInterpolation: backend != nil)
+        let options = PcStream.options(prefs, screen: screen, interpolation: backend)
         renderer.setStreamFps(Double(PcStream.panel(options).fps))
         // A refused start says why in `pcError`; leave the connecting screen.
         if !player.start(game: game.id, options: options, endOther: endOther) {
@@ -538,13 +538,13 @@ final class SessionController: ObservableObject {
         let backend = xboxInterpolationBackend
         beginStreaming(.console(console), title: console.name.isEmpty ? console.model : console.name,
                        interpolation: backend)
-        core.streamHome(console: index, height: backend != nil ? VideoFrameInterpolation.sourceHeight : height)
+        core.streamHome(console: index, height: backend?.usesNativeSize == false ? VideoFrameInterpolation.sourceHeight : height)
     }
 
     func startCloud(_ game: CloudGame) {
         let backend = xboxInterpolationBackend
         beginStreaming(.game(game), title: game.name, interpolation: backend)
-        core.streamCloud(game: game.id, height: backend != nil ? VideoFrameInterpolation.sourceHeight : height)
+        core.streamCloud(game: game.id, height: backend?.usesNativeSize == false ? VideoFrameInterpolation.sourceHeight : height)
     }
 
     private var xboxInterpolationBackend: VideoFrameInterpolation.Backend? {

@@ -56,6 +56,11 @@ final class VideoFrameInterpolation {
         case videoToolbox
         case lsfg(performance: Bool, flowScale: Float)
 
+        var usesNativeSize: Bool {
+            if case .lsfg = self { return true }
+            return false
+        }
+
         var title: String {
             switch self {
             case .videoToolbox: "VideoToolbox"
@@ -101,8 +106,14 @@ final class VideoFrameInterpolation {
     func enqueue(_ frame: RTCVideoFrame, receivedAt: CFTimeInterval, fps: Double) -> Bool {
         guard Self.supportsSourceRate(fps),
               let buffer = (frame.buffer as? RTCCVPixelBuffer)?.pixelBuffer,
-              CVPixelBufferGetWidth(buffer) == Self.sourceWidth, CVPixelBufferGetHeight(buffer) == Self.sourceHeight,
               CVPixelBufferGetIOSurface(buffer) != nil else {
+            reset()
+            return false
+        }
+        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
+        // The NV12 conversion processes a 2×2 luma block per chroma sample.
+        guard width >= 2, height >= 2, width.isMultiple(of: 2), height.isMultiple(of: 2),
+              backend.usesNativeSize || (width == Self.sourceWidth && height == Self.sourceHeight) else {
             reset()
             return false
         }
@@ -127,7 +138,7 @@ final class VideoFrameInterpolation {
                         self.lock.lock()
                         self.processPair = process
                         self.lock.unlock()
-                        LabLog.write("frame interpolation ready (\(self.backend.title), 720p, \(sourceRate) → \(sourceRate * 2))")
+                        LabLog.write("frame interpolation ready (\(self.backend.title), \(width)×\(height), \(sourceRate) → \(sourceRate * 2))")
                     } catch {
                         LabLog.write("frame interpolation startup failed: \(error)")
                     }
@@ -136,6 +147,10 @@ final class VideoFrameInterpolation {
             return false
         }
 
+        if let prior = previous, let priorBuffer = (prior.video.buffer as? RTCCVPixelBuffer)?.pixelBuffer,
+           CVPixelBufferGetWidth(priorBuffer) != width || CVPixelBufferGetHeight(priorBuffer) != height {
+            clearFrames()
+        }
         let prior = previous
         let timing = pw_interpolation_times(receivedAt, prior?.receivedAt ?? 0, prior?.displayAt ?? 0,
                                            sourceRate, displayHz >= 90 ? 1 : 0)

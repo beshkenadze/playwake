@@ -31,11 +31,31 @@ struct PcStreamTests {
     }
 
     @Test func interpolationUses720p30SdrWithoutChangingSavedSettings() {
-        let interpolated = PcStream.options(auto, screen: iphone15Pro, hevc: true, frameInterpolation: true)
+        let interpolated = PcStream.options(auto, screen: iphone15Pro, hevc: true, interpolation: .videoToolbox)
         let panel = PcStream.panel(interpolated)
         #expect([panel.width, panel.height, panel.fps] == [1280, 720, 30])
         #expect(!panel.hdr)
         #expect(PcStream.panel(auto, screen: iphone15Pro, hevc: true).hdr)
+    }
+
+    @Test func lsfgKeepsBothAutomaticAndRequestedStreamDimensions() {
+        let backend = VideoFrameInterpolation.Backend.lsfg(performance: true, flowScale: 1)
+        let native = PcStream.panel(PcStream.options(auto, screen: iphone15Pro, hevc: true, interpolation: backend))
+        #expect([native.width, native.height, native.fps] == [2552, 1178, 30])
+        #expect(!native.hdr)
+
+        var requested = auto
+        requested.pcStreamHeight = 1080
+        let smaller = PcStream.panel(PcStream.options(requested, screen: iphone15Pro, hevc: true, interpolation: backend))
+        #expect([smaller.width, smaller.height, smaller.fps] == [2344, 1080, 30])
+    }
+
+    @Test func safeAreaRoundsDownToAnEncoderAlignedLandscapeSize() {
+        let size = PcStream.safePixels(in: CGSize(width: 742, height: 372), scale: 3)
+        #expect(size == CGSize(width: 2224, height: 1116))
+        let screen = PcStream.Screen(width: UInt32(size.width), height: UInt32(size.height), fps: 120)
+        let panel = PcStream.panel(auto, screen: screen, hevc: true)
+        #expect([panel.width, panel.height] == [2224, 1116])
     }
 
     @Test func aScreenShowsHdrWithHeadroomOutsideTheLabsMetalViews() {

@@ -343,13 +343,16 @@ pub struct Options {
 }
 
 impl Options {
-    /// The profile used by the experimental client-side interpolator. The
-    /// original display remains the destination, including for upscaling.
-    pub fn for_frame_interpolation(self) -> Self {
-        Self {
-            screen: Panel { width: 1280, height: 720, fps: crate::pacing::INTERPOLATION_SOURCE_FPS },
-            height: 720, fps: 0, hdr_off: true, ..self
-        }
+    /// The Apple interpolators accept SDR. VideoToolbox uses its fixed
+    /// profile, while LSFG works at the requested stream dimensions.
+    pub fn for_frame_interpolation(self, native_size: bool) -> Self {
+        let fps = crate::pacing::INTERPOLATION_SOURCE_FPS;
+        let (screen, height) = if native_size {
+            (Panel { fps, ..self.screen }, self.height)
+        } else {
+            (Panel { width: 1280, height: 720, fps }, 720)
+        };
+        Self { screen, height, fps: 0, hdr_off: true, ..self }
     }
 }
 

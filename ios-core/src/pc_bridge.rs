@@ -230,6 +230,7 @@ pub struct PwPcOptions {
     /// The user turned HDR off.
     pub hdr_off: bool,
     pub frame_interpolation: bool,
+    pub interpolation_native_size: bool,
 }
 
 impl PwPcOptions {
@@ -237,7 +238,7 @@ impl PwPcOptions {
         let options = pc::Options { screen: pc::Panel::screen(self.screen_width, self.screen_height, self.screen_fps),
             hevc: self.hevc, hdr_screen: self.hdr_screen, height: self.height, fps: self.fps,
             bitrate_mbps: self.bitrate_mbps, hdr_off: self.hdr_off };
-        if self.frame_interpolation { options.for_frame_interpolation() } else { options }
+        if self.frame_interpolation { options.for_frame_interpolation(self.interpolation_native_size) } else { options }
     }
 }
 
@@ -464,7 +465,7 @@ mod tests {
     /// iPhone 15 Pro, all set to Auto.
     fn iphone() -> PwPcOptions {
         PwPcOptions { screen_width: 1179, screen_height: 2556, screen_fps: 120, hevc: true, hdr_screen: true,
-            height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false, frame_interpolation: false }
+            height: 0, fps: 0, bitrate_mbps: 0, hdr_off: false, frame_interpolation: false, interpolation_native_size: false }
     }
 
     #[test]
@@ -472,6 +473,17 @@ mod tests {
         let interpolated = PwPcOptions { frame_interpolation: true, bitrate_mbps: 30, ..iphone() };
         assert_eq!(unsafe { pw_pc_panel(&interpolated) },
             PwPanel { width: 1280, height: 720, fps: 30, bitrate_kbps: 30_000, hevc: true, hdr: false });
+    }
+
+    #[test]
+    fn lsfg_keeps_the_automatic_or_requested_resolution() {
+        let native = PwPcOptions { frame_interpolation: true, interpolation_native_size: true,
+            bitrate_mbps: 30, ..iphone() };
+        assert_eq!(unsafe { pw_pc_panel(&native) },
+            PwPanel { width: 2552, height: 1178, fps: 30, bitrate_kbps: 30_000, hevc: true, hdr: false });
+        let requested = PwPcOptions { height: 1080, ..native };
+        assert_eq!(unsafe { pw_pc_panel(&requested) },
+            PwPanel { width: 2344, height: 1080, fps: 30, bitrate_kbps: 30_000, hevc: true, hdr: false });
     }
 
     #[test]

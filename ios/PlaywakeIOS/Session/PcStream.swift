@@ -17,11 +17,12 @@ enum PcStream {
     /// What the core is told: the screen, whether this device decodes HEVC
     /// in hardware, and the setting.
     static func options(_ prefs: PlaywakeCore.Preferences, screen: Screen,
-                        hevc: Bool = decodesHevc, frameInterpolation: Bool = false) -> pw_pc_options {
+                        hevc: Bool = decodesHevc, interpolation: VideoFrameInterpolation.Backend? = nil) -> pw_pc_options {
         pw_pc_options(screen_width: screen.width, screen_height: screen.height, screen_fps: screen.fps,
                       hevc: hevc, hdr_screen: screen.hdr, height: prefs.pcStreamHeight, fps: prefs.pcFps,
                       bitrate_mbps: prefs.pcBitrateMbps, hdr_off: !prefs.pcHdr,
-                      frame_interpolation: frameInterpolation)
+                      frame_interpolation: interpolation != nil,
+                      interpolation_native_size: interpolation?.usesNativeSize == true)
     }
 
     /// The stream from a PC that encodes HEVC and HDR.
@@ -40,13 +41,27 @@ enum PcStream {
     /// The screen the app's window is on; zeros without a window.
     @MainActor static var screen: Screen {
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let screen = (scenes.first { $0.activationState == .foregroundActive } ?? scenes.first)?.screen else {
+        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
             return Screen(width: 0, height: 0, fps: 0)
         }
-        return Screen(width: UInt32(screen.nativeBounds.width), height: UInt32(screen.nativeBounds.height),
+        let screen = scene.screen
+        var size = screen.nativeBounds.size
+        #if !targetEnvironment(macCatalyst)
+        if let frame = scene.keyWindow?.safeAreaLayoutGuide.layoutFrame, !frame.isEmpty {
+            size = safePixels(in: frame.size, scale: screen.nativeScale)
+        }
+        #endif
+        return Screen(width: UInt32(size.width), height: UInt32(size.height),
                       fps: UInt32(clamping: screen.maximumFramesPerSecond),
                       hdr: showsHdr(headroom: screen.potentialEDRHeadroom,
                                     arguments: ProcessInfo.processInfo.arguments))
+    }
+
+    /// Round down so an encoder-aligned landscape frame stays inside the safe area.
+    static func safePixels(in size: CGSize, scale: CGFloat) -> CGSize {
+        let width = (max(size.width, size.height) * scale / 8).rounded(.down) * 8
+        let height = (min(size.width, size.height) * scale / 2).rounded(.down) * 2
+        return CGSize(width: width, height: height)
     }
 
     /// A screen shows HDR when it has headroom above SDR white. The lab's
